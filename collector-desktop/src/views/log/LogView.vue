@@ -6,7 +6,6 @@
           <h1>日志</h1>
           <span class="log-result-badge">{{ hasLogLastGoodForCurrentServerContext ? `${filteredLogs.length} 条 · 错误 ${logSummary.error}` : '数量未知 · 当前条件尚未成功读取' }}</span>
         </div>
-        <p>查询运行记录、定位异常并导出当前结果。</p>
       </div>
       <div class="heading-actions">
         <button type="button" class="log-auto-refresh" :class="{ 'is-active': logAutoRefresh }" :aria-pressed="logAutoRefresh" @click="toggleAutoRefresh">
@@ -76,7 +75,7 @@
           </div>
         </div>
         <div class="log-query-notes">
-          <p class="log-filter-note">级别、记录器、关键字和数量用于查询；设备与线程只筛选当前返回结果。</p>
+          <p class="log-filter-note">设备与线程仅筛选当前结果。</p>
           <p id="log-export-note" class="log-export-note">{{ logExportNote }}</p>
         </div>
       </section>
@@ -84,7 +83,6 @@
         <div class="log-recovery-actions">
           <button v-if="hasCurrentLogError" type="button" :disabled="logQueryDisabled" @click="refreshLogs">重试读取</button>
           <RouterLink to="/diagnostic">查看接口 / 权限状态</RouterLink>
-          <span>只读诊断入口，不修改访问凭据。</span>
         </div>
       </el-alert>
       <div class="log-source-block">
@@ -99,7 +97,7 @@
       </div>
 
       <details class="log-summary-details">
-        <summary>当前结果统计 <span>仅当前成功来源与本地筛选结果</span></summary>
+        <summary>当前结果统计</summary>
       <div class="exact-diagnostic-cards log-summary-cards" :class="{ 'is-unknown': !hasLogLastGoodForCurrentServerContext }" aria-label="当前条件的可见日志摘要">
         <div class="exact-diagnostic-card"><span>当前结果</span><strong>{{ hasLogLastGoodForCurrentServerContext ? logSummary.total : '未知' }}</strong></div>
         <div class="exact-diagnostic-card log-summary-error"><span>错误日志</span><strong>{{ hasLogLastGoodForCurrentServerContext ? logSummary.error : '未知' }}</strong></div>
@@ -111,7 +109,6 @@
       <section class="exact-surface modao-log-panel" aria-labelledby="log-stream-title">
         <div class="log-panel-heading log-stream-heading">
           <h2 id="log-stream-title">运行日志</h2>
-          <span>消息完整换行显示 · 可在日志区内滚动</span>
         </div>
         <div class="log-stream-scroll" tabindex="0" role="region" aria-label="运行日志列表，可横向和纵向滚动">
           <div class="log-stream-table" role="table" aria-label="当前可见运行日志">
@@ -231,7 +228,7 @@ const logReadStatusText = computed(() => buildContextualReadStatus({
   isSameContext: isSameLogServerQueryContext,
   loadingText: "日志加载中...",
   refreshingText: "日志刷新中 · 当前显示上次成功日志",
-  staleText: "日志刷新失败 · 当前显示上次成功日志",
+  staleText: "日志刷新失败 · 显示上次数据",
   initialErrorPrefix: "日志加载失败"
 }));
 const logReadStatusType = computed(() => isCurrentLogLoading.value ? "info" : hasLogLastGoodForCurrentServerContext.value ? "warning" : "error");

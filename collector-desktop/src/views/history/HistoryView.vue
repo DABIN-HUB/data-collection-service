@@ -5,7 +5,6 @@
         <div class="history-title-line">
           <h1>历史趋势</h1>
         </div>
-        <p>围绕同一设备，查询主点位并保留完整记录、告警和原始结果。</p>
       </div>
       <div class="history-heading-meta">
         <span>当前查询</span>
@@ -22,7 +21,6 @@
       <section class="history-panel history-query-panel" aria-label="历史查询条件">
         <div class="history-query-head">
           <h2>查询条件</h2>
-          <span>先选设备和主点位，再调整时间范围</span>
         </div>
         <div class="history-query-fields">
           <label class="history-field">
@@ -69,7 +67,7 @@
               </option>
             </select>
           </label>
-          <p>可选多个点位做趋势对比<br /><small>按住 Ctrl / Command 多选</small></p>
+          <p>按住 Ctrl / Command 多选</p>
         </div>
       </section>
 
@@ -82,7 +80,7 @@
         <article v-for="card in historySummaryCards.slice(0, 3)" :key="card.label">
           <span>{{ card.label }}</span>
           <strong :title="historyPresentation.hasResult ? card.value : historyPresentation.stateLabel">{{ historyPresentation.hasResult ? card.value : '—' }}</strong>
-          <small>{{ historyPresentation.hasResult ? card.detail : historyPresentation.stateLabel }}</small>
+          <small v-if="historyPresentation.hasResult && card.detail">{{ card.detail }}</small>
         </article>
       </div>
       <div class="history-trend-grid">
@@ -131,7 +129,7 @@
               {{ series.label }} <b>{{ series.latestText }}</b>
             </span>
           </div>
-          <p v-if="historyChartPresentation" class="history-chart-note">按可识别事件时间升序、缺失时间排末尾；横向距离表示各曲线的样本顺序，不表示等时间间隔；序号参考最长曲线，统一原始数值尺度，不换算单位。</p>
+          <p v-if="historyChartPresentation" class="history-chart-note">横轴按样本顺序排列，不代表等时间间隔；数值不换算单位。</p>
           <p v-if="failedComparePointRefs.length" class="history-compare-note">摘要统计成功曲线；标题和下方的对比点位数为已选择数量。</p>
           <div class="history-stat-row">
             <span>主曲线记录数 <b>{{ historyPresentation.recordCount }}</b></span>
@@ -145,14 +143,14 @@
       </div>
 
       <details v-if="historySummaryCards.length" class="history-summary-details">
-        <summary>补充查询摘要 <span>全部曲线、告警与范围统计</span></summary>
+        <summary>补充查询摘要</summary>
       <div class="history-summary">
         <article v-for="card in historySummaryCards" :key="card.label" :class="{ 'history-time-range': card.label === '时间范围', 'history-value-range': card.label === '数值范围' }">
           <span>{{ card.label }}</span>
           <strong :title="historyPresentation.hasResult || card.label === '时间范围' ? card.value : historyPresentation.stateLabel">
             {{ historyPresentation.hasResult || card.label === '时间范围' ? card.value : '—' }}
           </strong>
-          <small>{{ historyPresentation.hasResult || card.label === '时间范围' ? card.detail : historyPresentation.stateLabel }}</small>
+          <small v-if="(historyPresentation.hasResult || card.label === '时间范围') && card.detail">{{ card.detail }}</small>
         </article>
       </div>
       </details>
@@ -171,11 +169,10 @@
             <strong>{{ historyReadStatusText || historyPresentation.stateLabel }}</strong>
             <p>{{ historyLastSuccessAt === null ? '尚无成功查询记录' : `最后成功 ${new Date(historyLastSuccessAt).toLocaleString()}` }}</p>
             <p v-if="lastSuccessfulHistoryContext">已加载上下文：{{ lastSuccessfulHistoryContext.deviceId }} / {{ lastSuccessfulHistoryContext.pointRef }}</p>
-            <p>当前条件与已加载上下文分别显示；更改条件不代表新查询成功。</p>
           </div>
         </section>
         <details class="history-panel history-json-panel">
-          <summary class="history-panel-head"><h2>查询结果 JSON</h2><span>完整原始结果</span></summary>
+          <summary class="history-panel-head"><h2>查询结果 JSON</h2></summary>
           <div class="history-json-actions">
             <button type="button" class="history-button history-json-refresh" :disabled="historyQueryDisabled || !deviceId || !pointRef" @click="loadHistory">刷新</button>
           </div>
@@ -363,7 +360,7 @@ const historyReadStatusText = computed(() => buildContextualReadStatus({
   isSameContext: isSameHistoryQueryContext,
   loadingText: "历史数据加载中...",
   refreshingText: "刷新中 · 当前显示上次成功历史数据",
-  staleText: "刷新失败 · 当前显示上次成功历史数据",
+  staleText: "刷新失败 · 显示上次数据",
   initialErrorPrefix: "历史数据加载失败",
   lastSuccessAt: historyLastSuccessAt.value
 }));

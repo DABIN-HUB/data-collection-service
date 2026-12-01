@@ -18,29 +18,29 @@
     <div v-if="dashboardError || dashboardPartialWarning || dashboardLoading" class="dashboard-alerts">
       <el-alert v-if="dashboardError" :title="dashboardError" type="error" :closable="false" />
       <el-alert v-else-if="dashboardPartialWarning" :title="dashboardPartialWarning" type="warning" :closable="false" />
-      <div v-else class="dashboard-loading" role="status">正在刷新总览，各项指标按独立数据源展示。</div>
+      <div v-else class="dashboard-loading" role="status">正在刷新总览…</div>
     </div>
 
     <div class="dashboard-metric-rail" aria-label="设备与点位主摘要">
       <article class="dashboard-metric">
         <span>设备总数</span><strong>{{ deviceState.lastSuccessAt === null ? '未知' : deviceCount }}</strong>
-        <p>{{ devicesStale ? '上次设备清单' : '设备配置清单' }}</p>
+        <p v-if="devicesStale">显示上次数据</p>
       </article>
       <article class="dashboard-metric">
         <span>在线</span><strong>{{ deviceState.lastSuccessAt === null ? '未知' : onlineCount }}</strong>
-        <p>{{ devicesStale ? '上次设备状态' : '设备运行状态' }}</p>
+
       </article>
       <article class="dashboard-metric">
         <span>采集异常</span><strong class="dashboard-warning">{{ deviceState.lastSuccessAt === null ? '未知' : deviceStore.errorCount }}</strong>
-        <p>设备异常状态，不是未确认告警数</p>
+
       </article>
       <article class="dashboard-metric">
         <span>离线</span><strong>{{ deviceState.lastSuccessAt === null ? '未知' : deviceStore.offlineCount }}</strong>
-        <p>设备状态，不代表服务健康</p>
+
       </article>
       <article class="dashboard-metric">
         <span>点位数</span><strong>{{ configuredPointsKnown ? totalPointCount : '未知' }}</strong>
-        <p>{{ configuredPointsKnown ? '设备配置清单' : '配置数量尚未取得' }}</p>
+
       </article>
     </div>
 
@@ -94,7 +94,7 @@
 
     <div class="home-dashboard-row home-dashboard-observability">
       <section class="home-panel home-panel-sources">
-        <div class="home-panel-head"><h2>来源新鲜度</h2><span>各来源独立成功时间</span></div>
+        <div class="home-panel-head"><h2>来源新鲜度</h2></div>
         <div class="dashboard-source-list">
           <div v-for="(source, key) in dashboardMetricStates" :key="key" class="dashboard-source-row">
             <div><strong>{{ sourceLabel(key) }}</strong><small>{{ source.lastSuccessAt === null ? '尚无成功读取' : `最后成功 ${new Date(source.lastSuccessAt).toLocaleTimeString()}` }}</small></div>
@@ -169,7 +169,7 @@
     </div>
 
     <details class="home-panel dashboard-secondary-metrics" aria-label="补充运行指标">
-      <summary>补充运行指标 <span>独立来源，不代替主摘要</span></summary>
+      <summary>补充运行指标</summary>
     <div class="dashboard-auxiliary-rail" aria-label="其他运行摘要">
       <article class="dashboard-metric">
         <span>设备运行</span>

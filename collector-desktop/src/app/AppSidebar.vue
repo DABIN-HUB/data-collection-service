@@ -3,7 +3,7 @@
     <div class="sidebar-top">
       <div class="brand">
         <span class="brand-mark"><img :src="factoryIcon" alt="" /></span>
-        <div class="brand-copy"><strong>数据采集工作台</strong><small>工业数据控制台</small></div>
+        <div class="brand-copy"><strong>数据采集工作台</strong></div>
       </div>
       <nav class="section-nav" aria-label="控制台主导航">
         <div v-for="group in navigationGroups" :key="group.title" class="nav-group">
@@ -117,9 +117,9 @@ function saveToken() {
   height: 30px;
   place-items: center;
   color: #9ee0d9;
-  border: 1px solid #7ac4c1;
-  border-radius: 0;
-  background: transparent;
+  border: 1px solid #457882;
+  border-radius: 5px;
+  background: #173c49;
 }
 
 .brand-mark img {
@@ -136,12 +136,6 @@ function saveToken() {
   line-height: 1.4;
 }
 
-.brand-copy small {
-  display: block;
-  margin-top: 4px;
-  color: var(--console-text-dim);
-  font-size: 11px;
-}
 
 .workspace-label {
   display: flex;
@@ -215,8 +209,9 @@ function saveToken() {
 
 .section-nav a.is-active {
   color: var(--console-text-primary);
-  border-color: transparent;
-  background: rgb(255 255 255 / 8%);
+  border-color: #365c65;
+  background: #1e4551;
+  font-weight: 600;
 }
 
 .section-nav a.is-active::before {
@@ -224,7 +219,7 @@ function saveToken() {
   inset: 0 auto 0 -1px;
   width: 2px;
   border-radius: 0;
-  background: #65c5c0;
+  background: #82d0c7;
   content: "";
 }
 

@@ -95,9 +95,8 @@
 }
 
 .history-view .history-badge.is-warning {
-  border-color: var(--history-line);
-  color: var(--app-color-warning);
-  background: var(--app-color-warning-soft);
+  color: var(--app-color-warning-text);
+  background: var(--app-color-panel-muted);
 }
 
 /* 浅层页面根与专属类覆盖 AppShell 的原生按钮默认样式，不影响其他页面。 */
@@ -127,6 +126,8 @@
   border-color: var(--console-primary);
   color: #fff;
   background: var(--console-primary);
+  box-shadow: var(--app-primary-shadow);
+  font-weight: 600;
 }
 
 .exact-page.history-view button.history-button.primary:not(:disabled):hover {
@@ -223,10 +224,6 @@
   line-height: 1.9;
 }
 
-.history-view .history-compare-row small {
-  color: var(--history-dim);
-  font-size: 10px;
-}
 
 .history-view .history-query-actions {
   display: flex;
@@ -554,9 +551,9 @@
   position: sticky;
   z-index: 1;
   top: 0;
-  color: var(--history-muted);
-  background: var(--history-soft);
-  font-weight: 500;
+  color: var(--app-color-text-secondary);
+  background: var(--app-color-panel-muted);
+  font-weight: 600;
 }
 
 .history-view .history-table-scroll tbody tr:last-child td {
@@ -675,9 +672,15 @@
   font-size: 13px;
   font-weight: 600;
 }
-.history-summary-details > summary span {
-  color: var(--history-muted);
-  font-size: 11px;
+.history-summary-details > summary::after,
+.history-json-panel > summary::after {
+  color: var(--app-color-primary);
+  content: '+';
+}
+
+.history-summary-details[open] > summary::after,
+.history-json-panel[open] > summary::after {
+  content: '−';
   font-weight: 400;
 }
 .history-view .history-summary-details .history-summary {
@@ -981,7 +984,7 @@
 }
 
 .app-shell__main .history-view .history-panel {
-  box-shadow: 0 10px 28px rgb(20 38 51 / 6%);
+  box-shadow: var(--app-surface-shadow);
 }
 
 .app-shell__main .history-view .history-query-panel {
@@ -1064,7 +1067,7 @@
 .app-shell__main .history-view .history-primary-summary {
   margin-bottom: 0;
   border-radius: 6px;
-  box-shadow: 0 10px 28px rgb(20 38 51 / 6%);
+  box-shadow: var(--app-surface-shadow);
 }
 
 .app-shell__main .history-view .history-primary-summary article {
@@ -1125,7 +1128,7 @@
 
 .app-shell__main .history-view .history-summary-details {
   grid-area: extra;
-  box-shadow: 0 10px 28px rgb(20 38 51 / 6%);
+  box-shadow: var(--app-surface-shadow);
 }
 
 .app-shell__main .history-view .history-lower-grid {

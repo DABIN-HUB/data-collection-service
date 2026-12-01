@@ -6,7 +6,6 @@
           <h1>设备管理</h1>
           <span class="device-count" aria-live="polite">{{ deviceInventoryLabel }}</span>
         </div>
-        <p class="device-heading-sub">管理采集对象、配置来源与运行状态；业务动作围绕设备展开。</p>
       </div>
       <div class="device-heading-actions">
         <button type="button" class="device-button" @click="refreshDeviceListContext"><DeviceListIcon name="refresh" />刷新列表</button>
@@ -172,7 +171,6 @@
       </div>
       <footer class="device-register-footer">
         <span>{{ deviceResultLabel }}</span>
-        <span class="device-summary-note">{{ deviceSummaryNote }}</span>
         <details class="device-list-help">
           <summary><DeviceListIcon name="info" />操作与状态说明</summary>
           <div class="device-list-help-content">
@@ -570,25 +568,18 @@ const deviceSummaryItems = computed(() => {
     { label: "配置点位", value: totalPoints }
   ];
 });
-const deviceSummaryNote = computed(() => {
-  if (!hasLoadedDeviceList.value) return "尚无成功读取结果";
-  return deviceStore.error ? "显示上次成功读取结果" : "来自当前设备清单";
-});
 const deviceInventoryLabel = computed(() => {
   if (!hasLoadedDeviceList.value) return deviceStore.error ? "数量未知" : deviceStore.loading ? "加载中" : "数量未知";
   return `${filteredDevices.value.length} 台设备`;
 });
 const deviceResultLabel = computed(() => {
   if (!hasLoadedDeviceList.value) return deviceStore.error ? "设备列表暂不可用" : deviceStore.loading ? "正在获取设备列表" : "设备列表尚未加载";
-  const retained = deviceStore.loading || deviceStore.error ? "（上次加载结果）" : "";
+  const retained = deviceStore.loading || deviceStore.error ? "（显示上次数据）" : "";
   return `显示 ${filteredDevices.value.length} 台设备${retained}`;
 });
 const deviceEmptyTitle = computed(() => deviceStore.error ? "设备配置暂不可用" : hasDeviceFilters.value ? "没有符合筛选条件的设备" : "当前没有设备配置");
 const devicePresentations = computed(() => new Map(filteredDevices.value.map((device) => [device.normalizedId, deviceListPresentation(device)])));
 const deviceMenuPopoverStyle = {
-  "--app-overlay-bg": "#1d2a3d",
-  "--app-overlay-border": "#526d8f",
-  "--app-overlay-shadow": "0 18px 48px #050e1d99",
   padding: "5px",
   borderRadius: "8px",
   fontFamily: "var(--app-font-family)"

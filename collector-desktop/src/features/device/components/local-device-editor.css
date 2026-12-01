@@ -3,7 +3,7 @@
   position: fixed;
   inset: 0;
   z-index: 2000;
-  background: rgba(29, 48, 61, 0.46);
+  background: rgb(16 37 48 / 49%);
   backdrop-filter: blur(2px);
 }
 
@@ -11,7 +11,7 @@
   --editor-bg: var(--console-panel);
   --editor-surface: var(--console-panel);
   --editor-input: var(--console-input-bg);
-  --panel-line: var(--console-border-soft);
+  --panel-line: var(--console-border);
   --panel-muted: var(--console-text-muted);
   --panel-text: var(--console-text-primary);
   position: fixed;
@@ -28,7 +28,7 @@
   overflow: hidden;
   transform: translate(-50%, -50%);
   color: var(--panel-text);
-  border: 1px solid var(--console-border-soft);
+  border: 1px solid var(--console-overlay-border);
   border-radius: 6px;
   background: var(--editor-bg);
   box-shadow: var(--console-overlay-shadow);
@@ -50,7 +50,7 @@
   justify-content: space-between;
   gap: 16px;
   border-bottom: 1px solid var(--panel-line);
-  background: var(--editor-surface);
+  background: var(--console-panel-soft);
 }
 
 .local-title-copy {
@@ -72,7 +72,7 @@
 .local-title-line h3 {
   color: var(--panel-text);
   font-size: 19px;
-  font-weight: 600;
+  font-weight: 650;
   line-height: 1.4;
 }
 
@@ -86,13 +86,6 @@
   border: 1px solid var(--console-border-active);
   border-radius: 7px;
   background: var(--console-bg-soft);
-}
-
-.local-title-copy p {
-  margin-top: 3px;
-  padding-left: 0;
-  color: var(--panel-muted);
-  font-size: 12px;
 }
 
 .local-editor-title-actions,
@@ -151,6 +144,8 @@
   color: #fff;
   border-color: var(--console-primary);
   background: var(--console-primary);
+  box-shadow: var(--app-primary-shadow);
+  font-weight: 600;
 }
 
 .local-device-panel .primary:hover:not(:disabled) {
@@ -211,7 +206,7 @@
 .local-device-panel .local-editor-tab.is-active {
   color: var(--console-primary);
   border-bottom-color: var(--console-primary);
-  background: transparent;
+  background: var(--console-panel-soft);
 }
 
 .local-editor-tab.is-active small {
@@ -1602,10 +1597,6 @@
 
   .local-title-line h3 {
     font-size: 17px;
-  }
-
-  .local-title-copy p {
-    padding-left: 0;
   }
 
   .device-symbol,

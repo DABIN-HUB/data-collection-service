@@ -68,6 +68,7 @@ function tickClock() {
   gap: 16px;
   border-bottom: 1px solid var(--app-color-border);
   background: var(--app-color-panel);
+  box-shadow: 0 1px 3px rgb(16 42 53 / 5%);
 }
 
 .app-topbar .node-status-bar {
