@@ -188,8 +188,6 @@ public class LocalDeviceConfigApplicationService {
                 return error("保存本地临时设备失败: " + device.getDeviceId());
             }
 
-            long configVersion = commit.configVersion();
-            boolean changed = commit.previousVersion() != configVersion;
             boolean started = false;
             String startStatus = "NOT_REQUESTED";
             String startError = null;
@@ -219,8 +217,8 @@ public class LocalDeviceConfigApplicationService {
                     .temporaryConfig(true)
                     .started(started)
                     .saved(true)
-                    .changed(changed)
-                    .configVersion(configVersion)
+                    .changed(commit.changed())
+                    .configVersion(commit.configVersion())
                     .persistedRevision(commit.persistedRevision())
                     .startRequested(request.isStartAfterSave())
                     .startStatus(startStatus)

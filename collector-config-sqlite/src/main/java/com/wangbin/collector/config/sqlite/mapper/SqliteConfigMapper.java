@@ -41,6 +41,7 @@ public interface SqliteConfigMapper {
     RemoteSnapshot findRemoteSnapshot(@Param("source") String source, @Param("id") String id,
                                       @Param("version") String version);
     List<RemoteSnapshot> listRemoteSnapshots(@Param("source") String source);
+    long latestRemoteWriteRevision(@Param("source") String source, @Param("id") String id);
     long currentRevision();
     List<ConfigurationRevision> listRevisions(@Param("after") long after, @Param("limit") int limit);
     MigrationRecord findMigration(@Param("id") String id);

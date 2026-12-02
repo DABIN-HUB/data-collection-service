@@ -18,5 +18,8 @@ public enum ConfigLoadStatus {
     /**
      * 加载失败
      */
-    FAILED
+    FAILED,
+
+    /** 已收到响应，但不能将其当作可信配置或离线故障。 */
+    REJECTED
 }

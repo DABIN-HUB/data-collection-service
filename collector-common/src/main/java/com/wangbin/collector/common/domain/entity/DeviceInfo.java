@@ -123,6 +123,9 @@ public class DeviceInfo {
     /** 配置来源，本地临时设备使用“本地”。 */
     private String configSource;
 
+    /** 配置来源作用域；远端格式为 remote:tenantId:serviceId，本地默认为 local:default。 */
+    private String sourceScope;
+
     /** True when the 设备 only exists in the 采集器 runtime 缓存. */
     private Boolean temporaryConfig;
 

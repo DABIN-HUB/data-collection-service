@@ -112,6 +112,9 @@
     <select id="listGatewaySettings" resultMap="gatewaySetting">SELECT setting_key, config_json, revision FROM dc_gateway_setting ORDER BY setting_key</select>
     <select id="findRemoteSnapshot" resultMap="remoteSnapshot">SELECT source, snapshot_id, source_version, config_json, revision FROM dc_remote_snapshot WHERE source = #{source} AND snapshot_id = #{id} AND source_version = #{version}</select>
     <select id="listRemoteSnapshots" resultMap="remoteSnapshot">SELECT source, snapshot_id, source_version, config_json, revision FROM dc_remote_snapshot WHERE source = #{source} ORDER BY snapshot_id, source_version</select>
+    <select id="latestRemoteWriteRevision" resultType="long">
+        SELECT COALESCE(MAX(revision), 0) FROM dc_remote_snapshot WHERE source = #{source} AND snapshot_id = #{id}
+    </select>
     <select id="currentRevision" resultType="long">SELECT COALESCE(MAX(revision), 0) FROM dc_config_revision</select>
     <select id="listRevisions" resultMap="configurationRevision">SELECT revision, entity_type, entity_id, operation, created_at FROM dc_config_revision WHERE revision &gt; #{after} ORDER BY revision LIMIT #{limit}</select>
     <select id="findMigration" resultMap="migration">SELECT migration_id, source_path, source_sha256, device_count, connection_count, point_count, completed_at FROM dc_json_migration WHERE migration_id = #{id}</select>

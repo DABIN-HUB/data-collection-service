@@ -24,6 +24,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 
 /**
  * 编排设备启动、停止和启动失败清理，避免调度器直接承载设备生命周期细节。
@@ -188,6 +189,11 @@ public class DeviceLifecycleCoordinator {
 
     public long getIntentRevision(String deviceId) {
         return runtimeState.getIntentRevision(deviceId);
+    }
+
+    /** 返回设备最近一次运行代次，用于配置应用回执与迟到结果对账。 */
+    public long lastGeneration(String deviceId) {
+        return runtimeState.lastGeneration(deviceId);
     }
 
     boolean isRunningIntent(String deviceId, long revision) {
@@ -423,11 +429,18 @@ public class DeviceLifecycleCoordinator {
 
     /** 删除事件必须在单设备生命周期锁内同时核对版本墓碑和当前缺失状态。 */
     long invalidateDeviceForDeletion(String deviceId, long configVersion, ConfigManager configManager) {
+        return invalidateDeviceForDeletion(deviceId, configVersion, configManager, () -> true);
+    }
+
+    long invalidateDeviceForDeletion(String deviceId, long configVersion, ConfigManager configManager,
+                                     BooleanSupplier currentAttempt) {
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
             long[] revision = {-1L};
             configManager.runIfConfigurationCurrent(deviceId, configVersion, () -> {
-                if (!configManager.containsDevice(deviceId)) revision[0] = runtimeState.requestStopped(deviceId);
+                if (!configManager.containsDevice(deviceId) && currentAttempt.getAsBoolean()) {
+                    revision[0] = runtimeState.requestStopped(deviceId);
+                }
             });
             if (revision[0] < 0L) return -1L;
             // 先释放配置读锁再进入采集门，避免与 telemetry 的采集门→配置读锁形成反向嵌套。
@@ -440,18 +453,27 @@ public class DeviceLifecycleCoordinator {
 
     boolean stopDeletedDevice(String deviceId, long revision, boolean wasRunning, boolean wasStarting,
                               long configVersion, ConfigManager configManager) {
+        return stopDeletedDevice(deviceId, revision, wasRunning, wasStarting, configVersion, configManager,
+                () -> true) != DeletionOutcome.FAILED;
+    }
+
+    enum DeletionOutcome { REMOVED, FAILED, CANCELLED }
+
+    DeletionOutcome stopDeletedDevice(String deviceId, long revision, boolean wasRunning, boolean wasStarting,
+                                      long configVersion, ConfigManager configManager, BooleanSupplier currentAttempt) {
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
             boolean[] currentDeletion = {false};
             configManager.runIfConfigurationCurrent(deviceId, configVersion, () ->
                     currentDeletion[0] = !configManager.containsDevice(deviceId)
                             && getDesiredState(deviceId) == SchedulerRuntimeState.DesiredState.STOPPED
-                            && getIntentRevision(deviceId) == revision);
-            if (!currentDeletion[0]) return true;
+                            && getIntentRevision(deviceId) == revision
+                            && currentAttempt.getAsBoolean());
+            if (!currentDeletion[0]) return DeletionOutcome.CANCELLED;
             // 配置读锁不包围采集门或资源清理；新代次启动仍被当前生命周期锁阻挡。
             boolean stopped = stopDevice(deviceId, wasRunning, wasStarting);
             if (stopped) runtimeState.forgetStoppedIntentAfterDeletion(deviceId, revision);
-            return stopped;
+            return stopped ? DeletionOutcome.REMOVED : DeletionOutcome.FAILED;
         } finally {
             releaseLifecycleLock(deviceId, lifecycleLock);
         }

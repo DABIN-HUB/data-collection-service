@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -49,6 +50,40 @@ public class ConfigSyncServiceTest {
         assertEquals(1, events.size());
         assertEquals("device", events.get(0).getConfigType());
         assertEquals("dev-1", events.get(0).getDeviceId());
+    }
+
+    @Test
+    void retainsOneExplicitSyncRequestedDuringProbe() throws Exception {
+        StubConfigLoader loader = new StubConfigLoader();
+        loader.setSnapshot(List.of(device("dev-1", "old", "MODBUS_TCP", 2000)), Map.of(), Map.of());
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        loader.blockLoadAllDevices(entered, release);
+        var queued = new LinkedBlockingQueue<Runnable>();
+        ConfigSyncService service = new ConfigSyncService(loader, queued::add, new CollectorProperties());
+        Thread probe = new Thread(service::scheduledSync);
+        probe.start();
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            service.triggerManualSync();
+            service.triggerManualSync();
+            // 先让旧实现已提交的任务遇到同步门禁，固定触发丢失的交错。
+            Runnable task;
+            while ((task = queued.poll()) != null) task.run();
+            assertEquals(1, loader.loadAllDevicesCalls());
+        } finally {
+            release.countDown();
+            probe.join(2000);
+        }
+        assertFalse(probe.isAlive());
+        assertEquals(1, queued.size(), "探测结束时须保留一次显式请求");
+        service.scheduledSync();
+        assertEquals(1, loader.loadAllDevicesCalls(), "新的探测不能抢占已保留的显式任务");
+        loader.setSnapshot(List.of(device("dev-1", "new", "MODBUS_TCP", 2000)), Map.of(), Map.of());
+        queued.remove().run();
+        assertEquals(2, loader.loadAllDevicesCalls());
+        assertEquals("new", service.getDeviceConfigs().get("dev-1").getDeviceName());
+        assertTrue(queued.isEmpty());
     }
 
     @Test

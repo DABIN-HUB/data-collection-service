@@ -9,6 +9,7 @@ import com.wangbin.collector.api.controller.dto.ConfigImportRequest;
 import com.wangbin.collector.api.controller.dto.ConfigImportResult;
 import com.wangbin.collector.api.controller.dto.ConfigSummaryResponse;
 import com.wangbin.collector.api.controller.dto.ConfigSyncStatusResponse;
+import com.wangbin.collector.api.controller.dto.ConfigSyncTargetStatusResponse;
 import com.wangbin.collector.api.controller.dto.DeviceConfigBundleRequest;
 import com.wangbin.collector.api.controller.dto.DeviceConfigBundleResponse;
 import com.wangbin.collector.api.controller.dto.DeviceConfigCommitResponse;
@@ -90,10 +91,12 @@ public class ConfigConsoleApplicationService {
      * @return 设备配置列表响应
      */
     public ApiResult<ConfigDeviceListResponse> getAllDevices() {
-        List<DeviceInfo> devices = configManager.getConfigurationDevices().stream().map(sensitiveConfigSanitizer::sanitize).toList();
+        var current = configManager.getConfigurationDeviceList();
+        List<DeviceInfo> devices = current.devices().stream().map(sensitiveConfigSanitizer::sanitize).toList();
         ConfigDeviceListResponse response = ConfigDeviceListResponse.builder()
                 .devices(devices)
                 .count(devices.size())
+                .remoteStatus(current.remoteStatus())
                 .build();
         return success(response);
     }
@@ -463,15 +466,35 @@ public class ConfigConsoleApplicationService {
      * @return 配置同步状态响应
      */
     public ApiResult<ConfigSyncStatusResponse> getSyncStatus() {
+        ConfigSyncService.ApplicationStatusSnapshot application = configSyncService.getApplicationStatus();
+        List<ConfigSyncTargetStatusResponse> targets = application.targets().stream()
+                .map(ConfigSyncTargetStatusResponse::from).toList();
+        int pending = (int) application.targets().stream().filter(target -> "PENDING".equals(target.status())).count();
+        int completed = (int) application.targets().stream()
+                .filter(target -> "APPLIED".equals(target.status()) || "REMOVED".equals(target.status())).count();
+        int failed = (int) application.targets().stream().filter(target -> "FAILED".equals(target.status())).count();
+        int cancelled = (int) application.targets().stream().filter(target -> "CANCELLED".equals(target.status())).count();
         ConfigSyncStatusResponse response = ConfigSyncStatusResponse.builder()
-                .serviceId(configSyncService.getServiceId())
-                .lastSyncTime(configSyncService.getLastSyncTime())
-                .syncInterval(configSyncService.getSyncInterval())
+                .serviceId(application.serviceId())
+                .lastSyncTime(application.lastSyncTime())
+                .syncInterval(application.syncInterval())
                 .listenerCount(configSyncService.getListenerCount())
-                .consecutiveFailures(configSyncService.getConsecutiveFailures())
-                .lastFailureTime(configSyncService.getLastFailureTime())
-                .sourceVersion(configSyncService.getSourceVersion())
-                .snapshotDeviceCount(configSyncService.getSnapshotDeviceCount())
+                .consecutiveFailures(application.consecutiveFailures())
+                .lastFailureTime(application.lastFailureTime())
+                .sourceVersion(application.sourceVersion())
+                .snapshotDeviceCount(application.snapshotDeviceCount())
+                .syncState(application.syncState())
+                .sourceScope(application.sourceScope())
+                .sourceRevision(application.sourceRevision())
+                .commitStatus(application.commitStatus())
+                .applicationStatus(application.applicationStatus())
+                .applicationRevision(application.applicationRevision())
+                .applicationTargetCount(targets.size())
+                .applicationPendingCount(pending)
+                .applicationCompletedCount(completed)
+                .applicationFailedCount(failed)
+                .applicationCancelledCount(cancelled)
+                .applicationTargets(targets)
                 .build();
         return success(response);
     }

@@ -1,10 +1,22 @@
 package com.wangbin.collector.config.sqlite.mybatis;
 
+import com.wangbin.collector.common.domain.entity.DeviceConnection;
+import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.config.sqlite.database.SqliteDatabase;
+import com.wangbin.collector.config.sqlite.runtime.WangbinSqliteLocalConfigurationPersistence;
 import com.wangbin.collector.config.sqlite.service.impl.SqliteConfigServiceImpl;
+import com.wangbin.collector.core.config.CollectorProperties;
+import com.wangbin.collector.core.config.loader.RemoteConfigLoader;
+import com.wangbin.collector.core.config.manager.ConfigSyncService;
+import com.wangbin.collector.core.config.model.ConfigLoadResult;
+import com.wangbin.collector.core.config.model.ConfigSnapshot;
+import com.wangbin.collector.core.config.model.ConfigUpdateEvent;
 import com.wangbin.collector.core.config.persistence.ConfigurationCommitUncertainException;
+import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.boot.web.client.RestTemplateBuilder;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
@@ -15,9 +27,12 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -58,7 +73,7 @@ class SqlitePooledTransactionRecoveryTest {
         try (var runtime = SqlitePersistenceRuntime.open(database, 1, 0, 500, connections.dataSource())) {
             var service = new SqliteConfigServiceImpl(runtime);
             service.transaction(w -> w.saveGatewaySetting("before", "{}", 0));
-            connections.failNextCommit.set(true);
+            connections.commitFault.set(CommitFault.BEFORE);
             assertThrows(ConfigurationCommitUncertainException.class,
                     () -> service.transaction(w -> w.saveGatewaySetting("uncertain", "{}", 0)));
             Connection untrusted = connections.faultedPhysical.get();
@@ -105,11 +120,88 @@ class SqlitePooledTransactionRecoveryTest {
                 .noneMatch(thread -> thread.isAlive() && thread.getName().startsWith("wangbin-sqlite")));
     }
 
+    @Test
+    void remoteCommitAcknowledgementIsReconciledWithoutReplayingSqlOrFetchingAnotherCandidate() throws Exception {
+        for (CommitFault fault : CommitFault.values()) {
+            Path path = directory.resolve(fault.name()).resolve("collector.db");
+            var database = SqliteDatabase.createNew(path, 500);
+            var connections = new FaultingConnections(database);
+            try (var runtime = SqlitePersistenceRuntime.open(database, 1, 0, 500, connections.dataSource())) {
+                var store = new SqliteConfigServiceImpl(runtime);
+                var bridge = new WangbinSqliteLocalConfigurationPersistence(store);
+                var beans = new StaticListableBeanFactory(Map.of("persistence", bridge));
+                var properties = new CollectorProperties();
+                var offered = new AtomicInteger(1);
+                var fetches = new AtomicInteger();
+                var loader = new RemoteConfigLoader(new RestTemplateBuilder(), properties) {
+                    @Override public ConfigLoadResult loadSnapshotResult() {
+                        fetches.incrementAndGet();
+                        int revision = offered.get();
+                        var device = new DeviceInfo();
+                        device.setDeviceId("remote-device");
+                        device.setDeviceName("sample-" + revision);
+                        device.setProtocolType("MODBUS_TCP");
+                        var connection = new DeviceConnection();
+                        connection.setDeviceId(device.getDeviceId());
+                        connection.setConnectionType("MODBUS_TCP");
+                        connection.setHost("127.0.0.1");
+                        connection.setPort(1502);
+                        var snapshot = new ConfigSnapshot(Map.of(device.getDeviceId(), device), Map.of(),
+                                Map.of(device.getDeviceId(), connection));
+                        return ConfigLoadResult.success(snapshot, "v" + revision, revision);
+                    }
+                };
+                var sync = new ConfigSyncService(loader, Runnable::run, properties,
+                        beans.getBeanProvider(WangbinLocalConfigurationPersistence.class));
+                var events = new ArrayList<ConfigUpdateEvent>();
+                sync.registerConfigListener(events::add);
+                sync.syncAllConfig();
+                assertEquals(1L, sync.getSourceRevision());
+                long base = store.currentRevision();
+                int commits = connections.commitAttempts.get();
+                events.clear();
+                offered.set(2);
+                connections.commitFault.set(fault);
+                sync.syncAllConfig();
+                long durable = bridge.readRemoteCurrent(sync.getSourceScope()).orElseThrow().sourceRevision();
+
+                if (fault == CommitFault.BEFORE) {
+                    assertEquals(1L, durable);
+                    assertEquals(base, store.currentRevision());
+                    assertEquals("NOT_APPLIED", sync.getApplicationStatus().commitStatus());
+                    assertTrue(events.isEmpty());
+                } else {
+                    assertEquals(2L, durable);
+                    long committed = store.currentRevision();
+                    assertTrue(committed > base);
+                    if (fault == CommitFault.AFTER_WITH_UNREADABLE_RECEIPT) {
+                        assertEquals("PENDING_CONFIRMATION", sync.getApplicationStatus().commitStatus());
+                        assertEquals(1L, sync.getSourceRevision());
+                        assertTrue(events.isEmpty());
+                        offered.set(3);
+                        sync.syncAllConfig();
+                        assertEquals(committed, store.currentRevision());
+                    }
+                    assertEquals("COMMITTED", sync.getApplicationStatus().commitStatus());
+                    assertEquals(2L, sync.getSourceRevision());
+                    assertEquals(1, events.size());
+                    assertEquals(2L, events.get(0).getSourceRevision());
+                }
+                assertEquals(2, fetches.get());
+                assertEquals(commits + 1, connections.commitAttempts.get());
+            }
+            assertClosed(connections, path);
+        }
+    }
+
+    private enum CommitFault { BEFORE, AFTER, AFTER_WITH_UNREADABLE_RECEIPT }
+
     private static final class FaultingConnections {
         private final SqliteConnectionDataSource delegate;
         private final List<Connection> physical = new CopyOnWriteArrayList<>();
-        private final AtomicBoolean failNextCommit = new AtomicBoolean();
         private final AtomicBoolean failNextEnd = new AtomicBoolean();
+        private final AtomicInteger commitAttempts = new AtomicInteger();
+        private final AtomicReference<CommitFault> commitFault = new AtomicReference<>();
         private final AtomicReference<Connection> faultedPhysical = new AtomicReference<>();
 
         private FaultingConnections(SqliteDatabase database) {
@@ -132,11 +224,20 @@ class SqlitePooledTransactionRecoveryTest {
                                     return Proxy.newProxyInstance(Statement.class.getClassLoader(),
                                             new Class<?>[]{Statement.class}, (s, operation, values) -> {
                                                 if (operation.getName().equals("execute") && values != null
-                                                        && values.length > 0 && values[0] instanceof String sql
-                                                        && ((sql.equals("COMMIT") && failNextCommit.compareAndSet(true, false))
-                                                        || (sql.equals("END") && failNextEnd.compareAndSet(true, false)))) {
-                                                    faultedPhysical.set(actual);
-                                                    throw new SQLException("受控事务结束异常");
+                                                        && values.length > 0 && values[0] instanceof String sql) {
+                                                    if (sql.equals("COMMIT")) {
+                                                        commitAttempts.incrementAndGet();
+                                                        CommitFault fault = commitFault.getAndSet(null);
+                                                        if (fault != null) {
+                                                            if (fault != CommitFault.BEFORE) invoke(statement, operation, values);
+                                                            if (fault == CommitFault.AFTER_WITH_UNREADABLE_RECEIPT) failNextEnd.set(true);
+                                                            faultedPhysical.set(actual);
+                                                            throw new SQLException("受控提交回执异常");
+                                                        }
+                                                    } else if (sql.equals("END") && failNextEnd.compareAndSet(true, false)) {
+                                                        faultedPhysical.set(actual);
+                                                        throw new SQLException("受控只读结束异常");
+                                                    }
                                                 }
                                                 return invoke(statement, operation, values);
                                             });

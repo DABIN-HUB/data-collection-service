@@ -11,21 +11,129 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 私有 JDBC、版本和文件安全的真实集成验证。 */
 class SqliteDatabaseTest {
+    private static final String V001_SCRIPT = "V001__wangbin_configuration.sql";
+    private static final String V002_SCRIPT = "V002__remote_configuration_source.sql";
     @TempDir Path temp;
     private Path path() { return temp.resolve("private-data/collector.db"); }
-    @Test void migrationScriptChecksumIgnoresOnlyCrossPlatformLineEndings() throws Exception {
-        assertEquals("first\nsecond\nthird\n", SqliteDatabase.canonicalScript("first\r\nsecond\rthird\n"));
-        assertNotEquals(SqliteDatabase.canonicalScript("SELECT 1;\r\n"), SqliteDatabase.canonicalScript("SELECT 2;\n"));
+    @Test void migrationScriptChecksumIgnoresOnlyCrossPlatformLineEndings() {
+        String carriageReturn = Character.toString(13);
+        assertEquals("first\nsecond\nthird\n",
+                SqliteDatabase.canonicalScript("first" + carriageReturn + "\nsecond" + carriageReturn + "third\n"));
+        assertNotEquals(SqliteDatabase.canonicalScript("SELECT 1;" + carriageReturn + "\n"),
+                SqliteDatabase.canonicalScript("SELECT 2;\n"));
+    }
+    @Test void freshInstallRecordsCurrentVersionAndCanonicalChecksum() throws Exception {
         var database = SqliteDatabase.createNew(path(), 100);
-        try (var stream = SqliteDatabase.class.getResourceAsStream("/db/migration/V001__wangbin_configuration.sql");
-             var connection = database.openConnection(); var sql = connection.createStatement();
-             var rows = sql.executeQuery("SELECT checksum FROM dc_schema_version")) {
-            assertNotNull(stream);
-            String script = new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).replace("\r\n", "\n").replace('\r', '\n');
-            String expected = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(script.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
-            assertTrue(rows.next()); assertEquals(expected, rows.getString(1));
+        try (var connection = database.openConnection()) {
+            assertVersion(connection, 2, V002_SCRIPT);
         }
+    }
+
+    @Test void upgradePreservesV001ConfigurationAndQuiescentBackupCanBeRestored() throws Exception {
+        createV001(path());
+        Path backup = Files.copy(path(), temp.resolve("collector-v1.backup"));
+        var original = storedConfiguration(backup);
+
+        SqliteDatabase.openExisting(path(), 100);
+        try (var connection = SqliteDatabase.openExisting(path(), 100).openConnection()) {
+            assertVersion(connection, 2, V002_SCRIPT);
+            assertEquals("ok", rows(connection, "PRAGMA quick_check", 1).get(0).get(0));
+            assertTrue(rows(connection, "PRAGMA foreign_key_check", 1).isEmpty());
+        }
+        assertEquals(original, storedConfiguration(path()));
+
+        Path restored = temp.resolve("restored/collector.db");
+        Files.createDirectories(restored.getParent());
+        Files.copy(backup, restored);
+        try (var connection = jdbc(restored)) {
+            assertVersion(connection, 1, V001_SCRIPT);
+            assertEquals("ok", rows(connection, "PRAGMA quick_check", 1).get(0).get(0));
+        }
+        assertEquals(original, storedConfiguration(restored));
+    }
+
+    @Test void schemaValidationFailureRollsBackVersionAndData() throws Exception {
+        createV001(path());
+        var original = storedConfiguration(path());
+        try (var connection = jdbc(path()); var sql = connection.createStatement()) {
+            sql.execute("CREATE TABLE unexpected(x TEXT)");
+        }
+
+        var failure = assertThrows(IllegalStateException.class, () -> SqliteDatabase.openExisting(path(), 100));
+        assertTrue(failure.getMessage().contains("Schema"));
+        try (var connection = jdbc(path())) {
+            assertVersion(connection, 1, V001_SCRIPT);
+            assertTrue(rows(connection, "SELECT name FROM sqlite_master WHERE name IN "
+                    + "('dc_device_v2','dc_device_connection_v2','dc_device_point_v2')", 1).isEmpty());
+            assertEquals("ok", rows(connection, "PRAGMA quick_check", 1).get(0).get(0));
+        }
+        assertEquals(original, storedConfiguration(path()));
+    }
+
+    private static Connection jdbc(Path file) throws SQLException {
+        return DriverManager.getConnection("jdbc:sqlite:" + file.toUri().toASCIIString());
+    }
+
+    private static String migrationScript(String name) throws Exception {
+        try (var stream = SqliteDatabase.class.getResourceAsStream("/db/migration/" + name)) {
+            assertNotNull(stream);
+            return new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                    .replace(Character.toString(13) + "\n", "\n").replace((char) 13, '\n');
+        }
+    }
+
+    private static String scriptChecksum(String script) throws Exception {
+        return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(script.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    private void assertVersion(Connection connection, int version, String script) throws Exception {
+        assertEquals(0x57424346, pragma(connection, "application_id"));
+        assertEquals(version, pragma(connection, "user_version"));
+        assertEquals(List.of(List.of(String.valueOf(version), script, scriptChecksum(migrationScript(script)),
+                "wangbin-collector-config")), rows(connection,
+                "SELECT version, script_name, checksum, app_identity FROM dc_schema_version", 4));
+    }
+
+    private static void createV001(Path file) throws Exception {
+        Files.createDirectories(file.getParent());
+        String script = migrationScript(V001_SCRIPT);
+        try (var connection = jdbc(file); var sql = connection.createStatement()) {
+            sql.execute("PRAGMA foreign_keys=ON");
+            for (String statement : script.split(";")) {
+                if (!statement.isBlank()) sql.execute(statement.trim());
+            }
+            sql.execute("PRAGMA application_id=1463960390");
+            sql.execute("PRAGMA user_version=1");
+            sql.execute("INSERT INTO dc_schema_version VALUES(1,'" + V001_SCRIPT + "','" + scriptChecksum(script)
+                    + "','wangbin-collector-config','2026-10-22T00:00:00Z')");
+            sql.execute("INSERT INTO dc_config_revision VALUES(7,'DEVICE','d','CREATE','2026-10-22T00:00:00Z')");
+            sql.execute("INSERT INTO dc_device VALUES('d','{\"deviceId\":\"d\",\"configSource\":\"local\",\"temporaryConfig\":true}',7)");
+            sql.execute("INSERT INTO dc_device_connection VALUES('d','{\"deviceId\":\"d\",\"port\":4840}')");
+            sql.execute("INSERT INTO dc_device_point VALUES('a','d',1,0,'second','{\"deviceId\":\"d\",\"pointId\":\"a\",\"status\":0}')");
+            sql.execute("INSERT INTO dc_device_point VALUES('z','d',0,1,'first','{\"deviceId\":\"d\",\"pointId\":\"z\",\"status\":1}')");
+        }
+    }
+
+    private static List<List<List<String>>> storedConfiguration(Path file) throws SQLException {
+        try (var connection = jdbc(file)) {
+            return List.of(rows(connection, "SELECT * FROM dc_config_revision ORDER BY revision", 5),
+                    rows(connection, "SELECT * FROM dc_device ORDER BY device_id", 3),
+                    rows(connection, "SELECT * FROM dc_device_connection ORDER BY device_id", 2),
+                    rows(connection, "SELECT * FROM dc_device_point ORDER BY device_id, sort_order", 6));
+        }
+    }
+
+    private static List<List<String>> rows(Connection connection, String query, int columns) throws SQLException {
+        var result = new ArrayList<List<String>>();
+        try (var sql = connection.createStatement(); var rows = sql.executeQuery(query)) {
+            while (rows.next()) {
+                var row = new ArrayList<String>(columns);
+                for (int column = 1; column <= columns; column++) row.add(rows.getString(column));
+                result.add(row);
+            }
+        }
+        return result;
     }
     private long pragma(Connection connection, String name) throws Exception {
         try (Statement sql = connection.createStatement(); ResultSet rows = sql.executeQuery("PRAGMA " + name)) { assertTrue(rows.next()); return rows.getLong(1); }

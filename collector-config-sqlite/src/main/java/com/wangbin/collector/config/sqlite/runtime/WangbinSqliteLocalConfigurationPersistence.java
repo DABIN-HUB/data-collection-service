@@ -4,14 +4,18 @@ import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.config.sqlite.codec.ConfigurationJsonCodec;
 import com.wangbin.collector.config.sqlite.migration.LegacyJsonMigration;
 import com.wangbin.collector.core.config.model.DeviceContext;
+import com.wangbin.collector.core.config.model.ConfigSnapshot;
 import com.wangbin.collector.core.config.persistence.ConfigurationReader;
 import com.wangbin.collector.core.config.persistence.ConfigurationRevision;
 import com.wangbin.collector.core.config.persistence.ConfigurationStore;
+import com.wangbin.collector.core.config.persistence.ConfigurationConflictException;
 import com.wangbin.collector.core.config.persistence.SqliteConfigService;
 import com.wangbin.collector.core.config.persistence.DeviceConfiguration;
 import com.wangbin.collector.core.config.persistence.MigrationRecord;
 import com.wangbin.collector.core.config.persistence.StoredDeviceConfiguration;
+import com.wangbin.collector.core.config.persistence.StoredDeviceSummary;
 import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence;
+import com.wangbin.collector.core.config.persistence.RemoteSnapshot;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -23,9 +27,11 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -236,8 +242,180 @@ public final class WangbinSqliteLocalConfigurationPersistence implements Wangbin
     private IllegalStateException rejected(String message) { return new IllegalStateException(message); }
 
     @Override public Optional<StoredDeviceConfiguration> findDevice(String deviceId) { return store.findDevice(deviceId); }
+    @Override public List<StoredDeviceConfiguration> listDeviceConfigurations() {
+        return store.readSnapshot(ConfigurationReader::listDevices);
+    }
     @Override public List<DeviceInfo> listDeviceSummaries() {
         return store.listDeviceSummaries().stream().map(codec::toDeviceInfo).toList();
+    }
+
+    @Override public CurrentList readCurrentList(RemoteRead remote) {
+        return store.readSnapshot(reader -> {
+            Map<String, DeviceInfo> local = new LinkedHashMap<>();
+            Map<String, DeviceInfo> scoped = new LinkedHashMap<>();
+            Map<String, Long> revisions = new HashMap<>();
+            for (StoredDeviceSummary row : reader.listDeviceSummaries()) {
+                DeviceInfo device = codec.toDeviceInfo(row);
+                if (isLocal(device)) {
+                    local.put(row.deviceId(), device);
+                } else if (isRemote(device, remote)) {
+                    scoped.put(row.deviceId(), device);
+                    revisions.put(row.deviceId(), row.revision());
+                }
+            }
+            RemoteReadStatus status = null;
+            if (remote != null) {
+                status = remoteReadStatus(reader, remote);
+                if (status == RemoteReadStatus.AVAILABLE && !revisions.equals(remote.authority().deviceRevisions())) {
+                    status = RemoteReadStatus.UNAVAILABLE;
+                }
+                if (status == RemoteReadStatus.COMMIT_PENDING) {
+                    scoped = new LinkedHashMap<>();
+                    for (String id : remote.previous().deviceRevisions().keySet()) {
+                        scoped.put(id, previousDevice(remote.previous(), id, CurrentDetail.DEVICE).context().getDeviceInfo());
+                    }
+                    if (scoped.keySet().stream().anyMatch(local::containsKey)) status = RemoteReadStatus.UNAVAILABLE;
+                }
+                if (status != RemoteReadStatus.UNAVAILABLE) local.putAll(scoped);
+            }
+            return new CurrentList(new ArrayList<>(local.values()), status);
+        });
+    }
+
+    @Override public Optional<CurrentDevice> readCurrentDevice(RemoteRead remote, String deviceId, CurrentDetail detail) {
+        return store.readSnapshot(reader -> {
+            StoredDeviceSummary row = reader.findDeviceSummary(deviceId).orElse(null);
+            DeviceInfo device = row == null ? null : codec.toDeviceInfo(row);
+            if (isLocal(device)) return Optional.of(readDevice(reader, row, device, detail, 0));
+            if (remote == null) return Optional.empty();
+
+            RemoteReadStatus status = remoteReadStatus(reader, remote);
+            if (status == RemoteReadStatus.COMMIT_PENDING && detail != CurrentDetail.START) {
+                return Optional.ofNullable(previousDevice(remote.previous(), deviceId, detail));
+            }
+            if (status != RemoteReadStatus.AVAILABLE) throw new ConfigurationConflictException();
+            Long expected = remote.authority().deviceRevisions().get(deviceId);
+            if (!isRemote(device, remote) && expected == null) return Optional.empty();
+            if (!isRemote(device, remote) || expected == null || row.revision() != expected.longValue()) {
+                throw new ConfigurationConflictException();
+            }
+            return Optional.of(readDevice(reader, row, device, detail, remote.authority().sourceRevision()));
+        });
+    }
+
+    @Override public List<CurrentDevice> readCompleteCurrent(RemoteRead remote) {
+        return store.readSnapshot(reader -> {
+            Map<String, CurrentDevice> devices = new LinkedHashMap<>();
+            for (StoredDeviceSummary row : reader.listDeviceSummaries()) {
+                DeviceInfo device = codec.toDeviceInfo(row);
+                if (isLocal(device)) {
+                    devices.put(row.deviceId(), readDevice(reader, row, device, CurrentDetail.AGGREGATE, 0));
+                }
+            }
+            if (remote != null) {
+                RemoteCurrent current = switch (remoteReadStatus(reader, remote)) {
+                    case AVAILABLE -> readRemoteCurrent(reader, remote.source()).orElseThrow(ConfigurationConflictException::new);
+                    case COMMIT_PENDING -> remote.previous();
+                    case UNAVAILABLE -> throw new ConfigurationConflictException();
+                };
+                if (!remote.committing() && !current.authority().equals(remote.authority())) {
+                    throw new ConfigurationConflictException();
+                }
+                for (String id : current.deviceRevisions().keySet()) {
+                    if (devices.putIfAbsent(id, previousDevice(current, id, CurrentDetail.AGGREGATE)) != null) {
+                        throw new ConfigurationConflictException();
+                    }
+                }
+            }
+            return List.copyOf(devices.values());
+        });
+    }
+
+    private RemoteReadStatus remoteReadStatus(ConfigurationReader reader, RemoteRead remote) {
+        if (remote.committing()) {
+            return remote.previous() == null ? RemoteReadStatus.UNAVAILABLE : RemoteReadStatus.COMMIT_PENDING;
+        }
+        return remote.authority() != null && remote.authority().storageRevision()
+                == reader.latestRemoteWriteRevision(remote.source(), CURRENT_SNAPSHOT_ID)
+                ? RemoteReadStatus.AVAILABLE : RemoteReadStatus.UNAVAILABLE;
+    }
+
+    private CurrentDevice readDevice(ConfigurationReader reader, StoredDeviceSummary row, DeviceInfo device,
+                                     CurrentDetail detail, long sourceRevision) {
+        DeviceContext context = switch (detail) {
+            case DEVICE -> DeviceContext.of(device, null, List.of());
+            case CONNECTION -> codec.toRuntime(new DeviceConfiguration(row.deviceId(), row.deviceJson(),
+                    reader.findDeviceConnection(row.deviceId()).orElse(null), List.of()));
+            case POINTS -> codec.toRuntime(new DeviceConfiguration(row.deviceId(), row.deviceJson(), null,
+                    reader.listDevicePoints(row.deviceId())));
+            case AGGREGATE, START -> codec.toRuntime(reader.findDevice(row.deviceId())
+                    .orElseThrow(ConfigurationConflictException::new).configuration());
+        };
+        return new CurrentDevice(context, row.revision(), sourceRevision);
+    }
+
+    private CurrentDevice previousDevice(RemoteCurrent current, String id, CurrentDetail detail) {
+        Long revision = current.deviceRevisions().get(id);
+        if (revision == null) return null;
+        ConfigSnapshot snapshot = current.snapshot();
+        DeviceContext context = DeviceContext.of(snapshot.device(id),
+                detail == CurrentDetail.CONNECTION || detail == CurrentDetail.AGGREGATE ? snapshot.connection(id) : null,
+                detail == CurrentDetail.POINTS || detail == CurrentDetail.AGGREGATE ? snapshot.points(id) : List.of());
+        return new CurrentDevice(context, revision, current.sourceRevision());
+    }
+
+    private boolean isLocal(DeviceInfo device) {
+        return device != null && "local".equalsIgnoreCase(device.getConfigSource())
+                && Boolean.TRUE.equals(device.getTemporaryConfig())
+                && (!hasText(device.getSourceScope()) || "local:default".equals(device.getSourceScope()));
+    }
+
+    private boolean isRemote(DeviceInfo device, RemoteRead remote) {
+        return device != null && remote != null && "remote".equalsIgnoreCase(device.getConfigSource())
+                && Boolean.FALSE.equals(device.getTemporaryConfig()) && remote.source().equals(device.getSourceScope());
+    }
+    @Override public Set<String> remoteDeviceIds(String source) {
+        return readRemoteCurrent(source).map(current -> Set.copyOf(current.snapshot().deviceIds())).orElseGet(Set::of);
+    }
+    @Override public boolean hasRemoteSnapshot(String source) {
+        return readRemoteCurrent(source).isPresent();
+    }
+    @Override public Optional<RemoteCurrent> readRemoteCurrent(String source) {
+        if (!hasText(source) || "local".equals(source)) return Optional.empty();
+        return store.readSnapshot(reader -> readRemoteCurrent(reader, source));
+    }
+
+    private Optional<RemoteCurrent> readRemoteCurrent(ConfigurationReader reader, String source) {
+        RemoteSnapshot latest = latestRemoteSnapshot(reader.listRemoteSnapshots(source));
+        ConfigSnapshot snapshot = latest == null ? ConfigSnapshot.empty() : codec.decodePersistedSnapshot(latest.configJson());
+        Set<String> ownedIds = new LinkedHashSet<>();
+        reader.listDeviceSummaries().forEach(summary -> {
+            DeviceInfo device = codec.toDeviceInfo(summary);
+            if (source.equals(device.getSourceScope())) ownedIds.add(summary.deviceId());
+        });
+        if (!ownedIds.equals(snapshot.deviceIds())) throw new ConfigurationConflictException();
+        if (latest == null) return Optional.empty();
+        if (!source.equals(latest.source()) || !latest.sourceVersion().equals(codec.persistedSnapshotVersion(latest.configJson()))) {
+            throw new ConfigurationConflictException();
+        }
+        Map<String, Long> revisions = new LinkedHashMap<>();
+        for (String id : ownedIds) {
+            DeviceConfiguration expected = codec.fromPersistedRuntime(snapshot.device(id), snapshot.connection(id), snapshot.points(id));
+            StoredDeviceConfiguration actual = reader.findDevice(id).orElseThrow(ConfigurationConflictException::new);
+            if (!isRemoteConfiguration(expected, source)
+                    || !codec.encodePersistedDevice(expected).equals(codec.encodePersistedDevice(actual.configuration()))) {
+                throw new ConfigurationConflictException();
+            }
+            revisions.put(id, actual.revision());
+        }
+        return Optional.of(new RemoteCurrent(latest, codec.persistedSnapshotRevision(latest.configJson()), snapshot, revisions));
+    }
+
+    @Override public boolean matchesRemoteCandidate(RemoteCurrent current, ConfigSnapshot candidate,
+                                                    String sourceVersion, long sourceRevision) {
+        return current.sourceRevision() == sourceRevision && current.row().sourceVersion().equals(sourceVersion)
+                && codec.readJson(current.row().configJson())
+                .equals(codec.readJson(codec.encodePersistedSnapshot(candidate, sourceVersion, sourceRevision)));
     }
     @Override public Optional<DeviceInfo> findDeviceSummary(String deviceId) {
         return store.findDeviceSummary(deviceId).map(codec::toDeviceInfo);
@@ -259,6 +437,114 @@ public final class WangbinSqliteLocalConfigurationPersistence implements Wangbin
     @Override public DeviceConfiguration fromRuntime(DeviceContext context) { return codec.fromRuntime(context); }
     @Override public boolean equivalent(DeviceContext left, DeviceContext right) { return codec.equivalent(left, right); }
     @Override public <T> T transaction(Function<ConfigurationStore.Writer, T> action) { return store.transaction(action); }
+
+    /**
+     * 在同一 SQLite 写事务内替换当前远端来源的完整配置。
+     * 旧版本、来源冲突和本地同 ID 冲突均在运行投影切换前拒绝，可信空快照会清理该来源旧设备。
+     */
+    @Override
+    public RemoteCurrent persistRemoteSnapshot(ConfigSnapshot snapshot, String source,
+                                               String sourceVersion, long sourceRevision) {
+        if (snapshot == null || source == null || source.isBlank() || "local".equals(source)
+                || sourceVersion == null || sourceVersion.isBlank() || sourceRevision < 1) {
+            throw new IllegalArgumentException("远端快照持久化参数不合法");
+        }
+        return store.transaction(writer -> {
+            RemoteCurrent previous = readRemoteCurrent(writer, source).orElse(null);
+            RemoteSnapshot latest = previous == null ? null : previous.row();
+            String configJson = codec.encodePersistedSnapshot(snapshot, sourceVersion, sourceRevision);
+            if (latest != null) {
+                long latestSourceRevision = previous.sourceRevision();
+                if (sourceRevision < latestSourceRevision) throw new ConfigurationConflictException();
+                if (sourceRevision == latestSourceRevision) {
+                    if (!sourceVersion.equals(codec.persistedSnapshotVersion(latest.configJson()))
+                            || !codec.readJson(latest.configJson()).equals(codec.readJson(configJson))) {
+                        throw new ConfigurationConflictException();
+                    }
+                    return previous;
+                }
+            }
+
+            Set<String> previousIds = previous == null ? Set.of() : previous.snapshot().deviceIds();
+            ConfigSnapshot persisted = codec.decodePersistedSnapshot(configJson);
+            Map<String, DeviceConfiguration> incoming = new LinkedHashMap<>();
+            for (String deviceId : persisted.deviceIds()) {
+                DeviceConfiguration configuration = codec.fromPersistedRuntime(
+                        persisted.device(deviceId), persisted.connection(deviceId), persisted.points(deviceId));
+                if (!isRemoteConfiguration(configuration, source)) {
+                    throw new ConfigurationConflictException();
+                }
+                incoming.put(deviceId, configuration);
+            }
+
+            List<StoredDeviceConfiguration> current = writer.listDevices();
+            Map<String, StoredDeviceConfiguration> currentById = new LinkedHashMap<>();
+            for (StoredDeviceConfiguration stored : current) currentById.put(stored.configuration().deviceId(), stored);
+            for (String deviceId : previousIds) {
+                StoredDeviceConfiguration stored = currentById.get(deviceId);
+                if (stored != null) {
+                    if (!isRemoteConfiguration(stored.configuration(), source)) {
+                        throw new ConfigurationConflictException();
+                    }
+                    if (!incoming.containsKey(deviceId)) {
+                        writer.deleteDevice(deviceId, stored.revision());
+                    }
+                }
+            }
+            Map<String, Long> revisions = new LinkedHashMap<>();
+            for (Map.Entry<String, DeviceConfiguration> entry : incoming.entrySet()) {
+                StoredDeviceConfiguration existing = currentById.get(entry.getKey());
+                if (existing != null && !previousIds.contains(entry.getKey())) {
+                    throw new ConfigurationConflictException();
+                }
+                if (existing != null && !isRemoteConfiguration(existing.configuration(), source)) {
+                    throw new ConfigurationConflictException();
+                }
+                StoredDeviceConfiguration saved = writer.saveDevice(entry.getValue(), existing == null ? 0L : existing.revision());
+                revisions.put(entry.getKey(), saved.revision());
+            }
+
+            RemoteSnapshot sameVersion = writer.findRemoteSnapshot(source, CURRENT_SNAPSHOT_ID, sourceVersion).orElse(null);
+            RemoteSnapshot saved = writer.saveRemoteSnapshot(source, CURRENT_SNAPSHOT_ID, sourceVersion, configJson,
+                    sameVersion == null ? 0L : sameVersion.revision());
+            return new RemoteCurrent(saved, sourceRevision, persisted, revisions);
+        });
+    }
+
+    private static final String CURRENT_SNAPSHOT_ID = "current";
+
+    private RemoteSnapshot latestRemoteSnapshot(List<RemoteSnapshot> snapshots) {
+        RemoteSnapshot latest = null;
+        long latestRevision = 0L;
+        Set<Long> revisions = new HashSet<>();
+        for (RemoteSnapshot snapshot : snapshots) {
+            if (!CURRENT_SNAPSHOT_ID.equals(snapshot.snapshotId())) continue;
+            long revision = codec.persistedSnapshotRevision(snapshot.configJson());
+            if (!revisions.add(revision)) throw new ConfigurationConflictException();
+            if (revision > latestRevision) {
+                latest = snapshot;
+                latestRevision = revision;
+            }
+        }
+        return latest;
+    }
+
+
+    private boolean isRemoteConfiguration(DeviceConfiguration configuration, String source) {
+        try {
+            DeviceContext context = codec.toRuntime(configuration);
+            DeviceInfo device = context == null ? null : context.getDeviceInfo();
+            return device != null && "remote".equalsIgnoreCase(device.getConfigSource())
+                    && Boolean.FALSE.equals(device.getTemporaryConfig())
+                    && source.equals(device.getSourceScope());
+        } catch (RuntimeException invalid) {
+            return false;
+        }
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
 
     /** 只保存无负载审计状态，禁止记录源文件或完整配置。 */
     private record AuditState(Map<String, Long> revisions, Set<String> changed) {

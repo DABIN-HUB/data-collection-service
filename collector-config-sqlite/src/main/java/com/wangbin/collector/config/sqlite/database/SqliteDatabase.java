@@ -16,8 +16,15 @@ import java.util.*;
 public final class SqliteDatabase {
     private static final int APP_ID = 0x57424346;
     private static final String IDENTITY = "wangbin-collector-config";
-    private static final String SCRIPT = "V001__wangbin_configuration.sql";
-    private static final int VERSION = 1;
+    private static final String INITIAL_SCRIPT = "V001__wangbin_configuration.sql";
+    private static final String SCRIPT = "V002__remote_configuration_source.sql";
+    private static final int INITIAL_VERSION = 1;
+    private static final int VERSION = 2;
+
+    /** 只读诊断读取的修订及设备表在这两个版本中兼容，不接受未知版本。 */
+    public static boolean supportsRevisionDiagnostics(long applicationId, long version) {
+        return applicationId == APP_ID && (version == INITIAL_VERSION || version == VERSION);
+    }
     private final Path path;
     private final int busyTimeoutMs;
 
@@ -57,7 +64,7 @@ public final class SqliteDatabase {
             SqliteFileSecurity.restrict(target, false);
             SqliteDatabase database = new SqliteDatabase(target, busyTimeoutMs);
             try (Connection connection = database.connect(false)) {
-                String script = loadScript();
+                String script = loadScript(SCRIPT);
                 connection.setAutoCommit(false);
                 try {
                     for (String statement : statements(script)) execute(connection, statement);
@@ -103,7 +110,7 @@ public final class SqliteDatabase {
             if (Files.size(target) == 0) throw new IllegalStateException("已有数据库为空文件，禁止重建");
             SqliteDatabase database = new SqliteDatabase(target, busyTimeoutMs);
             try (Connection connection = database.connect(true)) {
-                database.validateSchema(connection);
+                database.validateOrMigrateSchema(connection);
                 initializeWal(connection);
             }
             database.secureFiles();
@@ -179,11 +186,94 @@ public final class SqliteDatabase {
         catch (IOException | SecurityException exception) { throw new IllegalStateException("数据库文件权限校验失败"); }
     }
 
+    /** 只执行已知的 V001 到 V002 兼容迁移，不接受跳版本或未知数据库。 */
+    private void validateOrMigrateSchema(Connection connection) throws SQLException {
+        int currentVersion = (int) number(connection, "PRAGMA user_version");
+        if (currentVersion == VERSION) {
+            validateSchema(connection);
+            return;
+        }
+        if (currentVersion != INITIAL_VERSION) {
+            throw new IllegalStateException("数据库 Schema 版本未知或不支持升级");
+        }
+
+        String script = loadScript(SCRIPT);
+        connection.setAutoCommit(false);
+        try {
+            validateVersionMarker(connection, INITIAL_VERSION, INITIAL_SCRIPT);
+            String deviceTable = schemaStatement(script, "CREATE TABLE dc_device (")
+                    .replace("CREATE TABLE dc_device (", "CREATE TABLE dc_device_v2 (");
+            String connectionTable = schemaStatement(script, "CREATE TABLE dc_device_connection (")
+                    .replace("CREATE TABLE dc_device_connection (", "CREATE TABLE dc_device_connection_v2 (")
+                    .replace("REFERENCES dc_device(", "REFERENCES dc_device_v2(");
+            String pointTable = schemaStatement(script, "CREATE TABLE dc_device_point (")
+                    .replace("CREATE TABLE dc_device_point (", "CREATE TABLE dc_device_point_v2 (")
+                    .replace("REFERENCES dc_device(", "REFERENCES dc_device_v2(");
+            execute(connection, deviceTable);
+            execute(connection, connectionTable);
+            execute(connection, pointTable);
+            execute(connection, "INSERT INTO dc_device_v2(device_id, device_json, revision) "
+                    + "SELECT device_id, device_json, revision FROM dc_device");
+            execute(connection, "INSERT INTO dc_device_connection_v2(device_id, connection_json) "
+                    + "SELECT device_id, connection_json FROM dc_device_connection");
+            execute(connection, "INSERT INTO dc_device_point_v2(point_id, device_id, sort_order, status, point_code, point_json) "
+                    + "SELECT point_id, device_id, sort_order, status, point_code, point_json FROM dc_device_point");
+            execute(connection, "DROP TABLE dc_device_connection");
+            execute(connection, "DROP TABLE dc_device_point");
+            execute(connection, "DROP TABLE dc_device");
+            execute(connection, "ALTER TABLE dc_device_v2 RENAME TO dc_device");
+            execute(connection, "ALTER TABLE dc_device_connection_v2 RENAME TO dc_device_connection");
+            execute(connection, "ALTER TABLE dc_device_point_v2 RENAME TO dc_device_point");
+            for (String statement : statements(script)) {
+                if (statement.startsWith("CREATE INDEX ")) {
+                    String indexName = statement.split("\\s+", 4)[2];
+                    if (!indexExists(connection, indexName)) execute(connection, statement);
+                }
+            }
+            replaceVersionMarker(connection, script);
+            execute(connection, "PRAGMA user_version=" + VERSION);
+            // 结构或完整性不合格时连同版本标记一起回滚，不留下打开失败的 V002。
+            validateSchema(connection);
+            connection.commit();
+        } catch (SQLException | RuntimeException exception) {
+            rollback(connection);
+            throw exception;
+        }
+        // 仅在成功后恢复自动提交；回滚失败时由调用方关闭连接，避免隐式提交。
+        connection.setAutoCommit(true);
+    }
+
+    private void validateVersionMarker(Connection connection, int version, String scriptName) throws SQLException {
+        String script = loadScript(scriptName);
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT version, script_name, checksum, app_identity FROM dc_schema_version WHERE version = ?")) {
+            query.setInt(1, version);
+            try (ResultSet row = query.executeQuery()) {
+                if (!row.next() || !scriptName.equals(row.getString(2))
+                        || !checksum(script).equals(row.getString(3)) || !IDENTITY.equals(row.getString(4))) {
+                    throw new IllegalStateException("数据库 Schema 脚本身份或校验和不匹配");
+                }
+            }
+        }
+    }
+
+    private void replaceVersionMarker(Connection connection, String script) throws SQLException {
+        execute(connection, "DELETE FROM dc_schema_version");
+        try (PreparedStatement insert = connection.prepareStatement("INSERT INTO dc_schema_version VALUES (?, ?, ?, ?, ?)")) {
+            insert.setInt(1, VERSION);
+            insert.setString(2, SCRIPT);
+            insert.setString(3, checksum(script));
+            insert.setString(4, IDENTITY);
+            insert.setString(5, Instant.now().toString());
+            insert.executeUpdate();
+        }
+    }
+
     private void validateSchema(Connection connection) throws SQLException {
         if (number(connection, "PRAGMA application_id") != APP_ID || number(connection, "PRAGMA user_version") != VERSION) {
             throw new IllegalStateException("数据库应用身份或 Schema 版本未知、不兼容");
         }
-        String script = loadScript();
+        String script = loadScript(SCRIPT);
         try (Statement query = connection.createStatement(); ResultSet rows = query.executeQuery(
                 "SELECT version, script_name, checksum, app_identity FROM dc_schema_version")) {
             if (!rows.next() || rows.getInt(1) != VERSION || !SCRIPT.equals(rows.getString(2))
@@ -213,12 +303,27 @@ public final class SqliteDatabase {
         }
     }
 
-    private static String normalizeSql(String sql) { return sql.replaceAll("\\s+", " ").trim(); }
+    /** SQLite 重命名表后会为标识符补双引号；仅归一化该等价语法，不放宽字段和约束比较。 */
+    private static String normalizeSql(String sql) { return sql.replace("\"", "").replaceAll("\\s+", " ").trim(); }
+    /** V001 已创建的跨表索引在迁移时继续复用，避免重复创建导致整笔迁移回滚。 */
+    private static boolean indexExists(Connection connection, String indexName) throws SQLException {
+        try (PreparedStatement query = connection.prepareStatement(
+                "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?")) {
+            query.setString(1, indexName);
+            try (ResultSet rows = query.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
     private static List<String> statements(String script) {
         return Arrays.stream(script.split(";")).map(String::trim).filter(value -> !value.isEmpty()).toList();
     }
-    private static String loadScript() {
-        try (InputStream stream = SqliteDatabase.class.getResourceAsStream("/db/migration/" + SCRIPT)) {
+    private static String schemaStatement(String script, String prefix) {
+        return statements(script).stream().filter(statement -> statement.startsWith(prefix)).findFirst()
+                .orElseThrow(() -> new IllegalStateException("数据库迁移缺少受支持的表定义"));
+    }
+    private static String loadScript(String scriptName) {
+        try (InputStream stream = SqliteDatabase.class.getResourceAsStream("/db/migration/" + scriptName)) {
             if (stream == null) throw new IllegalStateException("缺少数据库 Schema 类路径资源");
             return canonicalScript(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
         } catch (IOException exception) { throw new IllegalStateException("数据库 Schema 资源读取失败"); }

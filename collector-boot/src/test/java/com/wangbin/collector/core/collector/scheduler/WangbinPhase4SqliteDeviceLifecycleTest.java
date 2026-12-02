@@ -17,6 +17,7 @@ import com.wangbin.collector.core.config.manager.ConfigSyncService;
 import com.wangbin.collector.core.config.model.DeviceContext;
 import com.wangbin.collector.core.config.persistence.SqliteConfigService;
 import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence;
+import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence.CurrentDetail;
 import com.wangbin.collector.core.config.store.LocalDeviceConfigStore;
 import com.wangbin.collector.core.port.CollectionHealthReporter;
 import com.wangbin.collector.core.report.validator.FieldUniquenessValidator;
@@ -127,7 +128,8 @@ class WangbinPhase4SqliteDeviceLifecycleTest {
         long first = state.getScheduleInfo("a").getGeneration();
         assertEquals("40001", config.getDataPoints("a").get(0).getAddress());
         verify(persistence, never()).findDevice("c");
-        verify(persistence, times(1)).findDevice("b");
+        verify(persistence, never()).readCurrentDevice(isNull(), eq("c"), any());
+        verify(persistence, times(2)).readCurrentDevice(null, "b", CurrentDetail.START);
         verify(collectors, never()).connectDevice(eq("c"), anyLong());
         verify(collectors, times(1)).connectDevice(eq("b"), anyLong());
         verify(planner, never()).plan(eq("c"), anyList(), anyInt(), anyLong(), anyLong());
@@ -174,6 +176,7 @@ class WangbinPhase4SqliteDeviceLifecycleTest {
         }
         assertTrue(lifecycle.startDevice("a"));
         verify(persistence, never()).findDevice("b");
+        verify(persistence, never()).readCurrentDevice(isNull(), eq("b"), any());
         verify(collectors, never()).registerDevice(argThat(device -> "b".equals(device.getDeviceId())));
         assertTrue(lifecycle.stopDevice("a"));
     }
@@ -210,11 +213,11 @@ class WangbinPhase4SqliteDeviceLifecycleTest {
         CountDownLatch reading = new CountDownLatch(1);
         CountDownLatch resume = new CountDownLatch(1);
         doAnswer(call -> {
-            var result = store.findDevice("a");
+            var result = call.callRealMethod();
             reading.countDown();
             assertTrue(resume.await(5, TimeUnit.SECONDS));
             return result;
-        }).when(persistence).findDevice("a");
+        }).when(persistence).readCurrentDevice(null, "a", CurrentDetail.START);
         Future<Boolean> firstStart = calls.submit(() -> lifecycle.startDevice("a"));
         try {
             assertTrue(reading.await(5, TimeUnit.SECONDS));
