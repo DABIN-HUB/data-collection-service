@@ -4,6 +4,12 @@ package com.wangbin.collector.core.report.shadow;
  * 设备影子文档、影子历史和影子事件元数据使用的 Map 字段常量。
  */
 public final class ShadowDocumentKeys {
+    /** 内部持久生命周期身份，不属于公共影子文档。 */
+    public static final String LIFECYCLE_ID = "lifecycleId";
+    /** 最大已接受窗口起点。 */
+    public static final String ACCEPTED_WINDOW_START = "acceptedWindowStart";
+    /** 最大已接受窗口终点。 */
+    public static final String ACCEPTED_WINDOW_END = "acceptedWindowEnd";
 
     /**
      * 设备影子版本字段，用于乐观锁和上报增量判断。
@@ -54,6 +60,10 @@ public final class ShadowDocumentKeys {
      * 上一次成功上报值集合字段。
      */
     public static final String LAST_REPORTED = "lastReported";
+    /** 内部持久化字段，保存各字段最新采样版本，不属于对外文档。 */
+    public static final String LATEST_SAMPLE_VERSIONS = "latestSampleVersions";
+    /** 内部持久化字段，保存各字段已确认快照版本，不属于对外文档。 */
+    public static final String COMMITTED_SAMPLE_VERSIONS = "committedSampleVersions";
 
     /**
      * 单个属性元数据更新时间字段。

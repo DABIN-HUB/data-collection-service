@@ -21,7 +21,7 @@ public class S7ProtocolDescriptorProvider implements ProtocolDescriptorProvider 
      */
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("SIEMENS_S7", "西门子 S7",
+        registry.registerPrimary(new ProtocolBatchPolicy(200, 300, 100, 50), registry.descriptor("SIEMENS_S7", "西门子 S7",
                 "基于 PLC4X 的西门子 S7 读写采集器。",
                 List.of("S7"), S7Collector.class, "SIEMENS_S7", 102, ProtocolAddressingMode.MIXED,
                 ProtocolCapabilityState.SUPPORTED,

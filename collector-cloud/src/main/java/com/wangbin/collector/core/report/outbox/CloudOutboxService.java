@@ -1,6 +1,9 @@
 package com.wangbin.collector.core.report.outbox;
 
 import com.wangbin.collector.common.constant.MessageConstant;
+import com.wangbin.collector.core.cloud.config.CloudAckCommitMode;
+import com.wangbin.collector.core.cloud.config.CloudAckOptions;
+import com.wangbin.collector.core.cloud.service.CloudReportTargetContext;
 import com.wangbin.collector.core.report.config.ReportProperties;
 import com.wangbin.collector.core.report.model.ReportConfig;
 import com.wangbin.collector.core.report.model.ReportData;
@@ -52,9 +55,12 @@ public class CloudOutboxService {
                         long windowStart,
                         long windowEnd,
                         ReportData data) {
+        long shadowCreatedAt = extractShadowCreatedAt(data);
+        String shadowLifecycleId = extractShadowLifecycleId(data);
         if (!enabled()) {
             return null;
         }
+        requireReliableCommit();
         validate(localDeviceId, data);
         String messageId = ensureMessageId(data);
         long now = System.currentTimeMillis();
@@ -75,6 +81,8 @@ public class CloudOutboxService {
                 null,
                 CloudOutboxMessage.ReportDataSnapshot.from(data),
                 null);
+        message.setShadowCreatedAt(shadowCreatedAt);
+        message.setShadowLifecycleId(shadowLifecycleId);
         return repository.saveIfAbsent(message, now + leaseMs()).getMessageId();
     }
 
@@ -83,9 +91,12 @@ public class CloudOutboxService {
      */
     public String stageBatch(List<CloudOutboxMessage.CloudOutboxCommit> commits,
                              ReportData data) {
+        extractShadowCreatedAt(data);
+        extractShadowLifecycleId(data);
         if (!enabled()) {
             return null;
         }
+        requireReliableCommit();
         if (commits == null || commits.size() < 2 || data == null) {
             throw new IllegalArgumentException("聚合发件箱消息至少需要两个设备提交项");
         }
@@ -122,20 +133,56 @@ public class CloudOutboxService {
         return repository.saveIfAbsent(message, now + leaseMs()).getMessageId();
     }
 
-    /**
-     * 将已 claim 的消息推进到真实发布窗口。
-     */
-    public boolean markPublishing(String messageId) {
-        if (!enabled() || messageId == null) {
-            return true;
-        }
-        return coordinator.markPublishing(messageId, System.currentTimeMillis() + leaseMs());
+    /** 返回本次持久发布尝试的令牌，零表示不允许发布。 */
+    public long beginPublishing(String messageId) {
+        if (!enabled() || messageId == null) return 0L;
+        return coordinator.beginPublishing(messageId, System.currentTimeMillis() + leaseMs());
     }
 
-    public void handlePublishResult(String messageId, ReportResult result, Throwable throwable) {
-        if (enabled() && messageId != null) {
-            coordinator.handlePublishResult(messageId, result, throwable);
+    /** 立即发布也使用原子推进时读取的持久报文，而非调用者的可变原始对象。 */
+    public Optional<PublishingAttempt> beginPublishing(String messageId, ReportConfig config) {
+        if (!enabled() || messageId == null) return Optional.empty();
+        CloudOutboxMessage message = repository.find(messageId).orElse(null);
+        if (message == null || message.getReportData() == null) return Optional.empty();
+        ReportData data = message.toReportData();
+        long attempt = coordinator.beginPublishing(message, System.currentTimeMillis() + leaseMs(), commitMode(config));
+        return attempt > 0 ? Optional.of(new PublishingAttempt(attempt, data)) : Optional.empty();
+    }
+
+    public record PublishingAttempt(long token, ReportData data) { }
+
+    private CloudAckCommitMode commitMode(ReportConfig config) {
+        Object raw = config == null ? null : config.getParam("cloudTargetContext");
+        return raw instanceof CloudReportTargetContext context ? context.ackOptions().commitMode()
+                : CloudAckOptions.defaults().commitMode();
+    }
+
+    public void handlePublishResult(String messageId, long publishAttempt, ReportResult result, Throwable throwable) {
+        if (messageId != null && publishAttempt > 0) {
+            coordinator.handlePublishResult(messageId, publishAttempt, result, throwable);
         }
+    }
+
+    public boolean isReliableCommitAvailable() {
+        return enabled() && coordinator.isReliableCommitAvailable();
+    }
+
+    private void requireReliableCommit() {
+        if (!coordinator.isReliableCommitAvailable()) {
+            throw new IllegalStateException("可靠发件箱已启用，但持久影子提交能力不可用");
+        }
+    }
+
+    private long extractShadowCreatedAt(ReportData data) {
+        if (data == null) return 0L;
+        Object identity = data.getMetadata().remove(CloudOutboxMetadataKeys.SHADOW_CREATED_AT);
+        return identity instanceof Number number ? number.longValue() : 0L;
+    }
+
+    private String extractShadowLifecycleId(ReportData data) {
+        if (data == null) return null;
+        Object identity = data.getMetadata().remove(CloudOutboxMetadataKeys.SHADOW_LIFECYCLE_ID);
+        return identity instanceof String text && !text.isBlank() ? text : null;
     }
 
     public boolean isAwaitingAck(ReportResult result) {
@@ -196,15 +243,11 @@ public class CloudOutboxService {
         if (!enabled()) return false;
         CloudOutboxMessage current = repository.find(messageId).orElse(null);
         if (current == null || current.getStatus() != CloudOutboxStatus.ISOLATED) return false;
-        CloudOutboxMessage pending = new CloudOutboxMessage(
-                current.getMessageId(), current.getLocalDeviceId(), current.getProductKey(),
-                current.getDeviceName(), current.getGatewayDeviceId(), current.getShadowVersion(),
-                current.getWindowStart(), current.getWindowEnd(), current.getCreatedAt(),
-                System.currentTimeMillis(), current.getAttempts(), CloudOutboxStatus.PENDING,
-                null, current.getReportData(), current.getCommits());
-        pending.setPublishedAt(current.getPublishedAt());
-        pending.setAckReceivedAt(current.getAckReceivedAt());
-        return repository.replayIsolated(pending);
+        CloudOutboxMessage pending = current.copyState();
+        pending.setStatus(CloudOutboxStatus.PENDING);
+        pending.setNextAttemptAt(System.currentTimeMillis());
+        pending.setLastError(null);
+        return repository.compareAndSet(current, pending);
     }
 
     public void flush() {
@@ -220,7 +263,8 @@ public class CloudOutboxService {
         if (!currentEnabled) {
             return new CloudOutboxSnapshot(false, 0L, 0L, 0L);
         }
-        return new CloudOutboxSnapshot(true, getPendingCount(), getIsolatedCount(), getOldestMessageAgeMillis());
+        return new CloudOutboxSnapshot(true, getPendingCount(), getIsolatedCount(), getOldestMessageAgeMillis(),
+                isReliableCommitAvailable());
     }
 
     @Scheduled(fixedDelayString = "${collector.report.outbox.poll-interval-ms:1000}",
@@ -229,23 +273,29 @@ public class CloudOutboxService {
      * 处理当前业务流程。
      */
     public void dispatchDueMessages() {
-        if (!enabled()) {
-            return;
-        }
+        if (!isReliableCommitAvailable()) return;
         long now = System.currentTimeMillis();
-        List<CloudOutboxMessage> messages = repository.claimDue(
-                now,
-                Math.max(1, reportProperties.getOutbox().getClaimBatchSize()),
-                now + leaseMs());
+        List<CloudOutboxMessage> messages = repository.claimDue(now,
+                Math.max(1, reportProperties.getOutbox().getClaimBatchSize()), now + leaseMs());
         for (CloudOutboxMessage message : messages) {
-            dispatch(message);
+            try {
+                dispatch(message);
+            } catch (RuntimeException exception) {
+                log.warn("发件箱消息调度失败，保留持久状态等待恢复，消息={}，异常类型={}",
+                        message.getMessageId(), exception.getClass().getSimpleName());
+            }
         }
     }
 
-    /**
-     * 调度到期发件箱消息，claim 后会先进入 PUBLISHING 再调用真实发送。
-     */
     private void dispatch(CloudOutboxMessage message) {
+        if (message.getStatus() == CloudOutboxStatus.COMMITTING) {
+            coordinator.recoverCommit(message);
+            return;
+        }
+        if (message.getStatus() == CloudOutboxStatus.PUBLISHING || message.getStatus() == CloudOutboxStatus.WAITING_ACK) {
+            coordinator.recoverExpiredAttempt(message);
+            return;
+        }
         ReportConfig config = reportConfigProvider.getConfig(message.getGatewayDeviceId());
         if (config == null || !config.validate()) {
             coordinator.markWaitingConfig(message);
@@ -253,15 +303,17 @@ public class CloudOutboxService {
         }
         ReportData data = message.toReportData();
         if (data == null) {
-            coordinator.handlePublishResult(
-                    message.getMessageId(), null, new IllegalStateException("发件箱消息缺少上报快照"));
+            coordinator.failClaimed(message, "发件箱消息缺少上报快照");
             return;
         }
-        if (!markPublishing(message.getMessageId())) {
-            return;
+        long attempt = coordinator.beginPublishing(message, System.currentTimeMillis() + leaseMs(), commitMode(config));
+        if (attempt <= 0L) return;
+        try {
+            reportManager.reportAsync(data, config).whenComplete((result, throwable) ->
+                    coordinator.handlePublishResult(message.getMessageId(), attempt, result, throwable));
+        } catch (RuntimeException exception) {
+            coordinator.handlePublishResult(message.getMessageId(), attempt, null, exception);
         }
-        reportManager.reportAsync(data, config).whenComplete((result, throwable) ->
-                coordinator.handlePublishResult(message.getMessageId(), result, throwable));
     }
 
     /**

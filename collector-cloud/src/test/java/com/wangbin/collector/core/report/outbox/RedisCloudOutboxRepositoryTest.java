@@ -87,25 +87,69 @@ class RedisCloudOutboxRepositoryTest {
     }
 
     @Test
-    void replayScriptChecksPresenceAndIsolationBeforeAnyWrite() {
-        CloudOutboxMessage pending = message("replay-id", "device-a", CloudOutboxStatus.PENDING);
+    @SuppressWarnings("unchecked")
+    void replayScriptChecksExpectedStatusAndRevisionBeforeAnyWrite() {
+        CloudOutboxMessage isolated = message("replay-id", "device-a", CloudOutboxStatus.ISOLATED);
+        isolated.setRevision(7L);
+        CloudOutboxMessage pending = isolated.copyState();
+        pending.setStatus(CloudOutboxStatus.PENDING);
         pending.setNextAttemptAt(123L);
-        when(redis.execute(any(RedisScript.class), any(List.class), any(String.class),
-                any(String.class), any(String.class))).thenReturn(1L, 0L);
+        when(redis.execute(any(RedisScript.class), any(List.class), eq("replay-id"), eq("ISOLATED"),
+                eq("7"), any(String.class), eq("123"), eq("PENDING"), eq(""))).thenReturn(1L, 0L);
 
-        assertTrue(repository.replayIsolated(pending));
-        assertFalse(repository.replayIsolated(pending));
+        assertTrue(repository.compareAndSet(isolated, pending));
+        assertEquals(8L, pending.getRevision());
+        assertFalse(repository.compareAndSet(isolated, pending.copyState()));
         org.mockito.ArgumentCaptor<RedisScript> script = org.mockito.ArgumentCaptor.forClass(RedisScript.class);
         verify(redis, org.mockito.Mockito.times(2)).execute(script.capture(),
-                eq(List.of("collector:default:cloud:outbox:v1:data", "collector:default:cloud:outbox:v1:isolated", "collector:default:cloud:outbox:v1:due")),
-                eq("replay-id"), any(String.class), eq("123"));
+                eq(List.of("collector:default:cloud:outbox:v1:data", "collector:default:cloud:outbox:v1:due", "collector:default:cloud:outbox:v1:isolated")),
+                eq("replay-id"), eq("ISOLATED"), eq("7"), any(String.class), eq("123"), eq("PENDING"), eq(""));
         String lua = script.getValue().getScriptAsString();
-        assertTrue(lua.contains("HEXISTS"));
-        assertTrue(lua.contains("SISMEMBER"));
-        assertTrue(lua.indexOf("HEXISTS") < lua.indexOf("HSET"));
-        assertTrue(lua.indexOf("SISMEMBER") < lua.indexOf("HSET"));
+        assertTrue(lua.indexOf("HGET") < lua.indexOf("HSET"));
+        assertTrue(lua.indexOf("current.status") < lua.indexOf("HSET"));
+        assertTrue(lua.indexOf("current.revision") < lua.indexOf("HSET"));
         assertTrue(lua.contains("SREM"));
         assertTrue(lua.contains("ZADD"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void claimReturnsNewLeaseAndRevisionFromSuccessfulConditionalWrite() throws Exception {
+        CloudOutboxMessage current = message("due", "device-a", CloudOutboxStatus.PENDING);
+        when(zset.rangeByScore(any(), eq(Double.NEGATIVE_INFINITY), eq(123.0), eq(0L), eq(10L)))
+                .thenReturn(Set.of("due"));
+        when(hash.get(any(), eq("due"))).thenReturn(mapper.writeValueAsString(current));
+        when(redis.execute(any(RedisScript.class), any(List.class), eq("due"), eq("PENDING"),
+                eq("0"), any(String.class), eq("1000"), eq("PENDING"), eq("123"))).thenReturn(1L, 0L);
+        List<CloudOutboxMessage> result = repository.claimDue(123, 10, 1000);
+        assertEquals(1, result.size());
+        assertEquals(1L, result.get(0).getRevision());
+        assertEquals(1000L, result.get(0).getNextAttemptAt());
+        assertTrue(repository.claimDue(123, 10, 1000).isEmpty());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void lifecycleScriptsIncludeAllDeviceIndexesAndGuardTerminalDeletion() throws Exception {
+        CloudOutboxMessage batch = message("batch", "device-a", CloudOutboxStatus.PENDING);
+        batch.setCommits(List.of(
+                new CloudOutboxMessage.CloudOutboxCommit("device-a", 1, 1, 2, java.util.Map.of()),
+                new CloudOutboxMessage.CloudOutboxCommit("device-b", 1, 1, 2, java.util.Map.of())));
+        List<String> keys = List.of("collector:default:cloud:outbox:v1:data",
+                "collector:default:cloud:outbox:v1:due", "collector:default:cloud:outbox:v1:created",
+                "collector:default:cloud:outbox:v1:isolated", "collector:default:cloud:outbox:v1:device:device-a",
+                "collector:default:cloud:outbox:v1:device:device-b");
+        when(redis.execute(any(RedisScript.class), eq(keys), eq("batch"), any(String.class),
+                eq("500"), eq("100"), eq("PENDING"))).thenAnswer(invocation -> invocation.getArgument(3));
+        CloudOutboxMessage stored = repository.saveIfAbsent(batch, 500L);
+        assertEquals(500L, stored.getNextAttemptAt());
+        assertFalse(repository.complete(stored));
+        stored.setStatus(CloudOutboxStatus.COMMITTING);
+        stored.setRevision(4L);
+        when(redis.execute(any(RedisScript.class), eq(keys), eq("batch"), eq("COMMITTING"), eq("4"), eq("0"), eq("0")))
+                .thenReturn(1L, 0L);
+        assertTrue(repository.complete(stored));
+        assertFalse(repository.complete(stored));
     }
 
     @Test

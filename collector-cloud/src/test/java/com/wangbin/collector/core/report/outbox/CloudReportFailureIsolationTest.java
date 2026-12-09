@@ -169,8 +169,9 @@ class CloudReportFailureIsolationTest {
         String messageId = context.service(mock(ReportManager.class)).stage("dev-isolated", 1L, 10L, 20L,
                 reportData("cloud-dev-isolated", "msg-isolated-ack", "p1"));
         CloudOutboxMessage message = context.repository.find(messageId).orElseThrow();
-        message.setStatus(CloudOutboxStatus.ISOLATED);
-        context.repository.reschedule(message);
+        CloudOutboxMessage isolated = message.copyState();
+        isolated.setStatus(CloudOutboxStatus.ISOLATED);
+        assertTrue(context.repository.compareAndSet(message, isolated));
 
         context.coordinator.onAck(new MqttAckReply(messageId, 0, "late"));
 
@@ -194,8 +195,8 @@ class CloudReportFailureIsolationTest {
         assertEquals(CloudOutboxStatus.WAITING_CONFIG,
                 context.repository.find(messageId).orElseThrow().getStatus());
 
-        context.coordinator.markPublishing(messageId, System.currentTimeMillis() + 1000L);
-        context.coordinator.handlePublishResult(messageId, awaitingAckResult(), null);
+        long attempt = context.coordinator.beginPublishing(messageId, System.currentTimeMillis() + 1000L);
+        context.coordinator.handlePublishResult(messageId, attempt, awaitingAckResult(), null);
         assertEquals(CloudOutboxStatus.WAITING_ACK,
                 context.repository.find(messageId).orElseThrow().getStatus());
 
@@ -212,8 +213,8 @@ class CloudReportFailureIsolationTest {
                 reportData("cloud-dev-pending", "msg-pending-ack-fail", "p1"));
         String waitingId = service.stage("dev-waiting", 1L, 10L, 20L,
                 reportData("cloud-dev-waiting", "msg-waiting-ack-fail", "p2"));
-        context.coordinator.markPublishing(waitingId, System.currentTimeMillis() + 1000L);
-        context.coordinator.handlePublishResult(waitingId, awaitingAckResult(), null);
+        long attempt = context.coordinator.beginPublishing(waitingId, System.currentTimeMillis() + 1000L);
+        context.coordinator.handlePublishResult(waitingId, attempt, awaitingAckResult(), null);
 
         context.coordinator.onAck(new MqttAckReply(pendingId, 500, "stale failure"));
         context.coordinator.onAck(new MqttAckReply(waitingId, 500, "business rejected"));
@@ -235,8 +236,8 @@ class CloudReportFailureIsolationTest {
                 service.stage("dev-2", 1L, 10L, 20L, reportData("cloud-dev-2", "msg-2", "p2")),
                 service.stage("dev-3", 1L, 10L, 20L, reportData("cloud-dev-3", "msg-3", "p3")));
         for (String messageId : messageIds) {
-            context.coordinator.markPublishing(messageId, System.currentTimeMillis() + 1000L);
-            context.coordinator.handlePublishResult(messageId, awaitingAckResult(), null);
+            long attempt = context.coordinator.beginPublishing(messageId, System.currentTimeMillis() + 1000L);
+            context.coordinator.handlePublishResult(messageId, attempt, awaitingAckResult(), null);
         }
 
         context.coordinator.onAck(new MqttAckReply("msg-3", 0, "ok"));
@@ -254,12 +255,13 @@ class CloudReportFailureIsolationTest {
     @Test
     void ackTimeoutRetryShouldReuseSameMessageId() {
         TestContext context = new TestContext();
+        context.properties.getCloud().getAck().setCommitOn("ack-success");
         ReportManager reportManager = mock(ReportManager.class);
         CloudOutboxService service = context.service(reportManager);
         String messageId = service.stage("dev-timeout", 1L, 10L, 20L,
                 reportData("cloud-dev-timeout", "msg-timeout", "p1"));
-        context.coordinator.markPublishing(messageId, System.currentTimeMillis() + 1000L);
-        context.coordinator.handlePublishResult(messageId, awaitingAckResult(), null);
+        long attempt = context.coordinator.beginPublishing(messageId, System.currentTimeMillis() + 1000L);
+        context.coordinator.handlePublishResult(messageId, attempt, awaitingAckResult(), null);
         context.repository.forceDue(messageId);
 
         List<ReportData> dispatched = new ArrayList<>();
@@ -269,6 +271,11 @@ class CloudReportFailureIsolationTest {
         });
 
         service.dispatchDueMessages();
+        assertTrue(dispatched.isEmpty());
+        assertEquals(CloudOutboxStatus.PENDING, context.repository.find(messageId).orElseThrow().getStatus());
+        assertEquals(1, context.repository.find(messageId).orElseThrow().getAttempts());
+        context.repository.forceDue(messageId);
+        service.dispatchDueMessages();
 
         assertEquals(1, dispatched.size());
         assertEquals(messageId, dispatched.get(0).getMetadata().get(MessageConstant.FIELD_MESSAGE_ID));
@@ -277,20 +284,25 @@ class CloudReportFailureIsolationTest {
     }
 
     @Test
-    void sendSuccessButOutboxCompleteFailureShouldKeepMessageForAtLeastOnceReplay() {
+    void sendSuccessButOutboxCompleteFailureShouldRecoverLocallyWithoutRepublishing() {
         FailingCompleteRepository repository = new FailingCompleteRepository();
         TestContext context = new TestContext(repository);
         String messageId = context.service(mock(ReportManager.class)).stage("dev-complete", 1L, 10L, 20L,
                 reportData("cloud-dev-complete", "msg-complete", "p1"));
-        context.coordinator.markPublishing(messageId, System.currentTimeMillis() + 1000L);
+        long attempt = context.coordinator.beginPublishing(messageId, System.currentTimeMillis() + 1000L);
 
         assertThrows(IllegalStateException.class,
-                () -> context.coordinator.handlePublishResult(messageId, successResult(), null));
+                () -> context.coordinator.handlePublishResult(messageId, attempt, successResult(), null));
 
         assertTrue(repository.find(messageId).isPresent());
+        assertEquals("COMMITTING", repository.find(messageId).orElseThrow().getStatus().name());
         repository.failComplete(false);
-        context.coordinator.markPublishing(messageId, System.currentTimeMillis() + 1000L);
-        context.coordinator.handlePublishResult(messageId, successResult(), null);
+        assertEquals(0L, context.coordinator.beginPublishing(messageId, System.currentTimeMillis() + 1000L));
+        ((InMemoryRepository) repository).forceDue(messageId);
+        ReportManager restartedReportManager = mock(ReportManager.class);
+        TestContext restarted = new TestContext(repository);
+        restarted.service(restartedReportManager).dispatchDueMessages();
+        org.mockito.Mockito.verify(restartedReportManager, org.mockito.Mockito.never()).reportAsync(any(), any());
         assertTrue(repository.find(messageId).isEmpty());
     }
 
@@ -443,6 +455,10 @@ class CloudReportFailureIsolationTest {
                 .thenReturn(CompletableFuture.completedFuture(successResult()));
 
         restarted.service(recoveredManager).dispatchDueMessages();
+        assertEquals(1, repository.find(messageId).orElseThrow().getAttempts());
+        assertEquals(CloudOutboxStatus.PENDING, repository.find(messageId).orElseThrow().getStatus());
+        repository.forceDue(messageId);
+        restarted.service(recoveredManager).dispatchDueMessages();
 
         assertTrue(repository.find(messageId).isEmpty());
     }
@@ -589,6 +605,7 @@ class CloudReportFailureIsolationTest {
 
         private TestContext(InMemoryRepository repository) {
             this.repository = repository;
+            when(shadowManager.isReliableCommitAvailable()).thenReturn(true);
             properties.getOutbox().setMaxRetryTimes(20);
             properties.getOutbox().setLeaseMs(1000L);
             properties.getOutbox().setClaimBatchSize(100);
@@ -600,7 +617,11 @@ class CloudReportFailureIsolationTest {
 
         private CloudOutboxService service(ReportManager reportManager) {
             ReportConfigProvider configProvider = mock(ReportConfigProvider.class);
-            when(configProvider.getConfig("gateway-1")).thenReturn(validConfig("gateway-1"));
+            ReportConfig config = validConfig("gateway-1");
+            config.getParams().put("cloudTargetContext", new com.wangbin.collector.core.cloud.service.CloudReportTargetContext(
+                    "gateway-1", "test", mock(com.wangbin.collector.core.cloud.protocol.CloudProtocolAdapter.class),
+                    null, null, com.wangbin.collector.core.cloud.config.CloudAckOptions.from(properties.getCloud().getAck())));
+            when(configProvider.getConfig("gateway-1")).thenReturn(config);
             return new CloudOutboxService(repository, coordinator, reportManager, configProvider, properties);
         }
     }
@@ -610,18 +631,18 @@ class CloudReportFailureIsolationTest {
         private final Map<String, CloudOutboxMessage> messages = new java.util.concurrent.ConcurrentHashMap<>();
 
         @Override
-        public CloudOutboxMessage saveIfAbsent(CloudOutboxMessage message, long leaseUntil) {
+        public synchronized CloudOutboxMessage saveIfAbsent(CloudOutboxMessage message, long leaseUntil) {
             message.setNextAttemptAt(leaseUntil);
-            return messages.computeIfAbsent(message.getMessageId(), key -> message);
+            return messages.computeIfAbsent(message.getMessageId(), key -> message.copyState()).copyState();
         }
 
         @Override
-        public Optional<CloudOutboxMessage> find(String messageId) {
-            return Optional.ofNullable(messages.get(messageId));
+        public synchronized Optional<CloudOutboxMessage> find(String messageId) {
+            return Optional.ofNullable(messages.get(messageId)).map(CloudOutboxMessage::copyState);
         }
 
         @Override
-        public List<CloudOutboxMessage> claimDue(long now, int limit, long leaseUntil) {
+        public synchronized List<CloudOutboxMessage> claimDue(long now, int limit, long leaseUntil) {
             List<CloudOutboxMessage> due = new ArrayList<>();
             messages.values().stream()
                     .filter(message -> message.getStatus() != CloudOutboxStatus.ISOLATED)
@@ -630,30 +651,31 @@ class CloudReportFailureIsolationTest {
                     .limit(limit)
                     .forEach(message -> {
                         message.setNextAttemptAt(leaseUntil);
-                        due.add(message);
+                        message.setRevision(message.getRevision() + 1);
+                        due.add(message.copyState());
                     });
             return due;
         }
 
         @Override
-        public void reschedule(CloudOutboxMessage message) {
-            messages.put(message.getMessageId(), message);
+        public synchronized boolean compareAndSet(CloudOutboxMessage expected, CloudOutboxMessage next) {
+            CloudOutboxMessage current = messages.get(expected.getMessageId());
+            if (current == null || current.getStatus() != expected.getStatus()
+                    || current.getRevision() != expected.getRevision()) return false;
+            next.setRevision(expected.getRevision() + 1);
+            messages.put(next.getMessageId(), next.copyState());
+            return true;
         }
 
         @Override
-        public boolean rescheduleIfPresent(CloudOutboxMessage message) {
-            return messages.replace(message.getMessageId(), message) != null;
-        }
-
-        @Override
-        public boolean replayIsolated(CloudOutboxMessage message) {
-            return messages.computeIfPresent(message.getMessageId(), (id, current) ->
-                    current.getStatus() == CloudOutboxStatus.ISOLATED ? message : current) == message;
-        }
-
-        @Override
-        public void complete(String messageId) {
-            messages.remove(messageId);
+        public synchronized boolean complete(CloudOutboxMessage expected, java.util.Set<String> deferredDevices) {
+            if (deferredDevices.stream().anyMatch(device -> !hasOtherPendingForDevice(device, expected.getMessageId()))) return false;
+            CloudOutboxMessage current = messages.get(expected.getMessageId());
+            if (current == null || current.getStatus() != CloudOutboxStatus.COMMITTING
+                    || expected.getStatus() != current.getStatus()
+                    || current.getRevision() != expected.getRevision()) return false;
+            messages.remove(expected.getMessageId());
+            return true;
         }
 
         @Override
@@ -685,19 +707,26 @@ class CloudReportFailureIsolationTest {
                     .anyMatch(commit -> localDeviceId.equals(commit.getLocalDeviceId()));
         }
 
-        private void forceDue(String messageId) {
+        @Override
+        public synchronized boolean hasOtherPendingForDevice(String localDeviceId, String messageId) {
+            return messages.values().stream()
+                    .filter(message -> !messageId.equals(message.getMessageId()))
+                    .anyMatch(message -> message.containsLocalDevice(localDeviceId));
+        }
+
+        private synchronized void forceDue(String messageId) {
             CloudOutboxMessage message = messages.get(messageId);
             if (message != null) {
                 message.setNextAttemptAt(0L);
             }
         }
 
-        private void forceAllDue() {
+        private synchronized void forceAllDue() {
             messages.values().forEach(message -> message.setNextAttemptAt(0L));
         }
 
         private List<CloudOutboxMessage> messages() {
-            return new ArrayList<>(messages.values());
+            return messages.values().stream().map(CloudOutboxMessage::copyState).toList();
         }
     }
 
@@ -705,11 +734,11 @@ class CloudReportFailureIsolationTest {
         private boolean failComplete = true;
 
         @Override
-        public void complete(String messageId) {
+        public boolean complete(CloudOutboxMessage expected, java.util.Set<String> deferredDevices) {
             if (failComplete) {
                 throw new IllegalStateException("outbox complete failed");
             }
-            super.complete(messageId);
+            return super.complete(expected, deferredDevices);
         }
 
         private void failComplete(boolean failComplete) {

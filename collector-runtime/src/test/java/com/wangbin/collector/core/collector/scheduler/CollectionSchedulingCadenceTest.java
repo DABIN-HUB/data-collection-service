@@ -353,7 +353,7 @@ class CollectionSchedulingCadenceTest {
                 configManager,
                 new CollectorProperties(),
                 new PointRuntimeStateService(),
-                new ProtocolBatchStrategy(),
+                new ProtocolBatchStrategy(ProtocolDescriptorTestProviders.registry()),
                 ProtocolDescriptorTestProviders.registry(),
                 new PerformanceMonitor());
         List<DataPoint> points = new ArrayList<>();

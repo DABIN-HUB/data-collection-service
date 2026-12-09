@@ -226,7 +226,8 @@ public class ShadowManagerTest {
         verify(valueOperations).set(eq("collector:shadow:dev-ttl"), anyString(), eq(60000L), eq(TimeUnit.MILLISECONDS));
     }
     @Test
-    void applyAndClearDirtyShouldSynchronizePersistedDirtySet() {
+    void nonCasApplyAndClearDirtyShouldSynchronizePersistedDirtySet() {
+        properties.getShadow().setCasEnabled(false);
         StringRedisTemplate stringRedisTemplate = mock(StringRedisTemplate.class);
         ValueOperations<String, String> valueOperations = mock(ValueOperations.class);
         @SuppressWarnings("unchecked")

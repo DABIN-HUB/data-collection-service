@@ -16,7 +16,7 @@ public class EtherNetIpProtocolDescriptorProvider implements ProtocolDescriptorP
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("ETHERNET_IP", "EtherNet/IP",
+        registry.registerPrimary(new ProtocolBatchPolicy(64, 128, 128, 50), registry.descriptor("ETHERNET_IP", "EtherNet/IP",
                 "PLC4X 0.13.0 Logix：受限标量读写；Program: 命名空间标量通过独立 CIP UCMM 路径仅读取；数组不可用。",
                 List.of("EIP", "LOGIX", "AB_ETH"), EtherNetIpCollector.class, "ETHERNET_IP", 44818,
                 ProtocolAddressingMode.SYMBOLIC,

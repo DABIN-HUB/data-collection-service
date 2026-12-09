@@ -19,14 +19,12 @@ import org.junit.jupiter.api.Test;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.lang.reflect.Constructor;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -50,8 +48,7 @@ public class CacheReportServiceTest {
         ReportProperties props = new ReportProperties();
         props.setMaxPropertiesPerMessage(2);
         props.setMaxPayloadBytes(1024);
-        CacheReportService service = new CacheReportService(null, props, null, null, null, null,
-                new CloudPackReportAssembler(), null, null, null, null, null);
+        CacheReportService service = createService(null, props, null, mock(TaskScheduler.class));
 
         ReportData snapshot = new ReportData();
         snapshot.setDeviceId("dev-test");
@@ -63,7 +60,7 @@ public class CacheReportServiceTest {
         snapshot.addProperty("f2", 2.0, 102L, "WARNING");
         snapshot.addProperty("f3", 3.0, 103L, "GOOD");
 
-        List<ReportData> chunks = service.splitSnapshot(snapshot);
+        List<ReportData> chunks = flush(service).splitSnapshot(snapshot);
         assertEquals(2, chunks.size());
 
         ReportData chunk1 = chunks.get(0);
@@ -88,8 +85,7 @@ public class CacheReportServiceTest {
         ReportProperties props = new ReportProperties();
         props.setMaxPropertiesPerMessage(1);
         props.setMaxPayloadBytes(1024);
-        CacheReportService service = new CacheReportService(null, props, null, null, null, null,
-                new CloudPackReportAssembler(), null, null, null, null, null);
+        CacheReportService service = createService(null, props, null, mock(TaskScheduler.class));
 
         ReportData snapshot = new ReportData();
         snapshot.setDeviceId("dev-test");
@@ -99,7 +95,7 @@ public class CacheReportServiceTest {
                 Map.of("bacnetComplexValue", true, "bacnetValueType", "OBJECT_LIST"));
         snapshot.addProperty("f2", 2.0, 102L, "GOOD");
 
-        List<ReportData> chunks = service.splitSnapshot(snapshot);
+        List<ReportData> chunks = flush(service).splitSnapshot(snapshot);
 
         assertEquals(Boolean.TRUE, chunks.get(0).getPropertyMetadata().get("f1").get("bacnetComplexValue"));
         assertEquals("OBJECT_LIST", chunks.get(0).getPropertyMetadata().get("f1").get("bacnetValueType"));
@@ -143,11 +139,11 @@ public class CacheReportServiceTest {
         when(taskScheduler.schedule(any(Runnable.class), any(Instant.class))).thenReturn(mock(ScheduledFuture.class));
 
         CacheReportService service = createService(reportManager, props, shadowManager, taskScheduler);
-        Object tracker = createTracker("dev-retry", 8);
+        CloudFlushCoordinator.FlushTracker tracker = createTracker(service, "dev-retry", 8);
         ReportData data = chunk("dev-retry", "f1");
         ReportConfig config = validConfig();
 
-        ReflectionTestUtils.invokeMethod(service, "dispatch", data, config, false, tracker, 0);
+        delivery(service).dispatch(data, config, false, tracker, 0);
 
         verify(taskScheduler).schedule(any(Runnable.class), any(Instant.class));
         verify(shadowManager, never()).markReportedValuesChunk(any(), any());
@@ -192,11 +188,11 @@ public class CacheReportServiceTest {
         when(reportManager.reportAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(deferred));
 
         CacheReportService service = createService(reportManager, props, shadowManager, taskScheduler);
-        Object tracker = createTracker("dev-deferred", 8);
+        CloudFlushCoordinator.FlushTracker tracker = createTracker(service, "dev-deferred", 8);
 
-        ReflectionTestUtils.invokeMethod(service, "dispatch", data, config, false, tracker, 0);
-        ReflectionTestUtils.invokeMethod(service, "dispatch", data, config, false, tracker, 1);
-        ReflectionTestUtils.invokeMethod(service, "dispatch", data, config, false, tracker, 2);
+        delivery(service).dispatch(data, config, false, tracker, 0);
+        delivery(service).dispatch(data, config, false, tracker, 1);
+        delivery(service).dispatch(data, config, false, tracker, 2);
 
         verify(taskScheduler, times(props.getRetryTimes())).schedule(any(Runnable.class), any(Instant.class));
         verify(shadowManager, never()).markReportedValuesChunk(any(), any());
@@ -210,36 +206,20 @@ public class CacheReportServiceTest {
         TaskScheduler taskScheduler = mock(TaskScheduler.class);
 
         CacheReportService service = createService(reportManager, props, shadowManager, taskScheduler);
-        Object tracker = createTracker("dev-partial", 8);
+        CloudFlushCoordinator.FlushTracker tracker = createTracker(service, "dev-partial", 8);
         ReportConfig config = validConfig();
 
         ReportData successChunk = chunk("dev-partial", "f1");
         ReportData failedChunk = chunk("dev-partial", "f2");
 
-        ReflectionTestUtils.invokeMethod(
-                service,
-                "handleChunkResult",
-                successChunk,
-                ReportResult.success(successChunk.getPointCode(), config.getTargetId()),
-                null,
-                tracker,
-                "chunk-1",
-                config,
-                false,
-                0
-        );
-        ReflectionTestUtils.invokeMethod(
-                service,
-                "handleChunkResult",
-                failedChunk,
-                ReportResult.error(failedChunk.getPointCode(), "fatal", config.getTargetId()),
-                null,
-                tracker,
-                "chunk-2",
-                config,
-                false,
-                props.getRetryTimes() + 1
-        );
+        CompletableFuture<ReportResult> first = new CompletableFuture<>();
+        CompletableFuture<ReportResult> second = new CompletableFuture<>();
+        when(reportManager.reportAsync(eq(successChunk), eq(config))).thenReturn(first);
+        when(reportManager.reportAsync(eq(failedChunk), eq(config))).thenReturn(second);
+        delivery(service).dispatch(successChunk, config, false, tracker, 0);
+        delivery(service).dispatch(failedChunk, config, false, tracker, 0);
+        first.complete(ReportResult.success(successChunk.getPointCode(), config.getTargetId()));
+        second.complete(ReportResult.error(failedChunk.getPointCode(), "fatal", config.getTargetId()));
 
         verify(shadowManager).markReportedValuesChunk(eq("dev-partial"), eq(successChunk.getProperties()));
         verify(shadowManager, never()).markReportedWindowCommitted(eq("dev-partial"), anyLong(), anyLong());
@@ -257,13 +237,13 @@ public class CacheReportServiceTest {
         when(reportManager.reportAsync(any(), any())).thenReturn(gate);
 
         CacheReportService service = createService(reportManager, props, shadowManager, taskScheduler);
-        Object tracker = createTracker("dev-limit", 1);
+        CloudFlushCoordinator.FlushTracker tracker = createTracker(service, "dev-limit", 1);
         ReportConfig config = validConfig();
         ReportData first = chunk("dev-limit", "f1");
         ReportData second = chunk("dev-limit", "f2");
 
-        ReflectionTestUtils.invokeMethod(service, "dispatch", first, config, false, tracker, 0);
-        ReflectionTestUtils.invokeMethod(service, "dispatch", second, config, false, tracker, 0);
+        delivery(service).dispatch(first, config, false, tracker, 0);
+        delivery(service).dispatch(second, config, false, tracker, 0);
 
         verify(reportManager).reportAsync(eq(first), eq(config));
         verify(reportManager, never()).reportAsync(eq(second), eq(config));
@@ -282,15 +262,49 @@ public class CacheReportServiceTest {
                 .thenThrow(new IllegalStateException("redis unavailable"));
         CacheReportService service = createService(
                 reportManager, props, shadowManager, taskScheduler, null, cloudOutboxService);
-        Object tracker = createTracker("dev-outbox-fail", 8);
+        CloudFlushCoordinator.FlushTracker tracker = createTracker(service, "dev-outbox-fail", 8);
         ReportData data = chunk("dev-outbox-fail", "f1");
         ReportConfig config = validConfig();
 
-        ReflectionTestUtils.invokeMethod(service, "dispatch", data, config, false, tracker, 0);
+        delivery(service).dispatch(data, config, false, tracker, 0);
 
         verify(cloudOutboxService).stage(any(), anyLong(), anyLong(), anyLong(), any());
         verify(reportManager, never()).reportAsync(any(), any());
         verify(shadowManager, never()).markReportedValuesChunk(any(), any());
+    }
+
+    @Test
+    void requestedOutboxWithoutServiceMustNotFallBackToDirectPublish() {
+        ReportProperties props = baseProps();
+        ReportManager reportManager = mock(ReportManager.class);
+        ShadowManager shadowManager = mock(ShadowManager.class);
+        CacheReportService service = createService(reportManager, props, shadowManager, mock(TaskScheduler.class));
+        props.getOutbox().setEnabled(true);
+        delivery(service).dispatch(chunk("dev-missing-outbox", "f1"),
+                validConfig(), false, createTracker(service, "dev-missing-outbox", 8), 0);
+        verify(reportManager, never()).reportAsync(any(), any());
+        verify(shadowManager, never()).markReportedValuesChunk(any(), any());
+    }
+
+    @Test
+    void reliablePublishCallbackMustCarryAttemptAndNotCommitShadowFromFlushTracker() {
+        ReportProperties props = baseProps();
+        ReportManager reportManager = mock(ReportManager.class);
+        ShadowManager shadowManager = mock(ShadowManager.class);
+        CloudOutboxService outbox = mock(CloudOutboxService.class);
+        when(outbox.isEnabled()).thenReturn(true);
+        when(outbox.stage(any(), anyLong(), anyLong(), anyLong(), any())).thenReturn("reliable-msg");
+        when(outbox.beginPublishing(eq("reliable-msg"), any())).thenReturn(
+                Optional.of(new CloudOutboxService.PublishingAttempt(42L, chunk("dev-reliable", "f1"))));
+        ReportResult result = ReportResult.success("f1", "target-1");
+        when(reportManager.reportAsync(any(), any())).thenReturn(CompletableFuture.completedFuture(result));
+        CacheReportService service = createService(reportManager, props, shadowManager,
+                mock(TaskScheduler.class), null, outbox);
+        delivery(service).dispatch(chunk("dev-reliable", "f1"),
+                validConfig(), false, createTracker(service, "dev-reliable", 8), 0);
+        verify(outbox).handlePublishResult("reliable-msg", 42L, result, null);
+        verify(shadowManager, never()).markReportedValuesChunk(any(), any());
+        verify(shadowManager, never()).markReportedWindowCommitted(any(), anyLong(), anyLong());
     }
 
     @Test
@@ -304,11 +318,9 @@ public class CacheReportServiceTest {
         when(distributedLock.tryLock(any(), anyLong(), any(TimeUnit.class))).thenReturn(Optional.empty());
 
         CacheReportService service = createService(reportManager, props, shadowManager, taskScheduler, distributedLock);
-        ReflectionTestUtils.setField(service, "shadowGatewayMapping",
-                new ConcurrentHashMap<>(Map.of("dev-lock", "gw-lock")));
         when(shadowManager.getShadow("dev-lock")).thenReturn(new NonEmptyDeviceShadow("dev-lock"));
 
-        ReflectionTestUtils.invokeMethod(service, "flushDevice", "dev-lock");
+        ReflectionTestUtils.invokeMethod(flush(service), "flushDevice", "dev-lock");
 
         verify(distributedLock).tryLock(any(), anyLong(), any(TimeUnit.class));
         verifyNoInteractions(reportManager);
@@ -338,20 +350,8 @@ public class CacheReportServiceTest {
         snapshot.addMetadata("shadowKey", "pk-sub/sub-1");
         snapshot.addProperty("temperature", 36.5, 1000L, "GOOD");
 
-        Boolean strictMode = ReflectionTestUtils.invokeMethod(
-                service,
-                "shouldUseGatewayTopicForSubDevice",
-                snapshot,
-                config,
-                "gw-1"
-        );
-        ReportData propertyPack = ReflectionTestUtils.invokeMethod(
-                service,
-                "buildSingleSubDevicePack",
-                snapshot,
-                config,
-                "gw-1"
-        );
+        boolean strictMode = delivery(service).shouldUseGatewayTopicForSubDevice(snapshot, config, "gw-1");
+        ReportData propertyPack = delivery(service).buildSingleSubDevicePack(snapshot, config, "gw-1");
 
         assertEquals(Boolean.TRUE, strictMode);
         assertNotNull(propertyPack);
@@ -386,13 +386,7 @@ public class CacheReportServiceTest {
         snapshot.addMetadata("productKey", "pk-sub");
         snapshot.addProperty("temperature", 36.5, 1000L, "GOOD");
 
-        Boolean strictMode = ReflectionTestUtils.invokeMethod(
-                service,
-                "shouldUseGatewayTopicForSubDevice",
-                snapshot,
-                config,
-                "gw-1"
-        );
+        boolean strictMode = delivery(service).shouldUseGatewayTopicForSubDevice(snapshot, config, "gw-1");
 
         assertEquals(Boolean.FALSE, strictMode);
     }
@@ -418,25 +412,20 @@ public class CacheReportServiceTest {
                                              TaskScheduler taskScheduler,
                                              DistributedLock distributedLock,
                                              CloudOutboxService cloudOutboxService) {
+        // 非可靠上报用例显式关闭 Outbox，不能依赖缺少 Bean 的静默降级。
+        props.getOutbox().setEnabled(cloudOutboxService != null);
         CloudDeviceIdentityService cloudDeviceIdentityService = mock(CloudDeviceIdentityService.class);
         ReportConfigProvider reportConfigProvider = mock(ReportConfigProvider.class);
         GatewayRateLimiter gatewayRateLimiter = mock(GatewayRateLimiter.class);
         when(gatewayRateLimiter.tryAcquire(anyBoolean())).thenReturn(true);
         when(taskScheduler.schedule(any(Runnable.class), any(Instant.class))).thenReturn(mock(ScheduledFuture.class));
-        return new CacheReportService(
-                reportManager,
-                props,
-                shadowManager,
-                cloudDeviceIdentityService,
-                reportConfigProvider,
-                gatewayRateLimiter,
-                new CloudPackReportAssembler(),
-                distributedLock,
-                taskScheduler,
-                null,
-                null,
-                cloudOutboxService
-        );
+        CloudDeliveryCoordinator delivery = new CloudDeliveryCoordinator(reportManager, props, shadowManager,
+                gatewayRateLimiter, new CloudPackReportAssembler(), taskScheduler, cloudOutboxService);
+        CloudReportIngress ingress = new CloudReportIngress(props, shadowManager, cloudDeviceIdentityService,
+                reportConfigProvider, delivery);
+        CloudFlushCoordinator flush = new CloudFlushCoordinator(props, shadowManager, reportConfigProvider,
+                ingress, delivery, distributedLock, taskScheduler, null, null);
+        return new CacheReportService(ingress, flush);
     }
 
     private ReportProperties baseProps() {
@@ -480,18 +469,18 @@ public class CacheReportServiceTest {
         return data;
     }
 
-    private Object createTracker(String deviceId, int maxPendingChunks) {
-        Class<?> trackerClass = List.of(CacheReportService.class.getDeclaredClasses()).stream()
-                .filter(clazz -> clazz.getSimpleName().equals("FlushTracker"))
-                .findFirst()
-                .orElseThrow();
-        try {
-            Constructor<?> constructor = trackerClass.getDeclaredConstructor(String.class, long.class, long.class, int.class, int.class);
-            constructor.setAccessible(true);
-            return constructor.newInstance(deviceId, 1L, 2L, 2, maxPendingChunks);
-        } catch (Exception e) {
-            throw new IllegalStateException(e);
-        }
+    private CloudDeliveryCoordinator delivery(CacheReportService service) {
+        CloudReportIngress ingress = (CloudReportIngress) ReflectionTestUtils.getField(service, "ingress");
+        return (CloudDeliveryCoordinator) ReflectionTestUtils.getField(ingress, "delivery");
+    }
+
+    private CloudFlushCoordinator flush(CacheReportService service) {
+        return (CloudFlushCoordinator) ReflectionTestUtils.getField(service, "flush");
+    }
+
+    private CloudFlushCoordinator.FlushTracker createTracker(CacheReportService service, String deviceId, int maxPendingChunks) {
+        return new CloudFlushCoordinator.FlushTracker(deviceId, 1L, 2L, 2, maxPendingChunks,
+                flush(service)::completeFlush);
     }
 
     private static final class NonEmptyDeviceShadow extends DeviceShadow {

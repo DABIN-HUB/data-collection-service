@@ -17,7 +17,7 @@ public class CustomProtocolDescriptorProvider implements ProtocolDescriptorProvi
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("CUSTOM_TCP", "Custom TCP",
+        registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("CUSTOM_TCP", "Custom TCP",
                 "受控模板和帧编解码驱动的自定义TCP请求响应协议。",
                 List.of(), CustomProtocolCollector.class, "CUSTOM_TCP", null,
                 ProtocolAddressingMode.MIXED,
@@ -28,7 +28,7 @@ public class CustomProtocolDescriptorProvider implements ProtocolDescriptorProvi
                 List.of("BYTE:0:2", "BIT:2:3", "JSON:$.data.value"),
                 customConnectionFields(registry, false))
                 .withPointFields(customPointFields(registry)));
-        registry.registerPrimary(registry.descriptor("CUSTOM_UDP", "Custom UDP",
+        registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("CUSTOM_UDP", "Custom UDP",
                 "以单个数据报为完整帧的自定义UDP请求响应协议。",
                 List.of(), CustomProtocolCollector.class, "CUSTOM_UDP", null,
                 ProtocolAddressingMode.MIXED,

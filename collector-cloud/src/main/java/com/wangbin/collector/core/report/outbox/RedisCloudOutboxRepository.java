@@ -3,6 +3,8 @@ package com.wangbin.collector.core.report.outbox;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wangbin.collector.core.report.config.ReportProperties;
+import com.wangbin.collector.core.report.config.CloudOutboxRedisKeys;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Repository;
@@ -16,6 +18,7 @@ import java.util.Set;
 /**
  * 基于Redis哈希和有序集合实现的版本化云端上报发件箱。
  */
+@Slf4j
 @Repository
 public class RedisCloudOutboxRepository implements CloudOutboxRepository {
 
@@ -23,32 +26,78 @@ public class RedisCloudOutboxRepository implements CloudOutboxRepository {
     private static final String DUE_SUFFIX = "due";
     private static final String CREATED_SUFFIX = "created";
     private static final String ISOLATED_SUFFIX = "isolated";
-    private static final String DEVICE_SUFFIX = "device:";
-    private static final DefaultRedisScript<List> CLAIM_SCRIPT = new DefaultRedisScript<>(
-            "local ids=redis.call('ZRANGEBYSCORE',KEYS[1],'-inf',ARGV[1],'LIMIT',0,ARGV[2]);"
-                    + "for _,id in ipairs(ids) do redis.call('ZADD',KEYS[1],ARGV[3],id); end;"
-                    + "return ids;",
-            List.class);
-    private static final DefaultRedisScript<Long> RESCHEDULE_IF_PRESENT_SCRIPT = new DefaultRedisScript<>(
-            "if redis.call('HEXISTS',KEYS[1],ARGV[1]) == 0 then return 0 end;"
-                    + "redis.call('HSET',KEYS[1],ARGV[1],ARGV[2]);"
-                    + "if ARGV[4] == 'ISOLATED' then "
-                    + "redis.call('ZREM',KEYS[2],ARGV[1]);"
-                    + "redis.call('SADD',KEYS[3],ARGV[1]);"
-                    + "else "
-                    + "redis.call('SREM',KEYS[3],ARGV[1]);"
-                    + "redis.call('ZADD',KEYS[2],ARGV[3],ARGV[1]);"
-                    + "end;"
-                    + "return 1;",
-            Long.class);
-    private static final DefaultRedisScript<Long> REPLAY_ISOLATED_SCRIPT = new DefaultRedisScript<>(
-            "if redis.call('HEXISTS',KEYS[1],ARGV[1]) == 0 "
-                    + "or redis.call('SISMEMBER',KEYS[2],ARGV[1]) == 0 then return 0 end;"
-                    + "redis.call('HSET',KEYS[1],ARGV[1],ARGV[2]);"
-                    + "redis.call('SREM',KEYS[2],ARGV[1]);"
-                    + "redis.call('ZADD',KEYS[3],ARGV[3],ARGV[1]);"
-                    + "return 1;",
-            Long.class);
+
+    // Lua 只检查 JSON 状态，不重新编码报文，避免 Lua 数值精度损失。
+    // Redis Lua 不会回滚运行时命令错误，先确认所有索引类型再执行第一条写命令。
+    private static final String TYPE_GUARD = "local function checkType(key,want) "
+            + "local actual=redis.call('TYPE',key).ok; return actual=='none' or actual==want end;";
+    private static final String LIFECYCLE_TYPES = TYPE_GUARD + """
+            if not checkType(KEYS[1],'hash') or not checkType(KEYS[2],'zset')
+                 or not checkType(KEYS[3],'zset') or not checkType(KEYS[4],'set') then
+                return redis.error_reply('outbox key type mismatch'); end;
+            for i=5,#KEYS do if not checkType(KEYS[i],'set') then
+                return redis.error_reply('outbox device index type mismatch'); end; end;
+            """;
+    private static final String TRANSITION_TYPES = TYPE_GUARD + """
+            if not checkType(KEYS[1],'hash') or not checkType(KEYS[2],'zset')
+                 or not checkType(KEYS[3],'set') then
+                return redis.error_reply('outbox key type mismatch'); end;
+            """;
+    private static final String CHECK_CURRENT = "local raw=redis.call('HGET',KEYS[1],ARGV[1]);"
+            + "if not raw then return 0 end;"
+            + "local current=cjson.decode(raw);"
+            + "if current.status~=ARGV[2] or (current.revision or 0)~=tonumber(ARGV[3]) then return 0 end;";
+    private static final DefaultRedisScript<String> SAVE_SCRIPT = new DefaultRedisScript<>(LIFECYCLE_TYPES + """
+            local raw=redis.call('HGET',KEYS[1],ARGV[1]);
+            if raw then return raw end;
+            redis.call('HSET',KEYS[1],ARGV[1],ARGV[2]);
+            redis.call('ZADD',KEYS[3],ARGV[4],ARGV[1]);
+            if ARGV[5]=='ISOLATED' then redis.call('SADD',KEYS[4],ARGV[1]);
+            else redis.call('ZADD',KEYS[2],ARGV[3],ARGV[1]); end;
+            for i=5,#KEYS do redis.call('SADD',KEYS[i],ARGV[1]); end;
+            return ARGV[2];
+            """, String.class);
+    private static final DefaultRedisScript<Long> TRANSITION_SCRIPT = new DefaultRedisScript<>(TRANSITION_TYPES + CHECK_CURRENT + """
+            if ARGV[7]~='' then
+                local score=redis.call('ZSCORE',KEYS[2],ARGV[1]);
+                if not score or tonumber(score)>tonumber(ARGV[7]) then return 0 end;
+            end;
+            redis.call('HSET',KEYS[1],ARGV[1],ARGV[4]);
+            if ARGV[6]=='ISOLATED' then
+                redis.call('ZREM',KEYS[2],ARGV[1]); redis.call('SADD',KEYS[3],ARGV[1]);
+            else
+                redis.call('SREM',KEYS[3],ARGV[1]); redis.call('ZADD',KEYS[2],ARGV[5],ARGV[1]);
+            end;
+            return 1;
+            """, Long.class);
+    private static final DefaultRedisScript<Long> COMPLETE_SCRIPT = new DefaultRedisScript<>(LIFECYCLE_TYPES + CHECK_CURRENT + """
+            for i=5,#KEYS do
+                if ARGV[i-1]=='1' and redis.call('SISMEMBER',KEYS[i],ARGV[1])==1
+                     and redis.call('SCARD',KEYS[i])==1 then return 0 end;
+            end;
+            redis.call('HDEL',KEYS[1],ARGV[1]);
+            redis.call('ZREM',KEYS[2],ARGV[1]); redis.call('ZREM',KEYS[3],ARGV[1]);
+            redis.call('SREM',KEYS[4],ARGV[1]);
+            for i=5,#KEYS do redis.call('SREM',KEYS[i],ARGV[1]); end;
+            return 1;
+            """, Long.class);
+    // 仅修复本轮到期窗口中的残留索引；原子重查主体，避免删除并发创建或重放的消息索引。
+    private static final DefaultRedisScript<Long> REPAIR_DUE_SCRIPT = new DefaultRedisScript<>(LIFECYCLE_TYPES + """
+            local raw=redis.call('HGET',KEYS[1],ARGV[1]);
+            if not raw then
+                redis.call('ZREM',KEYS[3],ARGV[1]);
+                redis.call('SREM',KEYS[4],ARGV[1]);
+                return redis.call('ZREM',KEYS[2],ARGV[1]);
+            end;
+            if cjson.decode(raw).status=='ISOLATED' then
+                return redis.call('ZREM',KEYS[2],ARGV[1]);
+            end;
+            return 0;
+            """, Long.class);
+    private static final DefaultRedisScript<Long> HAS_OTHER_PENDING_SCRIPT = new DefaultRedisScript<>("""
+            if redis.call('SISMEMBER',KEYS[1],ARGV[1])==0 then return -1 end;
+            return redis.call('SCARD',KEYS[1])-1;
+            """, Long.class);
 
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
@@ -71,23 +120,15 @@ public class RedisCloudOutboxRepository implements CloudOutboxRepository {
     @Override
     public CloudOutboxMessage saveIfAbsent(CloudOutboxMessage message, long leaseUntil) {
         validateMessage(message);
-        String existingJson = (String) redisTemplate.opsForHash().get(dataKey(), message.getMessageId());
-        if (existingJson != null) {
-            return deserialize(existingJson);
+        CloudOutboxMessage stored = message.copyState();
+        stored.setNextAttemptAt(leaseUntil);
+        String json = redisTemplate.execute(SAVE_SCRIPT, lifecycleKeys(stored), stored.getMessageId(),
+                serialize(stored), Long.toString(leaseUntil), Long.toString(stored.getCreatedAt()),
+                stored.getStatus().name());
+        if (json == null) {
+            throw new IllegalStateException("发件箱原子创建未返回持久化消息");
         }
-        message.setNextAttemptAt(leaseUntil);
-        Boolean stored = redisTemplate.opsForHash().putIfAbsent(
-                dataKey(), message.getMessageId(), serialize(message));
-        if (!Boolean.TRUE.equals(stored)) {
-            return find(message.getMessageId()).orElseThrow(() ->
-                    new IllegalStateException("发件箱并发写入后无法读取消息"));
-        }
-        redisTemplate.opsForZSet().add(dueKey(), message.getMessageId(), leaseUntil);
-        redisTemplate.opsForZSet().add(createdKey(), message.getMessageId(), message.getCreatedAt());
-        for (CloudOutboxMessage.CloudOutboxCommit commit : message.resolveCommits()) {
-            redisTemplate.opsForSet().add(deviceKey(commit.getLocalDeviceId()), message.getMessageId());
-        }
-        return message;
+        return deserialize(json);
     }
 
     /**
@@ -110,85 +151,74 @@ public class RedisCloudOutboxRepository implements CloudOutboxRepository {
         if (limit <= 0) {
             return Collections.emptyList();
         }
-        List<?> claimedIds = redisTemplate.execute(
-                CLAIM_SCRIPT,
-                List.of(dueKey()),
-                Long.toString(now),
-                Integer.toString(limit),
-                Long.toString(leaseUntil));
-        if (claimedIds == null || claimedIds.isEmpty()) {
+        // 每条领取原子检查当前修订及到期分数，并同时保存新的租约快照。
+        Set<String> ids = redisTemplate.opsForZSet().rangeByScore(dueKey(), Double.NEGATIVE_INFINITY, now, 0, limit);
+        if (ids == null || ids.isEmpty()) {
             return Collections.emptyList();
         }
-        List<CloudOutboxMessage> messages = new ArrayList<>(claimedIds.size());
-        for (Object claimedId : claimedIds) {
-            find(String.valueOf(claimedId)).ifPresent(messages::add);
+        List<CloudOutboxMessage> messages = new ArrayList<>(ids.size());
+        for (String id : ids) {
+            CloudOutboxMessage current = find(id).orElse(null);
+            if (current == null || current.getStatus() == CloudOutboxStatus.ISOLATED) {
+                Long repaired = redisTemplate.execute(REPAIR_DUE_SCRIPT,
+                        List.of(dataKey(), dueKey(), createdKey(), isolatedKey()), id);
+                if (repaired == null) throw new IllegalStateException("到期索引修复未返回结果");
+                if (repaired > 0) log.warn("已修复发件箱残留到期索引，消息={}", id);
+                continue;
+            }
+            CloudOutboxMessage claimed = current.copyState();
+            claimed.setNextAttemptAt(leaseUntil);
+            if (transition(current, claimed, Long.toString(now))) {
+                messages.add(claimed);
+            }
         }
         return messages;
     }
 
-    /**
-     * 执行当前业务逻辑。
-     */
     @Override
-    public void reschedule(CloudOutboxMessage message) {
-        validateMessage(message);
-        redisTemplate.opsForHash().put(dataKey(), message.getMessageId(), serialize(message));
-        if (message.getStatus() == CloudOutboxStatus.ISOLATED) {
-            redisTemplate.opsForZSet().remove(dueKey(), message.getMessageId());
-            redisTemplate.opsForSet().add(isolatedKey(), message.getMessageId());
-            return;
-        }
-        redisTemplate.opsForSet().remove(isolatedKey(), message.getMessageId());
-        redisTemplate.opsForZSet().add(dueKey(), message.getMessageId(), message.getNextAttemptAt());
+    public boolean compareAndSet(CloudOutboxMessage expected, CloudOutboxMessage next) {
+        return transition(expected, next, "");
     }
 
-    /**
-     * 仅当消息尚未被 ACK 完成删除时写回，避免迟到回调重新创建发件箱记录。
-     */
-    @Override
-    public boolean rescheduleIfPresent(CloudOutboxMessage message) {
-        validateMessage(message);
-        Long updated = redisTemplate.execute(
-                RESCHEDULE_IF_PRESENT_SCRIPT,
-                List.of(dataKey(), dueKey(), isolatedKey()),
-                message.getMessageId(),
-                serialize(message),
-                Long.toString(message.getNextAttemptAt()),
-                message.getStatus().name());
-        return Long.valueOf(1L).equals(updated);
+    private boolean transition(CloudOutboxMessage expected, CloudOutboxMessage next, String dueBefore) {
+        validateMessage(expected);
+        validateMessage(next);
+        if (!expected.getMessageId().equals(next.getMessageId())) {
+            throw new IllegalArgumentException("发件箱状态转换不得改变消息身份");
+        }
+        CloudOutboxMessage updated = next.copyState();
+        updated.setRevision(Math.addExact(expected.getRevision(), 1L));
+        Long changed = redisTemplate.execute(TRANSITION_SCRIPT, List.of(dataKey(), dueKey(), isolatedKey()),
+                expected.getMessageId(), expected.getStatus().name(), Long.toString(expected.getRevision()),
+                serialize(updated), Long.toString(updated.getNextAttemptAt()), updated.getStatus().name(), dueBefore);
+        if (changed == null) throw new IllegalStateException("发件箱状态转换未返回结果");
+        if (Long.valueOf(1L).equals(changed)) {
+            next.setRevision(updated.getRevision());
+            return true;
+        }
+        return false;
     }
 
-    /**
-     * 通过 Redis 脚本一次完成隔离资格校验与到期索引更新，避免并发重放覆盖已领取消息。
-     */
     @Override
-    public boolean replayIsolated(CloudOutboxMessage message) {
-        validateMessage(message);
-        if (message.getStatus() != CloudOutboxStatus.PENDING) {
-            throw new IllegalArgumentException("重放目标消息必须处于待发送状态");
+    public boolean complete(CloudOutboxMessage expected, Set<String> deferredDevices) {
+        validateMessage(expected);
+        if (expected.getStatus() != CloudOutboxStatus.COMMITTING) {
+            return false;
         }
-        Long updated = redisTemplate.execute(REPLAY_ISOLATED_SCRIPT,
-                List.of(dataKey(), isolatedKey(), dueKey()),
-                message.getMessageId(), serialize(message), Long.toString(message.getNextAttemptAt()));
-        return Long.valueOf(1L).equals(updated);
+        List<String> args = new ArrayList<>(List.of(expected.getMessageId(),
+                expected.getStatus().name(), Long.toString(expected.getRevision())));
+        expected.resolveCommits().stream().map(CloudOutboxMessage.CloudOutboxCommit::getLocalDeviceId).distinct()
+                .forEach(device -> args.add(deferredDevices.contains(device) ? "1" : "0"));
+        Long removed = redisTemplate.execute(COMPLETE_SCRIPT, lifecycleKeys(expected), args.toArray());
+        if (removed == null) throw new IllegalStateException("发件箱完成删除未返回结果");
+        return Long.valueOf(1L).equals(removed);
     }
 
-    /**
-     * 执行当前业务逻辑。
-     */
-    @Override
-    public void complete(String messageId) {
-        Optional<CloudOutboxMessage> existing = find(messageId);
-        if (existing.isEmpty()) {
-            return;
-        }
-        redisTemplate.opsForHash().delete(dataKey(), messageId);
-        redisTemplate.opsForZSet().remove(dueKey(), messageId);
-        redisTemplate.opsForZSet().remove(createdKey(), messageId);
-        redisTemplate.opsForSet().remove(isolatedKey(), messageId);
-        for (CloudOutboxMessage.CloudOutboxCommit commit : existing.get().resolveCommits()) {
-            redisTemplate.opsForSet().remove(deviceKey(commit.getLocalDeviceId()), messageId);
-        }
+    private List<String> lifecycleKeys(CloudOutboxMessage message) {
+        List<String> keys = new ArrayList<>(List.of(dataKey(), dueKey(), createdKey(), isolatedKey()));
+        message.resolveCommits().stream().map(commit -> deviceKey(commit.getLocalDeviceId())).distinct()
+                .forEach(keys::add);
+        return keys;
     }
 
     /**
@@ -230,6 +260,16 @@ public class RedisCloudOutboxRepository implements CloudOutboxRepository {
     public boolean hasPendingForDevice(String localDeviceId) {
         Long size = redisTemplate.opsForSet().size(deviceKey(localDeviceId));
         return size != null && size > 0;
+    }
+
+    @Override
+    public boolean hasOtherPendingForDevice(String localDeviceId, String messageId) {
+        Long count = redisTemplate.execute(HAS_OTHER_PENDING_SCRIPT, List.of(deviceKey(localDeviceId)), messageId);
+        if (count == null) {
+            throw new IllegalStateException("无法确认设备其他待提交消息");
+        }
+        // 旧消息若缺少自身设备索引，无法证明没有其他积压；保守保留窗口脏数据。
+        return count != 0;
     }
 
     /**
@@ -288,15 +328,14 @@ public class RedisCloudOutboxRepository implements CloudOutboxRepository {
      * 执行当前业务逻辑。
      */
     private String deviceKey(String localDeviceId) {
-        return keyPrefix() + DEVICE_SUFFIX + localDeviceId;
+        return CloudOutboxRedisKeys.device(reportProperties, localDeviceId);
     }
 
     /**
      * 执行当前业务逻辑。
      */
     private String keyPrefix() {
-        String configured = reportProperties.getOutbox().getKeyPrefix();
-        return configured.endsWith(":") ? configured : configured + ":";
+        return CloudOutboxRedisKeys.prefix(reportProperties);
     }
 
     /**

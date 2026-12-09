@@ -1,6 +1,8 @@
 package com.wangbin.collector.core.report.outbox;
 
 import com.wangbin.collector.core.report.model.ReportData;
+import com.wangbin.collector.core.cloud.config.CloudAckCommitMode;
+import com.wangbin.collector.common.constant.CommonMapKeys;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.NoArgsConstructor;
@@ -22,6 +24,8 @@ public class CloudOutboxMessage {
     private String deviceName;
     private String gatewayDeviceId;
     private long shadowVersion;
+    private long shadowCreatedAt;
+    private String shadowLifecycleId;
     private long windowStart;
     private long windowEnd;
     private long createdAt;
@@ -30,6 +34,15 @@ public class CloudOutboxMessage {
     private long nextAttemptAt;
     private int attempts;
     private CloudOutboxStatus status;
+    /** 已持久化的提交事实，恢复时不得根据当前配置重新推断。 */
+    private CloudReportResultStatus commitResult;
+    private long commitAcceptedAt;
+    /** 持久状态修订，用于拒绝并发和迟到写回。 */
+    private long revision;
+    /** 当前发布尝试的身份，业务 messageId 在重试间保持不变。 */
+    private long publishAttempt;
+    /** 发布前冻结该尝试的提交策略，旧持久消息缺少此字段。 */
+    private CloudAckCommitMode publishCommitMode;
     private String lastError;
     private ReportDataSnapshot reportData;
     private List<CloudOutboxCommit> commits;
@@ -76,6 +89,23 @@ public class CloudOutboxMessage {
         return reportData == null ? null : reportData.toReportData();
     }
 
+    /** 独立的状态转换快照；消息负载和提交项在 staging 后保持不变。 */
+    public CloudOutboxMessage copyState() {
+        CloudOutboxMessage copy = new CloudOutboxMessage(messageId, localDeviceId, productKey, deviceName,
+                gatewayDeviceId, shadowVersion, windowStart, windowEnd, createdAt, nextAttemptAt,
+                attempts, status, lastError, reportData, commits);
+        copy.shadowCreatedAt = shadowCreatedAt;
+        copy.shadowLifecycleId = shadowLifecycleId;
+        copy.publishedAt = publishedAt;
+        copy.ackReceivedAt = ackReceivedAt;
+        copy.commitResult = commitResult;
+        copy.commitAcceptedAt = commitAcceptedAt;
+        copy.revision = revision;
+        copy.publishAttempt = publishAttempt;
+        copy.publishCommitMode = publishCommitMode;
+        return copy;
+    }
+
     /**
      * 解析或转换业务数据。
      */
@@ -86,7 +116,7 @@ public class CloudOutboxMessage {
         Map<String, Object> properties = reportData == null
                 ? Map.of() : new LinkedHashMap<>(reportData.getProperties());
         return List.of(new CloudOutboxCommit(
-                localDeviceId, shadowVersion, windowStart, windowEnd, properties));
+                localDeviceId, shadowVersion, windowStart, windowEnd, properties, shadowCreatedAt, shadowLifecycleId));
     }
 
     /** 判断消息是否包含指定本地设备的单设备或聚合提交。 */
@@ -113,6 +143,19 @@ public class CloudOutboxMessage {
         private long windowStart;
         private long windowEnd;
         private Map<String, Object> properties = new LinkedHashMap<>();
+        private long shadowCreatedAt;
+        private String shadowLifecycleId;
+
+        public CloudOutboxCommit(String localDeviceId, long shadowVersion, long windowStart,
+                                 long windowEnd, Map<String, Object> properties, long shadowCreatedAt) {
+            this(localDeviceId, shadowVersion, windowStart, windowEnd, properties, shadowCreatedAt, null);
+        }
+
+        /** 旧消息没有影子创建身份时保守提交。 */
+        public CloudOutboxCommit(String localDeviceId, long shadowVersion, long windowStart,
+                                 long windowEnd, Map<String, Object> properties) {
+            this(localDeviceId, shadowVersion, windowStart, windowEnd, properties, 0L);
+        }
     }
 
     /**
@@ -181,8 +224,14 @@ public class CloudOutboxMessage {
                     propertyTs.getOrDefault(field, timestamp),
                     propertyQuality.get(field),
                     propertyMetadata.get(field)));
-            events.forEach((identifier, eventValue) ->
-                    data.addEvent(identifier, eventValue, timestamp));
+            events.forEach((identifier, eventValue) -> {
+                if (eventValue instanceof Map<?, ?> event && event.containsKey(CommonMapKeys.VALUE)
+                        && event.get("time") instanceof Number time) {
+                    data.addEvent(identifier, event.get(CommonMapKeys.VALUE), time.longValue());
+                } else {
+                    data.addEvent(identifier, eventValue, timestamp);
+                }
+            });
             return data;
         }
     }

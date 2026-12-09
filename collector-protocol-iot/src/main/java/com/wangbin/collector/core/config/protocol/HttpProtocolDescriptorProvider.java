@@ -15,7 +15,7 @@ public class HttpProtocolDescriptorProvider implements ProtocolDescriptorProvide
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("HTTP", "HTTP",
+        registry.registerPrimary(new ProtocolBatchPolicy(50, 100, 100, 50), registry.descriptor("HTTP", "HTTP",
                 "HTTP polling and request based collection.",
                 List.of("HTTPS"), HttpCollector.class, "HTTP", 80,
                 ProtocolAddressingMode.SYMBOLIC,

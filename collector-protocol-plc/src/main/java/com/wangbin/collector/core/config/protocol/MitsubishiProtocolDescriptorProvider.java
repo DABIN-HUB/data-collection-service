@@ -16,7 +16,7 @@ public class MitsubishiProtocolDescriptorProvider implements ProtocolDescriptorP
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("MITSUBISHI_MC", "Mitsubishi MC",
+        registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("MITSUBISHI_MC", "Mitsubishi MC",
                 "Self-owned Mitsubishi MC 3E Binary, 3E ASCII and 4E Binary over TCP for polling read/write (target interoperability requires validation).",
                 List.of("MC", "MELSEC_MC"), McCollector.class, "MITSUBISHI_MC", 5000,
                 ProtocolAddressingMode.MIXED,
