@@ -55,7 +55,7 @@
               <input id="log-logger" v-model="logLogger" type="text" placeholder="记录器名称 logger" @keydown.enter="refreshLogs" />
             </div>
             <div class="log-field log-field-thread">
-              <label for="log-thread">线程</label>
+              <label for="log-thread">线程（当前结果）</label>
               <input id="log-thread" v-model="logThread" type="text" placeholder="当前结果内线程名" />
             </div>
             <div class="log-field log-field-limit">
@@ -70,14 +70,11 @@
             <button type="button" :disabled="exceptionLoading" @click="searchLatestExceptionLogs">最近异常定位</button>
           </div>
           <div class="log-action-group" role="group" aria-label="导出当前结果">
-            <button type="button" :disabled="!canExportLogs" aria-describedby="log-export-note" @click="downloadLogs('txt')">导出文本</button>
-            <button type="button" :disabled="!canExportLogs" aria-describedby="log-export-note" @click="downloadLogs('json')">导出 JSON</button>
+            <button type="button" :disabled="!canExportLogs" :title="logExportNote" :aria-description="logExportNote" @click="downloadLogs('txt')">导出文本</button>
+            <button type="button" :disabled="!canExportLogs" :title="logExportNote" :aria-description="logExportNote" @click="downloadLogs('json')">导出 JSON</button>
           </div>
         </div>
-        <div class="log-query-notes">
-          <p class="log-filter-note">设备与线程仅筛选当前结果。</p>
-          <p id="log-export-note" class="log-export-note">{{ logExportNote }}</p>
-        </div>
+        <p v-if="canExportLogs && (hasCurrentLogError || isCurrentLogLoading)" class="log-export-note">导出将使用当前显示的上次成功结果。</p>
       </section>
       <el-alert v-if="logReadStatusText" class="log-read-status" :title="logReadStatusText" :type="logReadStatusType" :closable="false" show-icon>
         <div class="log-recovery-actions">
@@ -87,6 +84,7 @@
       </el-alert>
       <div class="log-source-block">
       <OperationSourceStatus
+        compact
         class="log-source-status"
         :state="logSourceState"
         :source="logSourceText"

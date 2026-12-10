@@ -48,13 +48,6 @@
   line-height: 1.45;
 }
 
-.cloud-view .cloud-heading-description {
-  max-width: 64ch;
-  margin: 6px 0 0;
-  color: var(--cloud-muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
 
 .cloud-view .heading-actions {
   min-width: 0;
@@ -269,7 +262,6 @@
   width: 166px;
 }
 
-.cloud-view .cloud-result-query-note,
 .cloud-view .cloud-result-coverage {
   margin: 10px 0;
   color: var(--cloud-muted);
@@ -468,11 +460,6 @@
   overflow-wrap: anywhere;
 }
 
-.cloud-view .cloud-state small {
-  color: var(--cloud-muted);
-  font-size: 12px;
-  font-weight: 400;
-}
 
 .cloud-view .cloud-state i,
 .cloud-view .cloud-status-title i {
@@ -613,9 +600,6 @@
   border-right: 0;
 }
 
-.cloud-view .cloud-stat-row small {
-  font-size: 11px;
-}
 
 .cloud-view .cloud-stat-row b {
   color: var(--cloud-text);
@@ -826,8 +810,7 @@
   border-top: 1px solid var(--cloud-line-soft);
 }
 
-.cloud-view .cloud-operation-note,
-.cloud-view .cloud-risk-note {
+.cloud-view .cloud-operation-note {
   margin: 0 0 10px;
   color: var(--cloud-muted);
   overflow-wrap: anywhere;

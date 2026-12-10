@@ -7,6 +7,7 @@
       id="localDevicePanel"
       ref="editorPanel"
       class="local-editor local-device-panel local-device-web-dialog"
+      :class="{ 'is-modeling-editor': activeStep === 1 || activeStep === 2 }"
       tabindex="-1"
       role="dialog"
       aria-modal="true"
@@ -94,145 +95,119 @@
 
         <section v-show="activeStep === 1" id="localEditorPane-points" role="tabpanel" class="local-editor-pane" data-local-editor-pane="points">
           <div class="step-grid step-grid-points">
-            <details class="local-section-card overview-card points-overview supplement-collapse">
-              <summary>点位检查 <span>{{ points.length }} 个点位 · 完整度 {{ pointCompletenessText }}</span></summary>
-              <EditorSectionHeader badge="建模概览" title="点位建模" subtitle="点位完整度与地址检查" />
-              <div class="metric-stack">
-                <MetricItem label="已配置点位" :value="String(points.length)" />
-                <MetricItem label="必填项完整度" :value="pointCompletenessText" />
-                <MetricItem label="编码唯一性" :value="duplicatePointCode ? `重复：${duplicatePointCode}` : '通过'" :tone="duplicatePointCode ? 'error' : 'ok'" />
-                <MetricItem label="地址填写" :value="missingPointAddressCount ? `${missingPointAddressCount} 个待完善` : '已填写'" :tone="missingPointAddressCount ? 'warn' : 'ok'" />
+            <header class="modeling-heading"><h2>点位建模 <span>共 {{ points.length }} 个点位</span></h2><span>当前配置草稿 · 底部统一保存</span></header>
+            <section class="local-section-card list-card point-list-card">
+              <div class="inline-actions table-actions modeling-toolbar point-filter-actions">
+                <input id="localPointSearch" v-model="pointKeyword" class="compact-select" type="search" aria-label="搜索点位" placeholder="搜索点位编码 / 名称 / 地址">
+                <select v-model="pointDataTypeFilter" aria-label="筛选数据类型" class="compact-select"><option value="">全部类型</option><option v-for="item in pointDataTypes" :key="item" :value="item">{{ item }}</option></select>
+                <select v-model="pointReadWriteFilter" aria-label="筛选读写类型" class="compact-select"><option value="">全部读写</option><option v-for="item in readWriteOptions" :key="String(item.value)" :value="String(item.value)">{{ item.label }}</option></select>
+                <span class="modeling-filter-count">{{ filteredPoints.length }} / {{ points.length }}</span>
+                <button id="addLocalPointBtn" type="button" class="primary-soft" @click="addPoint">＋ 新增点位</button>
               </div>
-              <div class="rail-progress" role="progressbar" aria-label="点位必填项完整度" :aria-valuenow="Number.parseFloat(pointCompletenessText)" aria-valuemin="0" aria-valuemax="100"><span :style="{ width: pointCompletenessText }"></span></div>
-              <ul class="hint-list">
-                <li>建议先规划点位编码规则。</li>
-                <li>主要字段可逐行编辑，完整参数在下方展开。</li>
-                <li>完整配置由底部统一保存。</li>
-              </ul>
-            </details>
-
-            <div class="detail-stack">
-              <section class="local-section-card list-card point-list-card">
-                <EditorSectionHeader title="点位建模" subtitle="逐行编辑主要字段；高级参数按选中点位展开，修改不会立即提交。">
-                  <template #actions>
-                    <button id="addLocalPointBtn" type="button" class="primary-soft" @click="addPoint">新增点位</button>
-                  </template>
-                </EditorSectionHeader>
-                <details class="point-filter-collapse supplement-collapse">
-                  <summary>搜索与筛选<span>{{ filteredPoints.length }} / {{ points.length }} 个点位</span></summary>
-                  <div class="inline-actions table-actions point-filter-actions">
-                    <input id="localPointSearch" v-model="pointKeyword" class="compact-select" type="search" placeholder="搜索点位编码 / 名称 / 地址">
-                    <select v-model="pointDataTypeFilter" class="compact-select"><option value="">全部类型</option><option v-for="item in pointDataTypes" :key="item" :value="item">{{ item }}</option></select>
-                    <select v-model="pointReadWriteFilter" class="compact-select"><option value="">全部读写</option><option v-for="item in readWriteOptions" :key="String(item.value)" :value="String(item.value)">{{ item.label }}</option></select>
-                  </div>
-                </details>
-                <div class="table-wrap compact point-table-wrap">
-                  <table class="point-table editor-table">
-                    <thead><tr><th v-for="field in matrixPointFields" :key="field.path" :data-matrix-field="field.path">{{ field.label }}<span v-if="field.required" class="field-required"> *</span></th><th>操作</th></tr></thead>
-                    <tbody id="localPointRows">
-                      <tr v-for="row in filteredPoints" :key="points.indexOf(row)" :class="{ 'is-selected': points.indexOf(row) === selectedPointIndex }" @click="selectPoint(row)" @dblclick="selectPoint(row)">
-                        <td v-for="field in matrixPointFields" :key="field.path" :data-matrix-field="field.path">
-                          <component :is="fieldComponent(field)" v-bind="fieldProps(field, row)" :aria-label="`点位 ${points.indexOf(row) + 1} ${field.label}`" :title="String(getPointFieldValue(field.path, row) ?? '')" @update:model-value="updateRowPointField(row, field, $event)">
-                            <el-option v-for="option in field.options || []" :key="String(option.value)" :label="option.label" :value="option.value" />
-                          </component>
-                        </td>
-                        <td class="action-cell"><div class="row-actions"><button type="button" class="text-action" :data-select-local-point="points.indexOf(row)" @click.stop="openPointDetails(row)">详情</button><button type="button" class="text-action" @click.stop="duplicatePoint(row)">复制</button><button type="button" class="text-action danger" @click.stop="removePoint(row)">删除</button></div></td>
-                      </tr>
-                      <tr v-if="filteredPoints.length === 0"><td colspan="7">{{ pointKeyword ? '没有匹配的点位' : '暂无点位' }}</td></tr>
-                    </tbody>
-                  </table>
+              <div class="table-wrap compact point-table-wrap">
+                <table class="point-table editor-table modeling-table">
+                  <colgroup><col class="point-index-column"><col class="point-identity-column"><col span="4" class="point-value-column"><col class="point-ops-column"></colgroup>
+                  <thead><tr><th>#</th><th>点位名称 / 标识 *</th><th v-for="field in matrixValueFields" :key="field.path" :data-matrix-field="field.path">{{ field.label }}<span v-if="field.required" class="field-required"> *</span></th><th>操作</th></tr></thead>
+                  <tbody id="localPointRows">
+                    <tr v-for="row in filteredPoints" :key="points.indexOf(row)" :class="{ 'is-selected': points.indexOf(row) === selectedPointIndex }" @click="selectPoint(row)" @dblclick="selectPoint(row)">
+                      <td class="point-index-cell">{{ points.indexOf(row) + 1 }}</td>
+                      <td><div class="point-identity-cell"><component v-for="field in matrixIdentityFields" :is="fieldComponent(field)" :key="field.path" :data-matrix-field="field.path" v-bind="fieldProps(field, row)" :aria-label="`点位 ${points.indexOf(row) + 1} ${field.label}`" :title="String(getPointFieldValue(field.path, row) ?? '')" :placeholder="field.label" @update:model-value="updateRowPointField(row, field, $event)" /></div></td>
+                      <td v-for="field in matrixValueFields" :key="field.path" :data-matrix-field="field.path">
+                        <component :is="fieldComponent(field)" v-bind="fieldProps(field, row)" :aria-label="`点位 ${points.indexOf(row) + 1} ${field.label}`" :title="String(getPointFieldValue(field.path, row) ?? '')" @update:model-value="updateRowPointField(row, field, $event)">
+                          <el-option v-for="option in field.options || []" :key="String(option.value)" :label="option.label" :value="option.value" />
+                        </component>
+                      </td>
+                      <td class="action-cell"><div class="row-actions"><button type="button" class="text-action" :data-select-local-point="points.indexOf(row)" @click.stop="openPointDetails(row)">详情</button><button type="button" class="text-action" @click.stop="duplicatePoint(row)">复制</button><button type="button" class="text-action danger" @click.stop="removePoint(row)">删除</button></div></td>
+                    </tr>
+                    <tr v-if="filteredPoints.length === 0"><td colspan="7">{{ points.length ? '没有匹配的点位' : '暂无点位，请新增点位' }}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="modeling-list-footer">
+                <div class="modeling-checks"><span>必填项 <strong :class="pointCompletenessText === '100%' ? 'check-ok' : 'check-warn'">{{ pointCompletenessText }}</strong></span><span :class="duplicatePointCode ? 'check-error' : 'check-ok'" :title="duplicatePointCode || undefined">{{ duplicatePointCode ? `编码重复：${duplicatePointCode}` : '编码无重复' }}</span><span :class="missingPointAddressCount ? 'check-warn' : 'check-ok'">{{ missingPointAddressCount ? `${missingPointAddressCount} 个地址待完善` : '地址已填写' }}</span></div>
+                <span>{{ selectedPoint && !filteredPoints.includes(selectedPoint) ? '当前点位不在筛选结果中' : '选择点位后编辑下方参数' }}</span>
+              </div>
+            </section>
+            <section ref="pointDetails" tabindex="-1" class="local-section-card editor-card point-detail-panel" aria-label="点位参数">
+              <header v-if="selectedPoint" class="modeling-detail-heading"><h3>点位参数 <strong>{{ selectedPoint.pointCode || selectedPoint.pointName || '未命名点位' }}</strong></h3><span>{{ selectedPoint.dataType || '-' }} / {{ selectedPoint.address || '-' }} / {{ selectedPoint.readWrite || '-' }}</span></header>
+              <div v-if="selectedPoint" class="point-detail-stack">
+                <nav class="point-detail-tabs" role="tablist" aria-label="点位参数分组"><button v-for="tab in pointDetailTabs" :key="tab.key" type="button" role="tab" :aria-selected="pointDetailTab === tab.key" :aria-controls="`localPointDetail-${tab.key}`" :class="{ 'is-active': pointDetailTab === tab.key }" @click="pointDetailTab = tab.key">{{ tab.label }}</button></nav>
+                <div v-show="pointDetailTab === 'base'" id="localPointDetail-base" class="modeling-fields" role="tabpanel">
+                  <PointFieldGrid layout="four-column" :fields="collectionPointFields" :shared-paths="sharedPointPaths" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
+                  <p class="modeling-note">名称、标识、地址、类型、读写及缩放系数在上方列表中编辑；未独立配置的云端属性随点位标识同步更新。</p>
                 </div>
-              </section>
-
-              <details ref="pointDetails" class="local-section-card editor-card point-detail-panel supplement-collapse">
-                <summary>高级参数 / 协议扩展 / 只读信息<span>{{ selectedPoint?.pointName || selectedPoint?.pointCode || '未选择点位' }}</span></summary>
-                <PointEditorHeader :point="selectedPoint" />
-                <div v-if="selectedPoint" class="point-detail-stack">
-                  <FieldGroup title="主要字段">
-                    <PointFieldGrid layout="four-column" :fields="primaryPointFields" :shared-paths="['cacheEnabled', 'cacheDuration', ...(protocolPointFields.some(field => field.path === 'additionalConfig.byteOrder') ? ['additionalConfig.byteOrder'] : [])]" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
-                  </FieldGroup>
-                  <details class="advanced-collapse">
-                    <summary>高级参数 / 协议扩展 / 只读信息</summary>
-                    <div class="advanced-stack">
-                      <FieldGroup title="数据处理"><PointFieldGrid layout="four-column" :fields="dataPointFields" :shared-paths="['cacheEnabled', 'cacheDuration', ...(protocolPointFields.some(field => field.path === 'additionalConfig.byteOrder') ? ['additionalConfig.byteOrder'] : [])]" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></FieldGroup>
-                      <FieldGroup title="上报 / 缓存"><PointFieldGrid layout="four-column" :fields="reportPointFields" :shared-paths="['cacheEnabled', 'cacheDuration', ...(protocolPointFields.some(field => field.path === 'additionalConfig.byteOrder') ? ['additionalConfig.byteOrder'] : [])]" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></FieldGroup>
-                      <FieldGroup :title="protocolPointTitle">
-                        <div class="protocol-point-note"><p v-if="protocolPointNotes.addressHints.length">当前协议地址示例：<code v-for="hint in protocolPointNotes.addressHints" :key="hint">{{ hint }}</code></p><p v-for="message in protocolPointNotes.messages" :key="message">{{ message }}</p></div>
-                        <PointFieldGrid v-if="protocolPointFields.length" layout="four-column" :fields="protocolPointFields" :shared-paths="['cacheEnabled', 'cacheDuration', ...(protocolPointFields.some(field => field.path === 'additionalConfig.byteOrder') ? ['additionalConfig.byteOrder'] : [])]" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
-                        <p v-else class="field-description">当前协议没有额外的点位扩展字段。</p>
-                      </FieldGroup>
-                      <FieldGroup title="只读信息"><div v-if="readonlyItems.length" class="readonly-grid"><div v-for="item in readonlyItems" :key="item.label" class="readonly-card"><small>{{ item.label }}</small><strong>{{ item.value }}</strong></div></div><p v-else class="field-description">当前点位没有额外只读运行态信息。</p></FieldGroup>
-                    </div>
-                  </details>
+                <div v-show="pointDetailTab === 'data'" id="localPointDetail-data" class="modeling-fields" role="tabpanel"><PointFieldGrid layout="four-column" :fields="dataPointFields" :shared-paths="sharedPointPaths" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></div>
+                <div v-show="pointDetailTab === 'report'" id="localPointDetail-report" class="modeling-fields" role="tabpanel"><PointFieldGrid layout="four-column" :fields="reportPointFields" :shared-paths="sharedPointPaths" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></div>
+                <div v-show="pointDetailTab === 'protocol'" id="localPointDetail-protocol" class="modeling-fields" role="tabpanel">
+                  <h3 class="modeling-subheading">{{ protocolPointTitle }}</h3>
+                  <div class="protocol-point-note"><p v-if="protocolPointNotes.addressHints.length">当前协议地址示例：<code v-for="hint in protocolPointNotes.addressHints" :key="hint">{{ hint }}</code></p><p v-for="message in protocolPointNotes.messages" :key="message">{{ message }}</p></div>
+                  <PointFieldGrid v-if="protocolPointFields.length" layout="four-column" :fields="protocolPointFields" :shared-paths="sharedPointPaths" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
+                  <p v-else class="field-description">当前协议没有额外的点位扩展字段。</p>
                 </div>
-              </details>
-            </div>
+                <div v-show="pointDetailTab === 'readonly'" id="localPointDetail-readonly" class="modeling-fields" role="tabpanel"><div v-if="readonlyItems.length" class="readonly-grid"><div v-for="item in readonlyItems" :key="item.label" class="readonly-card"><small>{{ item.label }}</small><strong>{{ item.value }}</strong></div></div><p v-else class="field-description">当前点位没有额外只读运行态信息。</p></div>
+              </div>
+              <div v-else class="empty-state"><strong>暂无选中的点位</strong><span>先新增点位，或从列表选择已有点位。</span></div>
+            </section>
           </div>
         </section>
 
         <section v-show="activeStep === 2" id="localEditorPane-alarm" role="tabpanel" class="local-editor-pane" data-local-editor-pane="alarm">
-          <div class="step-grid step-grid-master-detail step-grid-alarm">
-            <aside class="local-section-card overview-card">
-              <EditorSectionHeader badge="规则概览" title="告警规则" subtitle="触发条件与事件策略" />
-              <div class="metric-stack">
-                <MetricItem label="规则总数" :value="String(alarmRuleRows.length)" />
-                <MetricItem label="已启用" :value="String(enabledAlarmRuleCount)" tone="ok" />
-                <MetricItem label="严重" :value="String(alarmLevelCounts.CRITICAL || 0)" tone="error" />
-                <MetricItem label="重要/错误" :value="String((alarmLevelCounts.ERROR || 0) + (alarmLevelCounts.WARNING || 0))" tone="warn" />
-                <MetricItem label="事件最小间隔" :value="eventIntervalSummary" />
+          <div class="step-grid step-grid-alarm">
+            <header class="modeling-heading"><h2>告警规则 <span>{{ alarmRuleRows.length }} 条规则 · {{ enabledAlarmRuleCount }} 条已启用</span></h2><span>同一点位可配置多条规则</span></header>
+            <section class="local-section-card list-card alarm-list-card" :class="{ 'is-empty': alarmRuleRows.length === 0 }">
+              <div class="inline-actions table-actions modeling-toolbar alarm-filter-actions">
+                <select v-model="alarmPointFilter" class="compact-select alarm-point-filter" aria-label="筛选关联点位" @change="selectAlarmPointFilter"><option value="">全部点位</option><option v-for="point in points" :key="point.pointId" :value="point.pointId">{{ point.pointName || point.pointCode }}（{{ point.pointCode }}）</option></select>
+                <select v-model="alarmLevelFilter" aria-label="筛选告警级别" class="compact-select"><option value="">全部级别</option><option v-for="level in alarmLevels" :key="level.value" :value="level.value">{{ level.label }}</option></select>
+                <select v-model="alarmEnabledFilter" aria-label="筛选规则状态" class="compact-select"><option value="">全部状态</option><option value="true">启用</option><option value="false">禁用</option></select>
+                <span class="modeling-filter-count" :title="selectedPoint?.pointCode">新增至：{{ selectedPoint?.pointName || selectedPoint?.pointCode || (points.length ? '首个点位' : '暂无点位') }}</span><button type="button" class="primary-soft" :disabled="!points.length" @click="addAlarmRuleForCurrent">＋ 新增规则</button>
               </div>
-              <p class="rail-note">点位告警开关与单条规则启用状态分别保留；触发预览只描述条件，不执行告警。</p>
-            </aside>
-
-            <div class="detail-stack">
-              <section class="local-section-card list-card alarm-list-card" :class="{ 'is-empty': alarmRuleRows.length === 0 }">
-                <EditorSectionHeader title="点位告警规则" subtitle="同一点位可配置多条规则。">
-                  <template #actions>
-                  <div class="inline-actions table-actions">
-                    <select v-model="alarmPointFilter" class="compact-select"><option value="">全部点位</option><option v-for="point in points" :key="point.pointCode || point.pointId" :value="point.pointCode || point.pointId || ''">{{ point.pointName || point.pointCode }}</option></select>
-                    <select v-model="alarmLevelFilter" class="compact-select"><option value="">全部级别</option><option v-for="level in alarmLevels" :key="level.value" :value="level.value">{{ level.label }}</option></select>
-                    <select v-model="alarmEnabledFilter" class="compact-select"><option value="">全部状态</option><option value="true">启用</option><option value="false">禁用</option></select>
-                    <button type="button" class="primary-soft" @click="addAlarmRuleForCurrent">新增规则</button>
-                  </div>
-                  </template>
-                </EditorSectionHeader>
-                <div v-if="alarmRuleRows.length === 0" class="empty-state alarm-empty-state">
-                  <strong>暂无告警规则</strong>
-                  <span>选择已有点位或创建第一条规则，即可配置触发条件与告警级别。</span>
-                  <button type="button" class="primary-soft" @click="addAlarmRuleForCurrent">新增规则</button>
+              <div v-if="alarmRuleRows.length === 0" class="empty-state alarm-empty-state">
+                <strong>暂无告警规则</strong>
+                <span>选择关联点位后新增规则，即可配置触发条件与告警级别。</span>
+                <button type="button" class="primary-soft" :disabled="!points.length" @click="addAlarmRuleForCurrent">新增规则</button>
+              </div>
+              <div v-else class="table-wrap compact alarm-table-wrap">
+                <table class="point-table editor-table modeling-table">
+                  <colgroup><col class="alarm-point-column"><col class="alarm-name-column"><col class="alarm-condition-column"><col class="alarm-level-column"><col class="alarm-state-column"><col class="alarm-ops-column"></colgroup>
+                  <thead><tr><th>关联点位</th><th>规则名称</th><th>触发条件</th><th>告警级别</th><th>规则状态</th><th>操作</th></tr></thead>
+                  <tbody>
+                    <tr v-for="row in filteredAlarmRows" :key="`${row.pointIndex}-${row.ruleIndex}`" :class="{ 'is-selected': row.pointIndex === selectedPointIndex && row.ruleIndex === selectedAlarmRuleIndex }" @click="selectAlarmRow(row)">
+                      <td><strong class="modeling-cell-title" :title="row.point.pointName || row.point.pointCode">{{ row.point.pointName || row.point.pointCode }}</strong><small class="modeling-cell-subtitle" :title="`${row.point.pointCode || '-'} / ${row.point.address || '-'}`">{{ row.point.dataType || '-' }} / {{ row.point.address || '-' }}</small></td>
+                      <td><strong class="modeling-cell-title" :title="row.rule.ruleName || row.rule.ruleId || '未命名规则'">{{ row.rule.ruleName || row.rule.ruleId || '未命名规则' }}</strong><small class="modeling-cell-subtitle" :title="String(row.rule.ruleId || '-')">ID: {{ row.rule.ruleId || '-' }}</small></td>
+                      <td><strong class="modeling-cell-title" :title="`${row.rule.operator || '-'} ${alarmThresholdText(row)}`">{{ row.rule.operator || '-' }} {{ alarmThresholdText(row) }}</strong><small class="modeling-cell-subtitle">持续 {{ row.rule.duration ?? '-' }} s</small></td>
+                      <td><span class="level-badge" :class="alarmLevelClass(row.rule.level)">{{ alarmLevelLabel(row.rule.level) }}</span></td><td><span class="state-badge" :class="row.rule.enabled === false ? 'is-off' : 'is-on'">{{ row.rule.enabled === false ? '禁用' : '启用' }}</span></td><td class="action-cell"><div class="row-actions"><button type="button" class="text-action" @click.stop="selectAlarmRow(row)">编辑</button><button type="button" class="text-action danger" @click.stop="removeAlarmRuleAt(row.pointIndex, row.ruleIndex)">删除</button></div></td>
+                    </tr>
+                    <tr v-if="filteredAlarmRows.length === 0"><td colspan="6">没有匹配的告警规则</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div class="modeling-list-footer"><span>显示 {{ filteredAlarmRows.length }} / {{ alarmRuleRows.length }} 条规则</span><span>严重 {{ alarmLevelCounts.CRITICAL || 0 }} · 警告/错误 {{ (alarmLevelCounts.ERROR || 0) + (alarmLevelCounts.WARNING || 0) }} · 事件最小间隔 {{ eventIntervalSummary }}</span></div>
+            </section>
+            <section v-if="alarmRuleRows.length" class="local-section-card editor-card alarm-editor-card">
+              <header class="modeling-detail-heading"><h3>规则配置 <strong>{{ currentAlarmRule?.ruleName || currentAlarmRule?.ruleId || '未选择规则' }}</strong></h3><span>当前配置草稿</span></header>
+              <div v-if="selectedPoint && currentAlarmRule" class="alarm-rule-form">
+                <div class="alarm-point-scope">
+                  <div><strong>关联点位</strong><small>{{ selectedPoint.pointName || selectedPoint.pointCode || '-' }} · {{ selectedPoint.pointCode || '-' }} / {{ selectedPoint.dataType || '-' }} / {{ selectedPoint.address || '-' }}</small></div>
+                  <label class="alarm-scope-toggle"><span><strong>启用该点位告警</strong><small>作用于当前点位的告警规则</small></span><el-switch aria-label="启用该点位告警" :model-value="Boolean(selectedPoint.alarmEnabled)" @update:model-value="updateSelectedPath('alarmEnabled', $event ? 1 : 0)" /></label>
                 </div>
-                <div v-else class="table-wrap compact alarm-table-wrap">
-                  <table class="point-table editor-table">
-                    <thead><tr><th>关联点位</th><th>规则名称</th><th>运算符</th><th>阈值</th><th>持续时间</th><th>告警级别</th><th>启用状态</th><th>操作</th></tr></thead>
-                    <tbody>
-                      <tr v-for="row in filteredAlarmRows" :key="`${row.pointIndex}-${row.ruleIndex}`" :class="{ 'is-selected': row.pointIndex === selectedPointIndex && row.ruleIndex === selectedAlarmRuleIndex }" @click="selectAlarmRow(row)">
-                        <td :title="row.point.pointName || row.point.pointCode">{{ row.point.pointName || row.point.pointCode }}</td><td :title="row.rule.ruleName || row.rule.ruleId || '未命名规则'">{{ row.rule.ruleName || row.rule.ruleId || '未命名规则' }}</td><td>{{ row.rule.operator || '-' }}</td><td :title="alarmThresholdText(row)">{{ alarmThresholdText(row) }}</td><td :title="`${row.rule.duration ?? '-'} s`">{{ row.rule.duration ?? '-' }} s</td><td><span class="level-badge" :class="alarmLevelClass(row.rule.level)">{{ alarmLevelLabel(row.rule.level) }}</span></td><td><span class="state-badge" :class="row.rule.enabled === false ? 'is-off' : 'is-on'">{{ row.rule.enabled === false ? '禁用' : '启用' }}</span></td><td class="action-cell"><div class="row-actions"><button type="button" class="text-action" @click.stop="selectAlarmRow(row)">编辑</button><button type="button" class="text-action danger" @click.stop="removeAlarmRuleAt(row.pointIndex, row.ruleIndex)">删除</button></div></td>
-                      </tr>
-                      <tr v-if="filteredAlarmRows.length === 0"><td colspan="8">暂无告警规则，请选择点位后新增。</td></tr>
-                    </tbody>
-                  </table>
+                <h3 class="modeling-subheading">规则基本信息</h3>
+                <div class="form-grid alarm-rule-grid">
+                  <label class="alarm-identifier-field">规则 ID<el-input :model-value="String(currentAlarmRule.ruleId || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'ruleId', $event)" /></label>
+                  <label class="alarm-name-field">规则名称<el-input :model-value="String(currentAlarmRule.ruleName || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'ruleName', $event)" /></label>
+                  <label>告警级别<el-select :model-value="String(currentAlarmRule.level || '')" clearable @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'level', $event)"><el-option v-for="level in alarmLevels" :key="level.value" :label="level.label" :value="level.value" /></el-select></label>
+                  <label>单条规则启用<el-select :model-value="currentAlarmRule.enabled === undefined ? '' : String(Boolean(currentAlarmRule.enabled))" clearable @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'enabled', parseBooleanOption($event))"><el-option label="是" value="true" /><el-option label="否" value="false" /></el-select></label>
                 </div>
-              </section>
-
-              <section v-if="alarmRuleRows.length" class="local-section-card editor-card alarm-editor-card">
-                <PointEditorHeader :point="selectedPoint" title="规则配置" />
-                <div v-if="selectedPoint && currentAlarmRule" class="alarm-rule-form">
-                  <div class="form-grid alarm-rule-grid">
-                    <label class="alarm-toggle-row">启用该点位告警<el-switch :model-value="Boolean(selectedPoint.alarmEnabled)" @update:model-value="updateSelectedPath('alarmEnabled', $event ? 1 : 0)" /></label>
-                    <label class="alarm-identifier-field">规则 ID<el-input :model-value="String(currentAlarmRule.ruleId || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'ruleId', $event)" /></label>
-                    <label class="alarm-name-field">规则名称<el-input :model-value="String(currentAlarmRule.ruleName || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'ruleName', $event)" /></label>
-                    <label>运算符<el-select :model-value="String(currentAlarmRule.operator || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'operator', $event)"><el-option v-for="operator in alarmOperators" :key="operator" :label="operator" :value="operator" /></el-select></label>
-                    <label>阈值<el-input-number :model-value="toNumber(currentAlarmRule.threshold)" controls-position="right" :step="0.0001" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'threshold', $event)" /></label>
-                    <label>持续时间(s)<el-input-number :model-value="toNumber(currentAlarmRule.duration)" controls-position="right" :step="1" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'duration', $event)" /></label>
-                    <label>告警级别<el-select :model-value="String(currentAlarmRule.level || '')" clearable @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'level', $event)"><el-option v-for="level in alarmLevels" :key="level.value" :label="level.label" :value="level.value" /></el-select></label>
-                    <label>启用<el-select :model-value="currentAlarmRule.enabled === undefined ? '' : String(Boolean(currentAlarmRule.enabled))" clearable @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'enabled', parseBooleanOption($event))"><el-option label="是" value="true" /><el-option label="否" value="false" /></el-select></label>
-                    <label class="wide-field">描述<el-input :model-value="String(currentAlarmRule.description || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'description', $event)" /></label>
-                  </div>
-                  <div class="alarm-condition-hint" :title="alarmTriggerHint"><span>触发预览</span><strong v-for="(part, partIndex) in alarmLogicParts" :key="part" :class="partIndex === alarmLogicParts.length - 1 ? alarmLevelClass(currentAlarmRule.level) : ''">{{ part }}</strong></div>
+                <div class="form-grid alarm-rule-grid alarm-trigger-grid">
+                  <label>运算符<el-select :model-value="String(currentAlarmRule.operator || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'operator', $event)"><el-option v-for="operator in alarmOperators" :key="operator" :label="operator" :value="operator" /></el-select></label>
+                  <label>阈值<el-input-number :model-value="toNumber(currentAlarmRule.threshold)" controls-position="right" :step="0.0001" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'threshold', $event)" /></label>
+                  <label>持续时间(s)<el-input-number :model-value="toNumber(currentAlarmRule.duration)" controls-position="right" :step="1" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'duration', $event)" /></label>
+                  <label>描述<el-input :model-value="String(currentAlarmRule.description || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'description', $event)" /></label>
                 </div>
-                <div v-else class="empty-state"><strong>暂无可编辑规则</strong><span>选择已有规则，或点击“新增规则”。</span></div>
-              </section>
-            </div>
+                <div class="alarm-condition-hint" :title="alarmTriggerHint"><span>触发预览</span><template v-for="(part, partIndex) in alarmLogicParts" :key="partIndex"><span v-if="partIndex" aria-hidden="true">›</span><strong :class="partIndex === alarmLogicParts.length - 1 ? alarmLevelClass(currentAlarmRule.level) : ''">{{ part }}</strong></template><small>仅描述条件，不执行告警</small></div>
+                <p class="modeling-note">点位告警开关与单条规则状态分别显示；修改随设备完整配置统一保存。</p>
+              </div>
+              <div v-else class="empty-state"><strong>暂无可编辑规则</strong><span>选择已有规则，或点击“新增规则”。</span></div>
+            </section>
           </div>
         </section>
 
@@ -432,7 +407,15 @@ const emit = defineEmits<{ "update:modelValue": [value: boolean]; saved: [device
 
 const editorPanel = ref<HTMLElement | null>(null);
 const editorBody = ref<HTMLElement | null>(null);
-const pointDetails = ref<HTMLDetailsElement | null>(null);
+const pointDetails = ref<HTMLElement | null>(null);
+const pointDetailTabs = [
+  { key: "base", label: "采集与换算" },
+  { key: "data", label: "数据处理" },
+  { key: "report", label: "上报与缓存" },
+  { key: "protocol", label: "协议扩展" },
+  { key: "readonly", label: "只读信息" }
+] as const;
+const pointDetailTab = ref<(typeof pointDetailTabs)[number]["key"]>("base");
 let editorReturnFocus: HTMLElement | null = null;
 let focusGeneration = 0;
 
@@ -544,22 +527,26 @@ const primaryPointFields = computed<PointEditorField[]>(() => [
   { path: "scalingFactor", label: "缩放系数", control: "number", valueType: "number", step: 0.0001 },
   { path: "offset", label: "偏移量", control: "number", valueType: "number", step: 0.0001 },
   { path: "unit", label: "工程单位" },
+  { path: "precision", label: "小数位", control: "number", valueType: "integer", step: 1 },
   { path: "additionalConfig.readCount", label: "读取数量", control: "number", valueType: "integer", step: 1 },
   { path: "additionalConfig.byteOrder", label: "字节序" },
-  { path: "precision", label: "小数位", control: "number", valueType: "integer", step: 1 },
-  { path: "pointChangeThreshold", label: "变化上报阈值", control: "number", valueType: "number", step: 0.0001 },
+  { path: "pointChangeThreshold", label: "变化上报阈值", control: "number", valueType: "number", step: 0.0001, span: 2 },
   { path: "remark", label: "点位描述", fullWidth: true }
 ]);
 const dataPointFields = computed<PointEditorField[]>(() => [{ path: "deadband", label: "死区", control: "number", valueType: "number", step: 0.0001 }, { path: "minValue", label: "最小值", control: "number", valueType: "number", step: 0.0001 }, { path: "maxValue", label: "最大值", control: "number", valueType: "number", step: 0.0001 }, { path: "priority", label: "优先级", control: "number", valueType: "integer", step: 1 }, { path: "cacheEnabled", label: "启用缓存", control: "select", valueType: "integer", options: enableOptions }, { path: "cacheDuration", label: "缓存时长(秒)", control: "number", valueType: "integer", step: 1 }, { path: "status", label: "启用状态", control: "select", valueType: "integer", options: enableOptions }]);
 // 矩阵只选取既有字段定义，控件类型、选项及数值步长与完整详情一致。
 const matrixPointFields = computed(() => primaryPointFields.value.filter((field) => ["pointName", "pointCode", "dataType", "address", "readWrite", "scalingFactor"].includes(field.path)));
+const matrixIdentityFields = computed(() => matrixPointFields.value.filter((field) => field.path === "pointName" || field.path === "pointCode"));
+const matrixValueFields = computed(() => matrixPointFields.value.filter((field) => field.path !== "pointName" && field.path !== "pointCode"));
+const collectionPointFields = computed(() => primaryPointFields.value.filter((field) => !matrixPointFields.value.some((matrixField) => matrixField.path === field.path)));
+const sharedPointPaths = computed(() => ["cacheEnabled", "cacheDuration", ...(protocolPointFields.value.some((field) => field.path === "additionalConfig.byteOrder") ? ["additionalConfig.byteOrder"] : [])]);
 const reportPointFields = computed<PointEditorField[]>(() => [{ path: "additionalConfig.reportEnabled", label: "参与设备上报", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.reportField", label: "云端属性编码" }, { path: "additionalConfig.changeThreshold", label: "变化阈值", control: "number", valueType: "number", step: 0.0001 }, { path: "additionalConfig.changeMinIntervalMs", label: "变化最小间隔(ms)", control: "number", valueType: "integer", step: 1 }, { path: "additionalConfig.eventEnabled", label: "事件上报", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.eventMinIntervalMs", label: "事件最小间隔(ms)", control: "number", valueType: "integer", step: 1 }, { path: "cacheEnabled", label: "启用缓存", control: "select", valueType: "integer", options: enableOptions }, { path: "cacheDuration", label: "缓存时长(秒)", control: "number", valueType: "integer", step: 1 }]);
 const cloudReportFields = computed<PointEditorField[]>(() => [{ path: "additionalConfig.reportEnabled", label: "启用上报", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.reportField", label: "云端属性编码", description: "属性标识：reportField" }, { path: "additionalConfig.changeThreshold", label: "变化阈值", control: "number", valueType: "number", step: 0.0001 }, { path: "additionalConfig.changeMinIntervalMs", label: "最小变化间隔(ms)", control: "number", valueType: "integer", step: 1 }, { path: "additionalConfig.eventEnabled", label: "事件上报", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.eventMinIntervalMs", label: "事件最小间隔(ms)", control: "number", valueType: "integer", step: 1 }, { path: "additionalConfig.streamEnabled", label: "实时流", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.historyEnabled", label: "历史", control: "select", valueType: "boolean", options: booleanOptions }]);
 const protocolPointFields = computed<PointEditorField[]>(() => pointFields.value.map((field) => ({ path: protocolPointFieldPath(field), label: field.label || field.name, required: field.required, control: field.type === "boolean" ? "switch" : field.options?.length ? "select" : (field.type === "number" || field.type === "integer") ? "number" : "text", valueType: field.type === "boolean" ? "boolean" : field.type === "number" ? "number" : field.type === "integer" ? "integer" : "string", options: field.options?.map((option) => ({ label: option, value: option })), description: field.description, span: protocolPointFieldSpan(field) })));
 const protocolPointTitle = computed(() => protocol.value === "MODBUS_TCP" || protocol.value === "MODBUS_RTU" ? "协议扩展（Modbus 的 dataType 会直接影响取值长度和解码）" : "协议扩展");
 const protocolPointNotes = computed(() => buildProtocolPointNotes(protocol.value, protocolSchema.value?.pointAddressHints || [], pointFields.value.length));
 const alarmRuleRows = computed<AlarmRuleRow[]>(() => points.value.flatMap((point, pointIndex) => alarmRules(point).map((rule, ruleIndex) => ({ point, pointIndex, rule, ruleIndex }))));
-const filteredAlarmRows = computed(() => alarmRuleRows.value.filter((row) => (!alarmPointFilter.value || row.point.pointCode === alarmPointFilter.value || row.point.pointId === alarmPointFilter.value) && (!alarmLevelFilter.value || row.rule.level === alarmLevelFilter.value) && (!alarmEnabledFilter.value || String(row.rule.enabled !== false) === alarmEnabledFilter.value)));
+const filteredAlarmRows = computed(() => alarmRuleRows.value.filter((row) => (!alarmPointFilter.value || row.point.pointId === alarmPointFilter.value) && (!alarmLevelFilter.value || row.rule.level === alarmLevelFilter.value) && (!alarmEnabledFilter.value || String(row.rule.enabled !== false) === alarmEnabledFilter.value)));
 const enabledAlarmRuleCount = computed(() => alarmRuleRows.value.filter((row) => row.rule.enabled !== false).length);
 const alarmLevelCounts = computed<Record<string, number>>(() => alarmRuleRows.value.reduce<Record<string, number>>((acc, row) => { const level = String(row.rule.level || "UNSET"); acc[level] = (acc[level] || 0) + 1; return acc; }, {}));
 const currentAlarmRule = computed(() => selectedPoint.value ? alarmRules(selectedPoint.value)[selectedAlarmRuleIndex.value] || null : null);
@@ -600,6 +587,7 @@ function buildDefaultPoint(currentDeviceId: string, currentProtocol: string, ove
 function setActiveStep(index: number) {
   completedSteps.value = new Set([...completedSteps.value, activeStep.value]);
   activeStep.value = Math.max(0, Math.min(localEditorSteps.length - 1, index));
+  if (activeStep.value === 2 && alarmPointFilter.value && selectedPoint.value?.pointId !== alarmPointFilter.value) selectAlarmPointFilter();
   if (activeStep.value === 4) syncJsonFromState();
   void nextTick(() => {
     if (editorBody.value) {
@@ -615,6 +603,8 @@ function reset(bundle: LocalDeviceBundle | null = null) {
   saveBlocked.value = false;
   savedInSession = false;
   protocolChanged.value = false;
+  pointDetailTab.value = "base";
+  alarmPointFilter.value = ""; alarmLevelFilter.value = ""; alarmEnabledFilter.value = "";
   activeStep.value = 0; completedSteps.value = new Set(); error.value = ""; pointKeyword.value = ""; pointDataTypeFilter.value = ""; pointReadWriteFilter.value = ""; changeDescription.value = "";
   const device = bundle?.device || {}; const connection = bundle?.connection || {};
   deviceBase.value = cloneData(device);
@@ -690,12 +680,9 @@ async function removePoint(row?: DataPoint) { const index = row ? points.value.i
 function selectPoint(row: DataPoint) { selectedPointIndex.value = points.value.indexOf(row); selectedAlarmRuleIndex.value = 0; }
 async function openPointDetails(row: DataPoint) {
   selectPoint(row);
-  if (!pointDetails.value) return;
-  pointDetails.value.open = true;
   await nextTick();
-  const summary = pointDetails.value?.querySelector("summary");
-  summary?.focus();
-  summary?.scrollIntoView({ block: "nearest" });
+  pointDetails.value?.focus({ preventScroll: true });
+  pointDetails.value?.scrollIntoView({ block: "nearest" });
 }
 function updatePointField(field: PointEditorField, value: unknown) { updateSelectedPath(field.path, parseFieldValue(value, field.valueType)); }
 function updateRowPointField(point: DataPoint, field: PointEditorField, value: unknown) {
@@ -735,6 +722,18 @@ function canEditAlarmRules(point: DataPoint): boolean {
   return false;
 }
 function selectAlarmRow(row: AlarmRuleRow) { selectedPointIndex.value = row.pointIndex; selectedAlarmRuleIndex.value = row.ruleIndex; }
+// 点位筛选同时明确新规则的关联对象，避免新增到不可见的其他点位。
+function selectAlarmPointFilter() {
+  if (!alarmPointFilter.value) return;
+  const point = points.value.find((item) => item.pointId === alarmPointFilter.value);
+  if (!point) {
+    alarmPointFilter.value = "";
+    return;
+  }
+  const firstRule = filteredAlarmRows.value.find((row) => row.point === point);
+  if (firstRule) selectAlarmRow(firstRule);
+  else selectPoint(point);
+}
 
 function updateCloudTargetField(key: keyof CloudTargetConfig, value: unknown) {
   if (key === "enabled" || key === "topologyEnabled") {

@@ -255,14 +255,12 @@
 
 .step-grid-points {
   grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
 }
 
-.step-grid-points > .detail-stack {
-  grid-row: 1;
-}
-
-.step-grid-points > .points-overview {
-  grid-row: 2;
+.step-grid-alarm {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
 }
 
 .step-grid-master-detail {
@@ -759,22 +757,6 @@
   box-shadow: inset 3px 0 var(--console-primary);
 }
 
-.point-table-wrap th:first-child {
-  width: 52px;
-}
-
-.point-table-wrap th:nth-child(6) {
-  width: 64px;
-}
-
-.point-table-wrap th:nth-child(7) {
-  width: 90px;
-}
-
-.point-table-wrap th:last-child {
-  width: 142px;
-}
-
 .mapping-table-wrap .editor-table {
   min-width: 1050px;
 }
@@ -917,37 +899,6 @@
   line-height: 1.5;
 }
 
-.advanced-collapse {
-  border-top: 1px solid var(--panel-line);
-}
-
-.advanced-collapse summary {
-  display: flex;
-  padding: 14px 16px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--console-primary);
-  font-size: 12px;
-  list-style: none;
-  cursor: pointer;
-}
-
-.advanced-collapse summary::-webkit-details-marker {
-  display: none;
-}
-
-.advanced-collapse summary::after {
-  color: var(--panel-muted);
-  content: "展开全部高级参数 ＋";
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.advanced-collapse[open] summary::after {
-  content: "收起 −";
-}
-
 .protocol-point-note {
   margin-bottom: 14px;
   padding: 10px 12px;
@@ -995,67 +946,43 @@
 }
 
 .alarm-rule-form {
-  padding: 16px;
+  padding: 0 12px 12px;
 }
 
 .local-device-panel .alarm-rule-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 15px 20px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px 12px;
 }
 
 .alarm-rule-grid > label {
-  width: 160px;
-  max-width: 100%;
+  min-width: 0;
+  gap: 4px;
 }
 
-.alarm-rule-grid > .alarm-identifier-field {
-  width: 240px;
-}
-
-.alarm-rule-grid > .alarm-name-field {
-  width: 280px;
-}
-
-.alarm-rule-grid > .wide-field,
-.alarm-rule-grid > .alarm-toggle-row {
-  width: 100%;
+.local-device-panel .alarm-trigger-grid {
+  margin-top: 11px;
+  padding-top: 10px;
+  grid-template-columns: minmax(0, 0.75fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.5fr);
+  border-top: 1px solid var(--console-border-soft);
 }
 
 .alarm-rule-grid label > :deep(.el-input),
 .alarm-rule-grid label > :deep(.el-input-number),
 .alarm-rule-grid label > :deep(.el-select) {
-  width: min(160px, 100%);
-}
-
-.alarm-rule-grid .alarm-identifier-field > :deep(.el-input) {
-  width: min(240px, 100%);
-}
-
-.alarm-rule-grid .alarm-name-field > :deep(.el-input) {
-  width: min(280px, 100%);
-}
-
-.alarm-rule-grid .wide-field > :deep(.el-input) {
   width: 100%;
-}
-
-.local-device-panel .alarm-rule-grid .alarm-toggle-row {
-  padding-bottom: 0;
-  flex-direction: row;
-  align-items: center;
-  justify-content: space-between;
-  grid-column: 1 / -1;
+  min-width: 0;
 }
 
 .alarm-condition-hint {
   display: flex;
-  margin-top: 16px;
-  padding: 15px;
+  margin-top: 12px;
+  padding: 9px 10px;
   flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  border-left: 3px solid var(--console-primary);
+  gap: 6px;
+  border: 1px solid var(--console-border-soft);
+  border-radius: 4px;
   background: var(--console-bg-soft);
   font-size: 12px;
 }
@@ -1064,13 +991,26 @@
   color: var(--panel-muted);
 }
 
+.alarm-condition-hint > span:first-child {
+  margin-right: 4px;
+  color: var(--panel-text);
+  font-weight: 600;
+}
+
 .alarm-condition-hint strong {
-  padding: 4px 8px;
+  padding: 3px 7px;
   color: var(--console-text-secondary);
+  border: 1px solid var(--console-border-soft);
   border-radius: 3px;
   background: var(--console-panel);
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+
+.alarm-condition-hint > small {
+  margin-left: auto;
+  color: var(--panel-muted);
+  font-size: 11px;
 }
 
 .empty-state {
@@ -1578,9 +1518,6 @@
     min-height: 380px;
   }
 
-  .local-device-panel .alarm-rule-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 700px) {
@@ -1636,7 +1573,6 @@
   }
 
   .step-grid-setup > .local-setup-stable-column,
-  .step-grid-points > .detail-stack,
   .step-grid-master-detail > .detail-stack,
   .step-grid-cloud > .detail-stack,
   .step-grid-json > .json-editor-card {
@@ -1644,7 +1580,6 @@
   }
 
   .step-grid-setup > :deep(.progress-rail),
-  .step-grid-points > .points-overview,
   .step-grid-master-detail > .overview-card,
   .step-grid-cloud > .overview-card,
   .step-grid-json > .schema-card,
@@ -1683,8 +1618,7 @@
     gap: 13px 18px;
   }
 
-  .local-device-panel :deep(.point-field-grid),
-  .local-device-panel .alarm-rule-grid {
+  .local-device-panel :deep(.point-field-grid) {
     flex-direction: column;
   }
 
@@ -1850,5 +1784,455 @@
   .local-device-panel :deep(*) {
     animation: none;
     transition: none;
+  }
+}
+
+/* 点位建模与告警共用紧凑工作区：列表、当前对象参数、固定提交栏。 */
+.is-modeling-editor .local-editor-title {
+  padding: 12px 18px;
+}
+
+.is-modeling-editor .device-symbol {
+  display: grid;
+  width: 32px;
+  height: 32px;
+}
+
+.is-modeling-editor .local-title-line > .pill {
+  display: inline-flex;
+}
+
+.is-modeling-editor .local-editor-stats {
+  display: flex;
+}
+
+.is-modeling-editor .local-editor-tab :deep(svg) {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+}
+
+.is-modeling-editor .local-tab-count {
+  display: inline;
+  margin-left: auto;
+  padding: 0;
+  background: transparent;
+}
+
+.is-modeling-editor > .local-editor-workspace {
+  grid-template-columns: 151px minmax(0, 1fr);
+}
+
+.is-modeling-editor .local-editor-workspace .local-editor-tab.is-active {
+  box-shadow: inset 3px 0 var(--console-primary);
+}
+
+.is-modeling-editor .local-editor-workspace > .local-editor-body {
+  padding: 14px 16px;
+  background: var(--console-bg-soft);
+}
+
+.modeling-heading,
+.modeling-detail-heading,
+.modeling-list-footer {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--panel-muted);
+  font-size: 12px;
+}
+
+.modeling-heading h2 {
+  display: flex;
+  margin: 0;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--panel-text);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.modeling-heading h2 span {
+  color: var(--panel-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.local-device-panel .modeling-toolbar {
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--console-border-soft);
+}
+
+.modeling-toolbar input[type="search"] {
+  width: 238px;
+  min-width: 120px;
+  max-width: 310px;
+  flex: 1 1 180px;
+}
+
+.modeling-toolbar .compact-select {
+  width: 108px;
+  min-width: 0;
+}
+
+.modeling-toolbar .alarm-point-filter {
+  width: 155px;
+}
+
+.modeling-filter-count {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: var(--panel-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.local-device-panel .modeling-toolbar .primary-soft {
+  min-height: 32px;
+  color: var(--console-primary);
+  font-weight: 600;
+}
+
+.local-device-panel .point-table-wrap,
+.local-device-panel .alarm-table-wrap {
+  max-height: 236px;
+}
+
+.modeling-table {
+  min-width: 730px;
+}
+
+.point-index-column {
+  width: 32px;
+}
+
+.point-identity-column {
+  width: 26%;
+}
+
+.point-value-column {
+  width: 13%;
+}
+
+.point-ops-column {
+  width: 126px;
+}
+
+.alarm-point-column {
+  width: 26%;
+}
+
+.alarm-name-column {
+  width: 20%;
+}
+
+.alarm-condition-column {
+  width: 24%;
+}
+
+.alarm-level-column,
+.alarm-state-column {
+  width: 10%;
+}
+
+.alarm-ops-column {
+  width: 92px;
+}
+
+.local-device-panel .modeling-table th,
+.local-device-panel .modeling-table td {
+  height: auto;
+  padding: 6px 8px;
+}
+
+.local-device-panel .modeling-table th {
+  height: 34px;
+  font-weight: 500;
+}
+
+.local-device-panel .modeling-table .point-index-cell {
+  color: var(--panel-muted);
+  text-align: center;
+}
+
+.point-identity-cell {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+}
+
+.point-identity-cell :deep(.el-input__wrapper) {
+  padding: 0 5px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.point-identity-cell :deep(.el-input__wrapper:hover),
+.point-identity-cell :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px var(--console-input-border-focus) inset;
+}
+
+.point-identity-cell :deep(.el-input:first-child .el-input__inner) {
+  font-weight: 600;
+}
+
+.point-identity-cell :deep(.el-input:last-child .el-input__inner) {
+  color: var(--panel-muted);
+  font-size: 11px;
+}
+
+.modeling-table :deep(.el-input),
+.modeling-table :deep(.el-input-number),
+.modeling-table :deep(.el-select) {
+  width: 100%;
+  min-width: 0;
+}
+
+.modeling-table :deep(.el-select__wrapper) {
+  padding-right: 7px;
+  padding-left: 7px;
+}
+
+.modeling-table .row-actions {
+  gap: 2px;
+}
+
+.modeling-table .modeling-cell-title,
+.modeling-table .modeling-cell-subtitle {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.modeling-cell-title {
+  font-weight: 600;
+}
+
+.modeling-cell-subtitle {
+  margin-top: 3px;
+  color: var(--panel-muted);
+  font-size: 11px;
+}
+
+.modeling-list-footer {
+  padding: 7px 11px;
+  border-top: 1px solid var(--console-border-soft);
+  font-size: 11px;
+}
+
+.modeling-checks {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 15px;
+  overflow-wrap: anywhere;
+}
+
+.check-ok { color: var(--console-success-text); }
+.check-warn { color: var(--console-warning-text); }
+.check-error { color: var(--console-danger-text); }
+
+.modeling-detail-heading {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--console-border-soft);
+  overflow-wrap: anywhere;
+}
+
+.modeling-detail-heading h3 {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  color: var(--panel-text);
+  font-size: 14px;
+}
+
+.modeling-detail-heading h3 strong {
+  color: var(--console-primary);
+  font-size: 12px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.point-detail-tabs {
+  display: flex;
+  min-width: 0;
+  padding: 0 10px;
+  gap: 10px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--console-border-soft);
+}
+
+.local-device-panel .point-detail-tabs button {
+  min-height: 32px;
+  padding: 5px 6px;
+  flex: none;
+  color: var(--panel-muted);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  font-size: 12px;
+}
+
+.local-device-panel .point-detail-tabs button.is-active {
+  color: var(--console-primary);
+  border-bottom-color: var(--console-primary);
+  font-weight: 600;
+}
+
+.modeling-fields {
+  padding: 11px 12px;
+}
+
+.modeling-fields :deep(.point-field-grid) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.modeling-fields :deep(.point-field-grid > label[data-point-field]),
+.modeling-fields :deep(.point-field-control) {
+  width: 100%;
+  gap: 3px;
+}
+
+.modeling-fields :deep(.field-label-text) {
+  min-height: 0;
+}
+
+.is-modeling-editor :deep(.point-field-grid .point-field-full) {
+  grid-column: 1 / -1;
+}
+
+.local-device-panel .modeling-note {
+  margin-top: 8px;
+  color: var(--panel-muted);
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.local-device-panel .modeling-subheading {
+  margin: 9px 0 7px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.alarm-point-scope {
+  display: flex;
+  margin: 0 -12px 10px;
+  padding: 9px 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  border-bottom: 1px solid var(--console-border-soft);
+  background: var(--console-bg-soft);
+  font-size: 12px;
+}
+
+.alarm-point-scope > div {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.alarm-point-scope small {
+  display: block;
+  color: var(--panel-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.alarm-scope-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.is-modeling-editor .modeling-fields :deep(.el-input__wrapper),
+.is-modeling-editor .modeling-fields :deep(.el-select__wrapper),
+.is-modeling-editor .alarm-rule-grid :deep(.el-input__wrapper),
+.is-modeling-editor .alarm-rule-grid :deep(.el-select__wrapper),
+.local-device-panel .modeling-table :deep(.el-input__wrapper),
+.local-device-panel .modeling-table :deep(.el-select__wrapper) {
+  min-height: 30px;
+}
+
+.is-modeling-editor .modeling-fields :deep(.el-input-number),
+.is-modeling-editor .alarm-rule-grid :deep(.el-input-number),
+.local-device-panel .modeling-table :deep(.el-input-number) {
+  min-height: 30px;
+  height: 30px;
+}
+
+.is-modeling-editor .modeling-fields :deep(.el-input__inner),
+.is-modeling-editor .alarm-rule-grid :deep(.el-input__inner),
+.local-device-panel .modeling-table :deep(.el-input__inner),
+.is-modeling-editor .modeling-fields :deep(.el-select__placeholder),
+.is-modeling-editor .alarm-rule-grid :deep(.el-select__placeholder),
+.local-device-panel .modeling-table :deep(.el-select__placeholder) {
+  height: 28px;
+  line-height: 28px;
+}
+
+.local-device-panel .modeling-table .point-identity-cell :deep(.el-input__wrapper) {
+  min-height: 24px;
+}
+
+.local-device-panel .modeling-table .point-identity-cell :deep(.el-input__inner) {
+  height: 24px;
+  line-height: 24px;
+}
+
+@media (max-width: 1000px) {
+  .is-modeling-editor > .local-editor-workspace {
+    grid-template-columns: 128px minmax(0, 1fr);
+  }
+
+  .is-modeling-editor .local-editor-stats {
+    display: none;
+  }
+
+  .modeling-fields :deep(.point-field-grid),
+  .local-device-panel .alarm-rule-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .modeling-fields :deep(.point-field-grid > label[data-point-field]) {
+    grid-column: auto;
+  }
+
+  .modeling-fields :deep(.point-field-grid > label.point-field-full) {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 700px) {
+  .is-modeling-editor .device-symbol,
+  .is-modeling-editor .local-title-line > .pill,
+  .is-modeling-editor .local-editor-tab :deep(svg),
+  .is-modeling-editor .local-tab-count {
+    display: none;
+  }
+
+  .is-modeling-editor .local-editor-workspace > .local-editor-tabs {
+    order: 0;
+  }
+
+  .is-modeling-editor .local-editor-workspace > .local-editor-body {
+    order: 1;
+    padding: 11px;
+  }
+
+  .alarm-point-scope {
+    align-items: flex-start;
   }
 }

@@ -289,12 +289,6 @@
   border-top: 1px solid var(--log-line-soft);
 }
 
-.log-view .log-filter-note {
-  margin: 14px 0 12px;
-  color: var(--log-muted);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
 
 .log-view .log-secondary-actions,
 .log-view .log-action-group {
@@ -509,7 +503,7 @@
 }
 
 .log-view .log-export-note {
-  margin: 12px 0 0;
+  margin: 6px 0 0;
   color: var(--log-muted);
   font-size: 12px;
   overflow-wrap: anywhere;

@@ -6,7 +6,7 @@
           <h1>系统诊断</h1>
           <span class="diagnostic-sampling-label">{{ loading ? '诊断中' : lastRefresh ? '诊断快照' : '尚未成功读取' }}</span>
         </div>
-        <p>核对独立来源、管线与设备运行态；客户端就绪不代表服务健康。</p>
+
       </div>
       <div class="heading-actions">
         <span class="diagnostic-refresh-time">{{ lastRefreshText }}</span>
@@ -22,21 +22,21 @@
 
       <section class="exact-surface diagnostic-summary-surface">
         <div class="exact-surface-head diagnostic-panel-head"><h2>诊断上下文</h2><span>{{ diagnosticDeviceContextText }}</span></div>
-        <div class="diagnostic-client-state"><strong>{{ systemStatusText }}</strong><span>仅表示本地初始化，不作为服务健康依据</span></div>
+        <div class="diagnostic-client-state"><strong title="仅表示本地初始化，不作为服务健康依据">{{ systemStatusText }}</strong></div>
         <div class="exact-diagnostic-cards diagnostic-summary-rail">
-          <div v-for="item in diagnosticCards" :key="item.label" class="exact-diagnostic-card diagnostic-summary-item"><span>{{ item.label }}</span><strong>{{ item.value }}</strong><small class="diagnostic-source-note">{{ item.sourceText }}</small></div>
+          <div v-for="item in diagnosticCards" :key="item.label" class="exact-diagnostic-card diagnostic-summary-item"><span>{{ item.label }}</span><strong>{{ item.value }}</strong><small v-if="item.sourceWarning" class="diagnostic-source-note">{{ item.sourceText }}</small><details v-else class="diagnostic-metric-source"><summary>来源</summary><small>{{ item.sourceText }}</small></details></div>
         </div>
         <details class="diagnostic-source-ledger">
           <summary>查看各来源读取状态与时间</summary>
           <OperationSourceStatus v-for="(source, key) in diagnosticSources" :key="key" :state="diagnosticSourceState(source, loading)" :source="source.label" :last-attempt-at="source.lastAttemptAt" :last-success-at="source.lastSuccessAt" :detail="diagnosticSourceDetail(source)" />
         </details>
-        <p class="diagnostic-summary-note">未知不计入异常或健康；成功零值保留。本轮结束时间不代表各来源成功时间。</p>
+
       </section>
 
       <div class="diagnostic-workbench">
       <div class="diagnostic-primary">
       <section class="exact-surface diagnostic-risk-surface" aria-labelledby="diagnostic-risk-title">
-        <div class="exact-surface-head diagnostic-panel-head"><h2 id="diagnostic-risk-title">优先关注</h2><span>读取失败 / 异常优先，其次警告与未知；同级保留原顺序</span></div>
+        <div class="exact-surface-head diagnostic-panel-head"><h2 id="diagnostic-risk-title">优先关注</h2></div>
         <div class="diagnostic-risk-counts" aria-label="诊断项严重性分布">
           <span class="is-error">异常 <strong>{{ diagnosticRiskCounts.abnormal }}</strong> 项</span>
           <span class="is-warning">警告 <strong>{{ diagnosticRiskCounts.warning }}</strong> 项</span>
@@ -47,14 +47,14 @@
           <div class="diagnostic-priority-copy">
             <p><span class="status-badge" :class="priorityRow.tone">{{ priorityRow.status }}</span><span v-if="priorityRow.readFailed" class="status-badge is-error">来源读取失败</span><strong>{{ priorityRow.name }}</strong></p>
             <p>{{ priorityRow.readFailed ? '先恢复对应来源读取；未读取项不作健康判断。' : priorityRow.reason }}</p>
-            <p class="diagnostic-source-note">来源：{{ diagnosticRowSourceNames(priorityRow.sourceKeys) }}；读取时间与详情见下方对应项。</p>
+            <p v-if="priorityRow.readFailed" class="diagnostic-source-note">来源：{{ diagnosticRowSourceNames(priorityRow.sourceKeys) }}</p>
           </div>
           <div class="diagnostic-recovery-actions">
             <button type="button" @click="focusDiagnosticRow(priorityRow.id)">查看该项</button>
             <button type="button" :disabled="loading" @click="runDiagnostic">重试完整诊断</button>
           </div>
         </div>
-        <p v-else class="diagnostic-summary-note">当前诊断项未发现已知异常；已读取不代表所有业务均健康，仍请核对来源与明细。</p>
+        <p v-else class="diagnostic-summary-note">未发现已知异常，不代表全部业务健康。</p>
       </section>
 
       <section class="exact-table-card diagnostic-rows-table">
@@ -65,10 +65,10 @@
             <thead><tr><th scope="col">诊断项</th><th scope="col">状态</th><th scope="col">当前值</th><th scope="col">处理建议</th></tr></thead>
             <tbody>
               <tr v-for="row in diagnosticRows" :id="row.id" :key="row.id" tabindex="-1">
-                <td>{{ row.name }}<small v-if="row.name === '管线背压'" class="diagnostic-source-note">Pipeline Backpressure</small></td>
+                <td>{{ row.name }}</td>
                 <td><span v-if="row.readFailed" class="status-badge is-error">来源读取失败</span><span class="status-badge" :class="row.tone">{{ row.status }}</span><small v-if="row.retained" class="diagnostic-source-note">上次成功数据</small></td>
                 <td>
-                  {{ row.current }}<small class="diagnostic-source-note">{{ diagnosticRowSourceNames(row.sourceKeys) }}</small>
+                  {{ row.current }}
                   <details class="diagnostic-row-source">
                     <summary>读取时间与详情</summary>
                     <p class="diagnostic-row-reason">{{ row.reason }}</p>
@@ -105,9 +105,9 @@
       <section class="exact-surface diagnostic-device-context">
         <div class="exact-surface-head diagnostic-panel-head"><h2 id="diagnostic-device-title">所选设备运行态</h2></div>
         <p>{{ diagnosticDeviceContextText }}</p>
-        <p>单设备查询、全局快照和配置清单分别读取；未选择设备时不借用全局状态作为单设备结果。</p>
+
       </section>
-      <OperationSourceStatus :state="deviceStore.loading ? 'loading' : deviceStore.lastUpdatedAt ? 'ready' : deviceStore.error ? 'error' : 'unknown'" source="设备配置列表接口" :last-success-at="deviceStore.lastUpdatedAt || null" :detail="deviceStore.error ? '设备上下文部分不可用；此时间仅证明配置列表曾成功读取，不代表本轮运行快照成功。' : '此成功时间仅属于配置列表；设备运行快照、单设备查询沿用下方独立读取与状态。'">
+      <OperationSourceStatus :compact="!deviceStore.error" :state="deviceStore.loading ? 'loading' : deviceStore.lastUpdatedAt ? 'ready' : deviceStore.error ? 'error' : 'unknown'" source="设备配置列表" :last-success-at="deviceStore.lastUpdatedAt || null" :detail="deviceStore.error ? '设备上下文部分不可用；配置列表的成功时间不代表运行快照成功。' : '配置、运行快照与单设备状态独立读取。'">
         <button type="button" :disabled="loading" @click="runDiagnostic">重试完整诊断</button>
       </OperationSourceStatus>
       <DeviceRuntimePanel
@@ -218,12 +218,14 @@ const diagnosticCards = computed(() => {
     let known: boolean;
     let valueText = card.value;
     let sourceText: string;
+    let sourceWarning: boolean;
     if (card.label === "设备配置总数" || card.label === "点位总数") {
       const key = card.label === "设备配置总数" ? "deviceCount" : "pointCount";
       const fromSummary = Boolean(diagnosticSources.value.configSummary.lastSuccessAt) && hasDiagnosticNumber(stats, [key]);
       known = fromSummary || hasKnownInventoryCount(key);
       if (!fromSummary && known) valueText = key === "deviceCount" ? `${deviceStore.devices.length} 台` : `${deviceStore.totalPointCount} 个`;
       sourceText = fromSummary ? diagnosticSourceStamp(diagnosticSources.value.configSummary) : deviceStore.lastUpdatedAt ? `设备配置列表接口 · 最后成功 ${new Date(deviceStore.lastUpdatedAt).toLocaleString("zh-CN", { hour12: false })}${deviceStore.error ? " · 设备上下文部分不可用" : ""}` : "设备配置列表 / 配置摘要 · 尚未成功读取";
+      sourceWarning = fromSummary ? diagnosticSources.value.configSummary.failed : Boolean(deviceStore.error) || !deviceStore.lastUpdatedAt;
     } else {
       const cacheKeys = ["totalHitRate", "cacheHitRatio", "hitRatio", "cacheHitRate"];
       const cacheSource = diagnosticField(cacheMetrics.value, cacheKeys) !== undefined ? "cacheMetrics" : "runtimeStatus";
@@ -232,8 +234,9 @@ const diagnosticCards = computed(() => {
       const value = key === "systemResource" ? systemResource.value : key === "deviceConnectionMetrics" ? deviceConnectionMetrics.value : key === "exceptionStats" ? exceptionStats.value : key === "cacheMetrics" ? cacheMetrics.value : runtimeStatus.value;
       known = Boolean(diagnosticSources.value[key].lastSuccessAt) && hasDiagnosticNumber(value, fields);
       sourceText = diagnosticSourceStamp(diagnosticSources.value[key]);
+      sourceWarning = diagnosticSources.value[key].failed || !diagnosticSources.value[key].lastSuccessAt;
     }
-    return { ...card, value: known ? valueText : unknownText, sourceText };
+    return { ...card, value: known ? valueText : unknownText, sourceText, sourceWarning: sourceWarning || !known };
   });
 });
 const diagnosticBaseRows = computed(() => buildDiagnosticRows({

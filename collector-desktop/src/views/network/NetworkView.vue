@@ -6,10 +6,10 @@
         <h1>网络检测</h1>
         <span class="heading-online" :class="{ 'is-pending': !networkResult, 'is-read-error': networkResult && isNetworkReadFailure(networkResult) }"><i aria-hidden="true"></i>{{ networkResult ? networkConclusion(networkResult) : '尚未执行' }}</span>
       </div>
-      <p>检测本机、白名单目标或设备配置地址；仅在点击开始检测后执行。</p>
+
       </div>
       <div class="network-heading-actions">
-        <button type="button" :disabled="networkHistory.length === 0" class="network-export" aria-describedby="network-export-note" @click="downloadNetworkReport">导出检测结果</button>
+        <button type="button" :disabled="networkHistory.length === 0" class="network-export" :title="networkHistory.length === 0 ? '当前会话暂无检测结果' : '导出当前会话检测历史，最多 10 条'" @click="downloadNetworkReport">导出检测结果</button>
       </div>
     </div>
 
@@ -19,7 +19,7 @@
       <section class="exact-surface network-toolbar" aria-labelledby="network-conditions-title">
         <div class="exact-surface-head network-panel-head">
           <h2 id="network-conditions-title">检测目标</h2>
-          <span>端口仅用于 TCP 检测</span>
+
         </div>
         <div class="network-condition-fields">
               <label class="network-field network-device-field" for="network-device">
@@ -43,7 +43,7 @@
               </label>
               <label class="network-field network-port-field" for="network-port">
                 <span>TCP 端口</span>
-                <input id="network-port" v-model.number="networkPort" type="number" min="1" max="65535" :disabled="networkType !== 'TCP'" placeholder="TCP 目标端口" aria-describedby="network-port-note" />
+                <input id="network-port" v-model.number="networkPort" type="number" min="1" max="65535" :disabled="networkType !== 'TCP'" placeholder="TCP 目标端口" title="PING / TRACE 不使用端口" />
               </label>
               <label class="network-field network-timeout-field" for="network-timeout">
                 <span>检测超时</span>
@@ -57,7 +57,7 @@
         <div class="network-toolbar-footer">
           <div class="network-device-actions">
             <button type="button" @click="fillNetworkFromSelectedDevice">从设备配置带入</button>
-            <span id="network-port-note">PING / TRACE 不使用端口</span>
+
           </div>
         </div>
       </section>
@@ -81,7 +81,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="9" y="3" width="6" height="5" rx="1" /><rect x="3" y="16" width="6" height="5" rx="1" /><rect x="15" y="16" width="6" height="5" rx="1" /><path d="M12 8v4M6 16v-4h12v4" /></svg>
           </span>
           <h3>尚未执行网络检测</h3>
-          <p>确认目标、方式与超时后，点击“开始检测”查看真实结果。未执行时不显示耗时或可达状态。</p>
+
         </div>
         <div v-else class="network-json-section">
           <details class="network-result-raw"><summary id="network-json-title">查看结果 JSON</summary>
@@ -98,7 +98,7 @@
           <h2 id="network-context-title">本次操作上下文</h2>
         </div>
         <div class="network-context-body">
-          <h3>当前表单参数 · 尚未提交的修改不改变已有结果</h3>
+          <h3>当前表单参数</h3>
           <dl class="network-context-list">
             <div><dt>触发方式</dt><dd>手动提交</dd></div>
             <div><dt>目标来源</dt><dd>{{ selectedNetworkDevice ? (selectedNetworkDevice.displayName || selectedNetworkDevice.normalizedId) : (networkDeviceId || '本机 / 白名单目标') }}</dd></div>
@@ -114,14 +114,15 @@
             <div><dt>原因说明</dt><dd>{{ networkReason(networkResult) }}</dd></div>
           </dl>
           <OperationSourceStatus
+            compact
             class="network-source-status"
             :state="networkSourceState"
-            source="网络检测接口 · 仅由用户提交"
+            source="网络检测"
             :last-attempt-at="networkLastAttemptAt"
             :last-success-at="networkLastSuccessAt"
             :detail="networkSourceDetail"
           />
-          <p id="network-export-note" class="network-export-note">{{ networkHistory.length === 0 ? '当前会话暂无检测结果，导出不可用。' : '导出当前会话保留的检测历史，最多 10 条。' }}</p>
+
         </div>
       </aside>
       </div>
@@ -170,12 +171,12 @@
         <div v-if="networkHistory.length === 0" class="network-history-empty" role="status">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><ellipse cx="12" cy="5" rx="7" ry="3" /><path d="M5 5v14c0 4 14 4 14 0V5M5 10c0 4 14 4 14 0M5 15c0 4 14 4 14 0" /></svg>
           <strong>当前会话暂无检测历史</strong>
-          <p>尚未产生检测记录；本地计数为 {{ networkHistory.length }}，不代表接口成功读取。</p>
+
         </div>
       </section>
 
       <details class="network-telemetry-tools">
-        <summary>边缘遥测入口 <span>高级工具 · 提交会写入真实数据链路，不属于网络检测</span></summary>
+        <summary>边缘遥测入口 <span>提交将写入真实数据链路</span></summary>
         <EdgeTelemetryPanel :devices="deviceStore.devices" :selected-device-id="networkDeviceId" @select-device="selectNetworkDevice" />
       </details>
     </div>
@@ -242,7 +243,7 @@ const networkSourceState = computed<"pending" | "loading" | "ready" | "error">((
 });
 const networkSourceDetail = computed(() => {
   const result = networkResult.value;
-  if (!result) return networkOperating.value ? "正在执行已提交参数；尚无完成结果。" : "未提交检测，不产生尝试或成功时间；历史 0 是当前会话的真实计数。";
+  if (!result) return networkOperating.value ? "检测中，尚无完成结果。" : "";
   const target = `${result.target}${result.port !== undefined ? `:${result.port}` : ''}`;
   const attribution = `下方结果属于已提交的 ${result.type} / ${target}，编辑当前表单不会重标旧结果。`;
   if (networkOperating.value) return `检测进行中；${attribution}最后成功时间仅指此前成功返回的接口结果。`;

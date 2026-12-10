@@ -154,9 +154,6 @@
   font-weight: 550;
 }
 
-.diagnostic-view .diagnostic-client-state span {
-  color: var(--diagnostic-muted);
-}
 
 .diagnostic-view .diagnostic-device-context p {
   margin: 0;
@@ -277,6 +274,24 @@
   font-variant-numeric: tabular-nums;
   line-height: 1.25;
   overflow-wrap: anywhere;
+}
+
+.diagnostic-metric-source {
+  min-width: 0;
+  margin-top: 6px;
+  color: var(--diagnostic-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-metric-source > summary {
+  cursor: pointer;
+}
+
+.diagnostic-metric-source > small {
+  display: block;
+  margin-top: 4px;
+  font-size: inherit;
 }
 
 .diagnostic-view .diagnostic-summary-note {

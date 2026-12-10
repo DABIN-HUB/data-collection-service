@@ -13,7 +13,7 @@
     <div class="exact-page-body">
       <el-alert v-if="collectionError" title="部分配置读取失败，请检查接口访问权限或连接；各来源状态见下方。" type="warning" :closable="false" />
       <section class="exact-surface exact-global-config" aria-labelledby="collection-summary-title">
-        <div class="exact-surface-head"><h2 id="collection-summary-title">全局采集配置</h2><span>{{ collectionDataContextText }}</span></div>
+        <div class="exact-surface-head"><h2 id="collection-summary-title">全局采集配置</h2><span v-if="collectionDataContextText">{{ collectionDataContextText }}</span></div>
         <div class="exact-config-grid collection-summary-grid">
           <div v-for="item in collectionSummaryItems" :key="item.label" class="exact-config-item">
             <span>{{ item.label }}<span v-if="item.source">（{{ item.source }}）</span></span>
@@ -31,7 +31,7 @@
       <div class="collection-workspace">
         <div class="collection-main-stack">
           <section class="collection-point-card" aria-labelledby="collection-point-title">
-            <div class="exact-table-title"><h2 id="collection-point-title">点位配置摘要</h2><span>设备库存附带字段，非独立点位查询</span></div>
+            <div class="exact-table-title"><h2 id="collection-point-title" title="设备库存附带字段，非独立点位查询">库存点位摘要</h2></div>
             <div v-if="deviceStore.selectedDevice?.points?.length" class="collection-point-scroll" tabindex="0" role="region" aria-label="库存附带点位明细，可横向及纵向滚动">
               <table>
                 <thead><tr><th scope="col">点位编码</th><th scope="col">点位名称</th><th scope="col">数据类型</th><th scope="col">基础采集周期</th><th scope="col">上报字段</th></tr></thead>
@@ -46,20 +46,20 @@
                 </tbody>
               </table>
             </div>
-            <p v-else class="collection-unavailable" role="status">{{ !deviceStore.selectedDeviceId ? '尚未选择设备；从设备管理选择后查看配置。' : deviceStore.selectedDevice?.points ? '当前设备库存附带空点位列表；完整点位配置请在工作台读取。' : '当前设备库存未提供点位明细；请进入配置工作台读取，不以缺失明细表示零点位。' }}</p>
+            <p v-else class="collection-unavailable" role="status">{{ !deviceStore.selectedDeviceId ? '请选择设备' : deviceStore.selectedDevice?.points ? '库存点位列表为空，请在工作台查看完整配置。' : '库存未提供点位明细，请在工作台读取。' }}</p>
           </section>
           <section class="collection-diff-card" aria-labelledby="collection-diff-title">
-            <div class="exact-table-title"><h2 id="collection-diff-title">配置差异</h2><span>差异读取与同步操作分开</span></div>
+            <div class="exact-table-title"><h2 id="collection-diff-title">配置差异</h2></div>
             <div class="collection-diff-body">
-              <p>本页没有独立读取当前设备差异，也不持有已保存快照与草稿对照；差异数量和同步完成状态未知。</p>
+              <p>差异与同步状态尚未确认。</p>
               <router-link v-if="deviceStore.selectedDeviceId" :to="{ path: '/device/workbench', query: { deviceId: deviceStore.selectedDeviceId } }">在工作台读取配置差异</router-link>
             </div>
           </section>
           <details class="collection-protocol-disclosure">
             <summary>协议定义与设备配置入口<span>{{ protocolCountText }}</span></summary>
       <section class="exact-table-card collection-protocol-table" aria-labelledby="collection-protocol-title">
-        <div class="exact-table-title"><h2 id="collection-protocol-title">协议配置列表</h2><span>{{ protocolCountText }}</span></div>
-        <OperationSourceStatus class="collection-protocol-source" :state="protocolSourceState" source="协议定义列表" :last-attempt-at="collectionLastAttemptAt" :last-success-at="protocolLastSuccessAt" :detail="protocolStore.error ? '本次协议读取失败；已有列表仍可查看。' : '成功时间仅对应当前代次已完成且无错误的列表读取。'" />
+        <div class="exact-table-title"><h2 id="collection-protocol-title">协议配置列表</h2></div>
+        <OperationSourceStatus compact class="collection-protocol-source" :state="protocolSourceState" source="协议定义列表" :last-attempt-at="collectionLastAttemptAt" :last-success-at="protocolLastSuccessAt" :detail="protocolStore.error ? '协议读取失败，保留已有列表。' : '时间对应本次成功读取。'" />
         <div class="collection-table-scroll" tabindex="0" role="region" aria-label="协议配置列表，可横向及纵向滚动">
           <table>
             <colgroup><col class="collection-col-name" /><col class="collection-col-code" /><col class="collection-col-port" /><col class="collection-col-mode" /><col class="collection-col-capability" /><col class="collection-col-action" /></colgroup>
@@ -85,10 +85,10 @@
         </div>
         <aside class="collection-aside-stack" aria-label="配置来源与高级操作">
           <section class="collection-source-card">
-            <div class="exact-table-title"><h2>来源证据</h2><span>独立读取状态与成功时间</span></div>
+            <div class="exact-table-title"><h2>配置来源</h2></div>
             <div class="collection-sources" aria-label="配置读取来源与时间">
-              <OperationSourceStatus :state="configSummarySourceState" source="运行配置摘要" :last-attempt-at="configSummaryLastAttemptAt" :last-success-at="configSummaryLastSuccessAt" :detail="configSummaryError ? '本次摘要读取失败；按原规则不保留摘要，库存回退来源另列。' : '只读运行配置，已读取不代表采集服务健康。'" />
-              <OperationSourceStatus :state="deviceSourceState" source="设备配置库存" :last-attempt-at="collectionLastAttemptAt" :last-success-at="deviceStore.lastUpdatedAt || null" :detail="deviceSourceDetail" />
+              <OperationSourceStatus compact :state="configSummarySourceState" source="运行配置摘要" :last-attempt-at="configSummaryLastAttemptAt" :last-success-at="configSummaryLastSuccessAt" :detail="configSummaryError ? '摘要读取失败，已知库存另行显示。' : '配置读取不代表采集健康。'" />
+              <OperationSourceStatus :compact="!deviceStore.error" :state="deviceSourceState" source="设备配置库存" :last-attempt-at="collectionLastAttemptAt" :last-success-at="deviceStore.lastUpdatedAt || null" :detail="deviceSourceDetail" />
             </div>
           </section>
       <ConfigOpsPanel
@@ -180,7 +180,7 @@ const protocolCountText = computed(() => {
   return `${protocolStore.protocols.length} 种协议`;
 });
 const collectionDataContextText = computed(() => {
-  if (configSummary.value?.cacheStats) return "各计数按字段来源标注；缺失连接数不借用设备数";
+  if (configSummary.value?.cacheStats) return "";
   if (deviceStore.lastUpdatedAt > 0) return deviceStore.error ? "上次已加载的设备配置" : "设备配置列表";
   return collectionLoading.value ? "配置加载中" : "配置数据未知";
 });

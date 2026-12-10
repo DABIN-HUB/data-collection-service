@@ -4,9 +4,9 @@
       <div>
         <div class="heading-title-line">
           <h1>云链路监控</h1>
-          <span class="heading-online cloud-state"><i aria-hidden="true"></i>{{ cloudOperationalState.text }}<small>{{ cloudRawStatusText || cloudOperationalState.status }}</small></span>
+          <span class="heading-online cloud-state" :title="cloudRawStatusText || cloudOperationalState.status"><i aria-hidden="true"></i>{{ cloudOperationalState.text }}</span>
         </div>
-        <p class="cloud-heading-description">查看上报策略、云端确认（ACK）与可靠发件箱（Outbox）；发送成功不等于云端确认。</p>
+
       </div>
       <div class="heading-actions">
         <button type="button" class="primary" :disabled="loading" @click="refreshCloud">{{ loading ? '刷新中…' : '刷新链路' }}</button>
@@ -18,15 +18,15 @@
       <div v-if="error" class="cloud-error" role="alert">{{ cloudUnavailableText }}</div>
       <section class="cloud-summary-strip" aria-label="上报链路摘要">
         <div class="cloud-stat-row">
-          <span v-for="item in cloudSummaryCards" :key="item.label"><b>{{ item.value }}</b>{{ item.label }}<small>来源：上报链路指标</small></span>
+          <span v-for="item in cloudSummaryCards" :key="item.label" title="来源：上报链路指标"><b>{{ item.value }}</b>{{ item.label }}</span>
         </div>
       </section>
 
       <div class="cloud-workbench">
       <div class="cloud-primary">
       <section id="cloud-outbox" class="exact-surface cloud-outbox" tabindex="-1" aria-labelledby="cloud-outbox-title">
-        <div class="exact-surface-head"><h2 id="cloud-outbox-title">可靠发件箱消息（Outbox）</h2><span>{{ outboxLastSuccess ? `${outboxRows.length} 项` : '数量未知' }} · {{ outboxRefreshText }}</span></div>
-        <OperationSourceStatus :state="outboxSourceState" source="可靠发件箱消息列表" :last-attempt-at="outboxLastAttemptAt" :last-success-at="outboxLastSuccess?.getTime()" :detail="outboxSourceDetail" />
+        <div class="exact-surface-head"><h2 id="cloud-outbox-title">可靠发件箱消息（Outbox）</h2><span>{{ outboxLastSuccess ? `${outboxRows.length} 项` : '数量未知' }}</span></div>
+        <OperationSourceStatus :compact="Boolean(outboxLoadedContext && outboxLoadedContext.status === outboxStatus && outboxLoadedContext.deviceId === outboxDeviceId.trim())" :state="outboxSourceState" source="可靠发件箱消息列表" :last-attempt-at="outboxLastAttemptAt" :last-success-at="outboxLastSuccess?.getTime()" :detail="outboxSourceDetail" />
         <div class="heading-actions cloud-filters">
           <label class="cloud-filter-field">
             <span>发件箱状态</span>
@@ -59,7 +59,7 @@
         <details class="cloud-management-tools">
           <summary>管理操作与链路测试</summary>
         <div class="cloud-management">
-          <p class="cloud-operation-note">重新发送（Replay）会再次进入发送链路；调度到期消息（Flush）不代表云端已确认。</p>
+          <p class="cloud-operation-note">重新发送会再次投递；调度不代表云端确认。</p>
           <div class="heading-actions cloud-management-actions"><button v-if="appStore.capabilities?.cloud.managementAvailable" class="cloud-risk-action" @click="flush">调度到期消息</button><button v-if="appStore.capabilities?.cloud.managementAvailable" @click="testLink">测试云链路</button><span v-if="testResult" class="cloud-test-result">{{ testResult.message }}</span></div>
         </div>
         </details>
@@ -99,11 +99,11 @@
           </label>
           <button type="button" class="primary" :disabled="resultLoading" @click="submitCloudResults">{{ resultLoading ? '查询中…' : '查询结果' }}</button>
         </div>
-        <p class="cloud-result-query-note">默认查询最近 24 小时，每页最多 50 条。PUBLISHED 仅表示发布成功，不计入 ACK；只有 ACK_CONFIRMED 才计入窗口内去重 ACK。</p>
+
         <div v-if="resultError" class="cloud-error" role="alert">{{ resultError }}</div>
         <div class="cloud-result-integrity" aria-label="上报结果完整性摘要">
-          <span><b>{{ resultAckCountText }}</b><small>已归档 ACK_CONFIRMED（按 messageId 去重）</small></span>
-          <span><b>{{ resultTotalText }}</b><small>已归档结果数（查询范围）</small></span>
+          <span title="仅统计 ACK_CONFIRMED，按 messageId 去重；PUBLISHED 不计入 ACK"><b>{{ resultAckCountText }}</b><small>已归档 ACK 数</small></span>
+          <span><b>{{ resultTotalText }}</b><small>已归档结果数</small></span>
           <span><b>{{ resultPageData ? knownCountText(resultPageData.pendingCount) : '未知' }}</b><small>待补写结果</small></span>
           <span><b>{{ resultPageData ? knownCountText(resultPageData.missingCount) : '未知' }}</b><small>无法补写结果</small></span>
         </div>
@@ -141,9 +141,9 @@
       <section id="cloud-metrics" class="exact-surface cloud-metrics" tabindex="-1" aria-labelledby="cloud-metrics-title">
         <div class="exact-surface-head">
           <h2 id="cloud-metrics-title">可靠发件箱 / 云端确认指标</h2>
-          <span>{{ cloudMetricsRefreshText }}</span>
+
         </div>
-        <OperationSourceStatus id="cloud-metric-source" tabindex="-1" :state="metricsSourceState" source="上报链路指标（Outbox / ACK）" :last-attempt-at="metricsLastAttemptAt" :last-success-at="metricsLastSuccess?.getTime()" :detail="metricsSourceDetail" />
+        <OperationSourceStatus compact id="cloud-metric-source" tabindex="-1" :state="metricsSourceState" source="上报链路指标" :last-attempt-at="metricsLastAttemptAt" :last-success-at="metricsLastSuccess?.getTime()" :detail="metricsSourceDetail" />
         <div class="modao-property-grid cloud-metric-rail">
           <div v-for="item in cloudOperationalRows" :key="item.label" class="modao-property-item"><span>{{ item.label }}</span><strong>{{ item.value }}</strong></div>
         </div>
@@ -162,7 +162,7 @@
       </div>
 
       <section class="exact-surface cloud-strategy">
-        <div class="exact-surface-head"><h2>上报策略</h2><span>来源：上报链路指标</span></div>
+        <div class="exact-surface-head"><h2 title="来源：上报链路指标">上报策略</h2></div>
         <div class="modao-property-grid cloud-strategy-grid">
           <div v-for="item in cloudStrategyRows" :key="item.label" class="modao-property-item"><span>{{ item.label }}</span><strong>{{ item.value }}</strong></div>
         </div>
@@ -174,10 +174,10 @@
           <h2 id="cloud-risk-title">链路风险</h2>
           <span>{{ cloudRiskCountText }}</span>
         </div>
-        <p class="cloud-risk-note">风险项沿用上报指标；状态未知或接口不可用时，不作为链路健康证明。</p>
+
         <div class="modao-risk-list">
           <div v-for="(risk, index) in cloudRisks" :key="index" class="modao-risk-item"><strong>{{ risk.object }}</strong><div><p>{{ risk.reason }}</p><RouterLink v-if="risk.to" :to="risk.to">{{ risk.entry }}</RouterLink><a v-else :href="risk.href" @click.prevent="scrollToCloudSection(risk.href)">{{ risk.entry }}</a></div></div>
-          <div v-if="!cloudRisks.length" class="modao-risk-item"><strong>{{ cloudRiskAssessmentKnown ? '检查结果' : '尚未评估' }}</strong><div><p>{{ cloudRiskOverviewReason }}</p><a href="#cloud-metric-source" @click.prevent="scrollToCloudSection('#cloud-metric-source')">查看读取来源</a><RouterLink to="/diagnostic">查看系统诊断</RouterLink></div></div>
+          <div v-if="!cloudRisks.length" class="modao-risk-item"><strong>{{ cloudRiskOverviewTitle }}</strong><div><a href="#cloud-metric-source" @click.prevent="scrollToCloudSection('#cloud-metric-source')">查看读取来源</a><RouterLink to="/diagnostic">查看系统诊断</RouterLink></div></div>
         </div>
       </section>
 
@@ -379,8 +379,7 @@ const cloudRiskOverviewReason = computed(() => cloudRisks.value.length
       : metricsSourceState.value === "degraded" ? "本轮指标未成功重读；上次成功响应未列出已知风险，不代表当前无风险。" : "成功指标响应未列出已知风险；缺失字段仍显示未知，不作为连接或云端确认健康证明。"
 );
 const lastRefreshText = computed(() => lastRefresh.value && lastRefresh.value.getTime() >= (pageLastAttemptAt.value ?? 0) ? `本轮检查结束 ${formatRefreshTime(lastRefresh.value)}` : pageLastAttemptAt.value ? `最后检查尝试 ${formatRefreshTime(new Date(pageLastAttemptAt.value))}` : "尚未检查");
-const cloudMetricsRefreshText = computed(() => metricsLastSuccess.value ? `指标最近读取 ${formatRefreshTime(metricsLastSuccess.value)}` : "指标未成功读取");
-const outboxRefreshText = computed(() => outboxLastSuccess.value ? `队列最近读取 ${formatRefreshTime(outboxLastSuccess.value)}` : "队列未成功读取");
+
 const cloudUnavailableText = computed(() => failedSource.value === "outbox"
   ? outboxLastSuccess.value ? "消息队列读取失败，本轮指标成功时间不受影响；保留上次队列结果，请检查接口访问权限或连接。" : "消息队列读取失败且尚无成功列表；本轮指标成功时间不受影响，请检查接口访问权限或连接。"
   : failedSource.value === "metrics" ? reportMetrics.value ? "本次指标读取失败，当前显示上次成功指标；本轮未继续读取队列。" : "指标读取失败，链路与风险未知；请检查接口访问权限或连接。"
@@ -394,9 +393,9 @@ const metricsSourceDetail = computed(() => appStore.capabilities?.cloud.monitori
 );
 const outboxSourceDetail = computed(() => {
   const loaded = outboxLoadedContext.value;
-  const source = loaded ? `显示中的成功筛选：状态 ${loaded.status || "全部"}，设备 ${loaded.deviceId || "全部"}。` : "队列尚未成功读取。";
+  const source = loaded ? `结果筛选：${loaded.status || "全部状态"} / ${loaded.deviceId || "全部设备"}。` : "队列尚未成功读取。";
   const currentChanged = loaded && (loaded.status !== outboxStatus.value || loaded.deviceId !== outboxDeviceId.value.trim());
-  const note = failedSource.value === "metrics" || failedSource.value === "capability" ? "本轮前置读取失败，未继续请求队列。" : outboxReadState.value === "error" ? "本次队列读取失败，保留上次成功数据。" : "最多读取 50 条未完成或隔离消息，包含发送中和等待配置状态；空列表不能推断未成功。";
+  const note = failedSource.value === "metrics" || failedSource.value === "capability" ? "前置读取失败，未查询队列。" : outboxReadState.value === "error" ? "读取失败，保留上次结果。" : "最多 50 条未完成或隔离消息。";
   return `${source}${currentChanged ? "当前筛选已变更，现有列表不属于当前条件。" : ""}${note}`;
 });
 const resultItems = computed<CloudReportResultItem[]>(() => resultPageData.value?.items ?? []);
@@ -413,14 +412,14 @@ const resultSourceState = computed((): "unknown" | "loading" | "ready" | "empty"
   return "unknown";
 });
 const resultHeaderText = computed(() => resultLastSuccess.value
-  ? `${resultItems.value.length} 项 · ${resultLastSuccess.value.toLocaleString("zh-CN", { hour12: false })}`
+  ? `${resultItems.value.length} 项`
   : "结果尚未成功读取");
 const resultAckCountText = computed(() => knownCountText(resultPageData.value?.ackCount));
 const resultTotalText = computed(() => knownCountText(resultPageData.value?.total));
 const resultCoverageText = computed(() => {
   const page = resultPageData.value;
   if (!resultLastSuccess.value || !page) return "结果尚未成功读取；不能据此判断未成功或 ACK 数。";
-  if (page.complete) return "结果范围已完整读取；ACK 只统计状态为 ACK_CONFIRMED 的去重 messageId，PUBLISHED 不计入 ACK。";
+  if (page.complete) return "结果范围完整；发布成功不计入 ACK。";
   const pending = knownCountText(page.pendingCount);
   const missing = knownCountText(page.missingCount);
   if (pending === "未知" && missing === "未知" && page.total === null) {

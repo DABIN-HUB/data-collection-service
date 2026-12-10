@@ -2,7 +2,6 @@
   <section class="exact-surface device-runtime-panel">
     <div class="exact-surface-head">
       <h2>运行设备状态</h2>
-      <span>设备调度与采集器运行态</span>
     </div>
     <div class="exact-toolbar runtime-device-toolbar">
       <div class="exact-toolbar-group exact-toolbar-filters">

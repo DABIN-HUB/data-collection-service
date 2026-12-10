@@ -2,7 +2,7 @@
   <section class="exact-surface diagnostic-detail-panel">
     <div class="exact-surface-head">
       <h2>诊断细分明细</h2>
-      <span>缓存 · 管线背压 · 连接 · 性能 · 异常 · 存储</span>
+
     </div>
     <div class="exact-diagnostic-cards diagnostic-detail-cards">
       <div class="exact-diagnostic-card">
@@ -38,8 +38,8 @@
     </div>
 
     <section class="exact-table-card diagnostic-pipeline-card">
-      <div class="exact-table-title"><h2>管线背压 <small>Pipeline Backpressure</small></h2><span>{{ pipelineDetail.statusText }}</span></div>
-      <OperationSourceStatus :state="sourceState('pipelineMetrics')" :source="sources.pipelineMetrics.label" :last-attempt-at="sources.pipelineMetrics.lastAttemptAt" :last-success-at="sources.pipelineMetrics.lastSuccessAt" :detail="diagnosticSourceDetail(sources.pipelineMetrics)">
+      <div class="exact-table-title"><h2>管线背压</h2><span>{{ pipelineDetail.statusText }}</span></div>
+      <OperationSourceStatus compact :state="sourceState('pipelineMetrics')" :source="sources.pipelineMetrics.label" :last-attempt-at="sources.pipelineMetrics.lastAttemptAt" :last-success-at="sources.pipelineMetrics.lastSuccessAt" :detail="diagnosticSourceDetail(sources.pipelineMetrics)">
         <button type="button" :disabled="loading" @click="emit('retry')">重试完整诊断</button>
       </OperationSourceStatus>
       <div class="diagnostic-detail-grid compact-grid">
@@ -52,13 +52,13 @@
       </div>
       <div class="modao-risk-list pipeline-risk-list">
         <div v-if="pipelineDetail.risks.length === 0" class="empty-state compact">{{ fieldKnown('pipelineMetrics', 'risks') ? '当前来源未列出管线风险；未知阶段仍需核对' : '管线风险未知：尚未取得风险列表' }}</div>
-        <div v-for="risk in pipelineDetail.risks" :key="risk" class="modao-risk-item"><strong>{{ risk }}</strong><small>管线风险</small></div>
+        <div v-for="risk in pipelineDetail.risks" :key="risk" class="modao-risk-item"><strong>{{ risk }}</strong></div>
         <div v-if="pipelineDetail.hiddenRiskCount > 0" class="modao-risk-item"><strong>另有 {{ pipelineDetail.hiddenRiskCount }} 条</strong><small>请查看原始诊断 JSON</small></div>
       </div>
     </section>
 
     <section class="exact-table-card diagnostic-executor-table" tabindex="0" role="region" aria-label="遥测线程池压力表，可局部滚动">
-      <div class="exact-table-title"><h2>遥测线程池压力 <small>Telemetry Executor Pressure</small></h2><span>{{ fieldKnown('pipelineMetrics', 'executors') ? `${pipelineDetail.executors.length} 个线程池` : '线程池数量未知' }}</span></div>
+      <div class="exact-table-title"><h2>遥测线程池压力</h2><span>{{ fieldKnown('pipelineMetrics', 'executors') ? `${pipelineDetail.executors.length} 个线程池` : '线程池数量未知' }}</span></div>
       <table>
         <thead><tr><th>Executor</th><th>状态</th><th>Queue</th><th>Capacity</th><th>Utilization</th><th>Rejected</th></tr></thead>
         <tbody>
@@ -78,7 +78,7 @@
     <div class="diagnostic-detail-grid">
       <section class="exact-table-card diagnostic-sub-card">
         <div class="exact-table-title"><h2>缓存服务明细</h2><span>{{ cacheDetail.status }}</span></div>
-        <OperationSourceStatus :state="sourceState('cacheMetrics')" :source="sources.cacheMetrics.label" :last-attempt-at="sources.cacheMetrics.lastAttemptAt" :last-success-at="sources.cacheMetrics.lastSuccessAt" :detail="diagnosticSourceDetail(sources.cacheMetrics)" />
+        <OperationSourceStatus compact :state="sourceState('cacheMetrics')" :source="sources.cacheMetrics.label" :last-attempt-at="sources.cacheMetrics.lastAttemptAt" :last-success-at="sources.cacheMetrics.lastSuccessAt" :detail="diagnosticSourceDetail(sources.cacheMetrics)" />
         <div class="modao-property-grid">
           <div class="modao-property-item"><span>读 / 写</span><strong>{{ cacheDetail.readWriteText }}</strong></div>
           <div class="modao-property-item"><span>总命中率</span><strong>{{ cacheDetail.hitRateText }}</strong></div>
@@ -88,7 +88,7 @@
       </section>
       <section class="exact-table-card diagnostic-sub-card">
         <div class="exact-table-title"><h2>性能详情</h2><span>{{ performanceDetail.timeSliceText }}</span></div>
-        <OperationSourceStatus :state="sourceState('performanceDetail')" :source="sources.performanceDetail.label" :last-attempt-at="sources.performanceDetail.lastAttemptAt" :last-success-at="sources.performanceDetail.lastSuccessAt" :detail="diagnosticSourceDetail(sources.performanceDetail)" />
+        <OperationSourceStatus compact :state="sourceState('performanceDetail')" :source="sources.performanceDetail.label" :last-attempt-at="sources.performanceDetail.lastAttemptAt" :last-success-at="sources.performanceDetail.lastSuccessAt" :detail="diagnosticSourceDetail(sources.performanceDetail)" />
         <div class="modao-property-grid">
           <div class="modao-property-item"><span>拒绝总数</span><strong>{{ performanceDetail.rejectedTotal }}</strong></div>
           <div class="modao-property-item"><span>过载分片</span><strong>{{ performanceDetail.overloadedCount }}</strong></div>
@@ -97,8 +97,8 @@
       </section>
     </div>
     <section class="exact-table-card diagnostic-connection-table" tabindex="0" role="region" aria-label="设备连接指标表，可局部滚动">
-      <div class="exact-table-title"><h2>设备连接指标</h2><span>连接不等同采集健康</span></div>
-      <OperationSourceStatus :state="sourceState('deviceConnectionMetrics')" :source="sources.deviceConnectionMetrics.label" :last-attempt-at="sources.deviceConnectionMetrics.lastAttemptAt" :last-success-at="sources.deviceConnectionMetrics.lastSuccessAt" :detail="diagnosticSourceDetail(sources.deviceConnectionMetrics)">
+      <div class="exact-table-title"><h2 title="连接不等同采集健康">设备连接指标</h2></div>
+      <OperationSourceStatus compact :state="sourceState('deviceConnectionMetrics')" :source="sources.deviceConnectionMetrics.label" :last-attempt-at="sources.deviceConnectionMetrics.lastAttemptAt" :last-success-at="sources.deviceConnectionMetrics.lastSuccessAt" :detail="diagnosticSourceDetail(sources.deviceConnectionMetrics)">
         <button type="button" :disabled="loading" @click="emit('retry')">重试完整诊断</button>
       </OperationSourceStatus>
       <table>
@@ -122,7 +122,7 @@
     </section>
     <div class="diagnostic-detail-grid">
       <section class="exact-table-card diagnostic-sub-card">
-        <div class="exact-table-title"><h2>异常统计 Top</h2><span>最近异常分类</span></div>
+        <div class="exact-table-title"><h2>异常分类排行</h2></div>
         <div class="modao-risk-list">
           <div v-if="exceptionDetail.topCategories.length === 0" class="empty-state compact">{{ detailEmptyText('exceptionStats', 'byCategory', '当前来源暂无异常分类统计') }}</div>
           <div v-for="item in exceptionDetail.topCategories.slice(0, 5)" :key="item.name" class="modao-risk-item"><strong>{{ item.name }}</strong><small>{{ item.count }} 次</small></div>
@@ -130,7 +130,7 @@
         </div>
       </section>
       <section class="exact-table-card diagnostic-sub-card">
-        <div class="exact-table-title"><h2>异常设备 Top</h2><span>设备异常排行</span></div>
+        <div class="exact-table-title"><h2>异常设备排行</h2></div>
         <div class="modao-risk-list">
           <div v-if="exceptionDetail.topDevices.length === 0" class="empty-state compact">{{ detailEmptyText('exceptionStats', 'byDevice', '当前来源暂无设备异常统计') }}</div>
           <div v-for="item in exceptionDetail.topDevices.slice(0, 5)" :key="item.name" class="modao-risk-item"><strong>{{ item.name }}</strong><small>{{ item.count }} 次</small></div>
@@ -140,7 +140,7 @@
     </div>
     <section class="exact-table-card diagnostic-exception-table" tabindex="0" role="region" aria-label="最近异常表，可局部滚动">
       <div class="exact-table-title"><h2>最近异常</h2><span>{{ exceptionDetail.totalText }}</span></div>
-      <OperationSourceStatus :state="sourceState('exceptionStats')" :source="sources.exceptionStats.label" :last-attempt-at="sources.exceptionStats.lastAttemptAt" :last-success-at="sources.exceptionStats.lastSuccessAt" :detail="diagnosticSourceDetail(sources.exceptionStats)">
+      <OperationSourceStatus compact :state="sourceState('exceptionStats')" :source="sources.exceptionStats.label" :last-attempt-at="sources.exceptionStats.lastAttemptAt" :last-success-at="sources.exceptionStats.lastSuccessAt" :detail="diagnosticSourceDetail(sources.exceptionStats)">
         <button type="button" :disabled="loading" @click="emit('retry')">重试完整诊断</button>
       </OperationSourceStatus>
       <table>
@@ -162,8 +162,8 @@
         </tbody>
       </table>
     </section>
-    <OperationSourceStatus :state="sourceState('storageMetrics')" :source="sources.storageMetrics.label" :last-attempt-at="sources.storageMetrics.lastAttemptAt" :last-success-at="sources.storageMetrics.lastSuccessAt" :detail="diagnosticSourceDetail(sources.storageMetrics)" />
-    <div class="diagnostic-detail-recovery"><span>缺失字段为未知；来源失败时保留上次成功数据。</span><button type="button" :disabled="loading" @click="emit('retry')">重试完整诊断</button></div>
+    <OperationSourceStatus compact :state="sourceState('storageMetrics')" :source="sources.storageMetrics.label" :last-attempt-at="sources.storageMetrics.lastAttemptAt" :last-success-at="sources.storageMetrics.lastSuccessAt" :detail="diagnosticSourceDetail(sources.storageMetrics)" />
+    <div class="diagnostic-detail-recovery"><button type="button" :disabled="loading" @click="emit('retry')">重试完整诊断</button></div>
   </section>
 </template>
 

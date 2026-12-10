@@ -1,7 +1,7 @@
 <template>
   <section class="exact-surface config-ops-panel">
     <details class="config-operation-group">
-      <summary><strong>配置导出</strong><span>只读获取配置包，按需下载 JSON</span></summary>
+      <summary><strong>配置导出</strong></summary>
       <section class="surface-card">
         <div class="surface-card-head">
           <h3>配置导出</h3>
@@ -23,7 +23,7 @@
           <label class="inline-check"><input v-model="reloadAfterImport" type="checkbox" /> 导入后刷新设备</label>
         </div>
         <textarea v-model="importText" class="config-import-textarea" aria-label="配置导入 JSON 草稿" aria-describedby="config-import-help config-validation-status" spellcheck="false" placeholder='粘贴 { "bundles": [...] }、bundle 数组或单个 bundle JSON'></textarea>
-        <p id="config-import-help" class="config-operation-note">本地校验仅检查 JSON 格式与配置包数量，不验证 Schema、设备或连接，不应用或格式化草稿。</p>
+        <p id="config-import-help" class="config-operation-note">仅校验 JSON 格式和包数量，不验证设备配置或连接。</p>
         <div class="inline-actions">
           <button type="button" @click="validateImportJson">校验 JSON 格式</button>
           <button type="button" class="wide config-risk-action" :disabled="importing" @click="runImport">提交导入</button>
@@ -57,7 +57,7 @@
         </div>
         <p class="config-sync-warning" role="status">{{ syncScopeText }}</p>
         <button type="button" class="wide config-risk-action" :disabled="syncing" @click="runPartialSync">触发局部同步</button>
-        <OperationSourceStatus :state="syncStatusSourceState" source="配置同步状态" :last-attempt-at="syncStatusLastAttemptAt" :last-success-at="syncStatusLastSuccessAt" :detail="syncStatusReadFailed ? '本次同步状态读取失败；保留已有状态，使用原“刷新状态”重试。' : '同步状态只读查询，与同步操作结果分开。'" />
+        <OperationSourceStatus compact :state="syncStatusSourceState" source="配置同步状态" :last-attempt-at="syncStatusLastAttemptAt" :last-success-at="syncStatusLastSuccessAt" :detail="syncStatusReadFailed ? '同步状态读取失败，保留已有状态，请刷新重试。' : '同步状态与操作结果分开。'" />
         <div class="exact-config-grid config-sync-status-grid">
           <div v-for="item in syncStatusItems" :key="item.label" class="exact-config-item"><span>{{ item.label }}</span><strong>{{ item.value }}</strong></div>
         </div>
