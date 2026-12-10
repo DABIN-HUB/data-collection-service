@@ -121,6 +121,19 @@ public class ConfigUpdateEvent {
      */
     private Long previousVersion;
 
+    /**
+     * 产生本次配置事件的远端来源内容版本。
+     */
+    private String sourceVersion;
+
+    /**
+     * 产生本次配置事件的远端来源单调修订号。
+     */
+    private Long sourceRevision;
+
+    /** 补应用时只继续原运行意图，不接管用户后来发起的新一轮 START。 */
+    private Long expectedApplicationIntent;
+
     /** 删除或有效采集配置改变的旧 pointId；仅用于实时缓存失效，不删除历史。 */
     @Builder.Default
     private Set<String> retiredPointIds = Set.of();
@@ -498,6 +511,9 @@ public class ConfigUpdateEvent {
                 .pointCountChange(this.pointCountChange)
                 .configVersion(this.configVersion)
                 .previousVersion(this.previousVersion)
+                .sourceVersion(this.sourceVersion)
+                .sourceRevision(this.sourceRevision)
+                .expectedApplicationIntent(this.expectedApplicationIntent)
                 .retiredPointIds(getRetiredPointIds())
                 .changeDetails(this.changeDetails != null ? new HashMap<>(this.changeDetails) : null)
                 .affectedComponents(this.affectedComponents != null ? this.affectedComponents.clone() : null)

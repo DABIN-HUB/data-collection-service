@@ -1,32 +1,64 @@
 package com.wangbin.collector.config.sqlite.runtime;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
 import com.wangbin.collector.common.domain.entity.DataPoint;
 import com.wangbin.collector.common.domain.entity.DeviceConnection;
 import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.config.sqlite.codec.ConfigurationJsonCodec;
 
 import com.wangbin.collector.config.sqlite.store.SqliteConfigurationStore;
+import com.wangbin.collector.core.collector.manager.CollectionManager;
+import com.wangbin.collector.core.collector.runtime.PointRuntimeStateService;
+import com.wangbin.collector.core.collector.scheduler.CollectionScheduler;
+import com.wangbin.collector.core.collector.scheduler.CollectionTaskGuard;
+import com.wangbin.collector.core.collector.scheduler.ConfigRestartCoordinator;
+import com.wangbin.collector.core.collector.scheduler.DeviceBatchExecutor;
+import com.wangbin.collector.core.collector.scheduler.DeviceLifecycleCleanup;
+import com.wangbin.collector.core.collector.scheduler.DeviceLifecycleCoordinator;
+import com.wangbin.collector.core.collector.scheduler.DeviceStartPreparer;
+import com.wangbin.collector.core.collector.scheduler.ReconnectCoordinator;
+import com.wangbin.collector.core.collector.scheduler.SchedulerRuntimeState;
+import com.wangbin.collector.core.collector.statistics.CollectionStatistics;
 import com.wangbin.collector.core.config.CollectorProperties;
 import com.wangbin.collector.core.config.loader.FileConfigLoader;
+import com.wangbin.collector.core.config.loader.RemoteConfigLoader;
 import com.wangbin.collector.core.config.manager.ConfigManager;
 import com.wangbin.collector.core.config.manager.ConfigVersionConflictException;
 import com.wangbin.collector.core.config.manager.ConfigSyncService;
 import com.wangbin.collector.core.config.model.ConfigUpdateEvent;
 import com.wangbin.collector.core.config.model.ConfigUpdateType;
+import com.wangbin.collector.core.config.model.ConfigLoadResult;
+import com.wangbin.collector.core.config.model.ConfigSnapshot;
 import com.wangbin.collector.core.config.model.DeviceContext;
+import com.wangbin.collector.core.config.persistence.ConfigurationConflictException;
+import com.wangbin.collector.core.config.persistence.SqliteConfigService;
 import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence;
+import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence.RemoteReadStatus;
+import com.wangbin.collector.core.config.persistence.WangbinConfigurationPersistenceException;
 import com.wangbin.collector.core.config.store.LocalDeviceConfigStore;
+import com.wangbin.collector.core.port.CollectionHealthReporter;
 import com.wangbin.collector.core.report.validator.FieldUniquenessValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.boot.web.client.RestTemplateBuilder;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -36,6 +68,527 @@ class WangbinSqliteConfigManagerCrudTest {
     final List<Object> events = new java.util.concurrent.CopyOnWriteArrayList<>();
     final ConfigurationJsonCodec codec = new ConfigurationJsonCodec();
     long nextExplicitStartGeneration = 1000L;
+
+    @Test
+    void explicitSyncAdoptsNewRevisionDespiteFailedApplicationAndIgnoresOldReceipts() throws Exception {
+        var properties = new CollectorProperties();
+        var candidate = new AtomicReference<>(ConfigLoadResult.success(remoteSnapshot(
+                configuration("a", "point-a"), configuration("b", "point-b")), "v1", 1));
+        try (var store = database()) {
+            var bridge = new WangbinSqliteLocalConfigurationPersistence(store);
+            var sync = new ConfigSyncService(offlineCapableLoader(properties, candidate), Runnable::run,
+                    properties, persistenceProvider(bridge));
+            var pending = new ArrayList<ConfigUpdateEvent>();
+            sync.registerConfigListener(event -> {
+                sync.bindApplicationIntent(event, 5L, 11L);
+                pending.add(event);
+            });
+            sync.syncAllConfig();
+            var a1 = pending.stream().filter(e -> "a".equals(e.getDeviceId())).findFirst().orElseThrow();
+            var b1 = pending.stream().filter(e -> "b".equals(e.getDeviceId())).findFirst().orElseThrow();
+            assertEquals("COMMITTED", sync.getApplicationStatus().commitStatus());
+            assertEquals("PENDING", sync.getApplicationStatus().applicationStatus());
+            sync.recordApplicationResult(a1, "FAILED", 5L, 11L, "模拟运行故障");
+            sync.recordApplicationResult(b1, "APPLIED", 5L, 11L, null);
+            assertEquals("PARTIAL", sync.getApplicationStatus().applicationStatus());
+            long committedRevision = store.currentRevision();
+            candidate.set(ConfigLoadResult.failed("模拟离线"));
+            pending.clear();
+            sync.syncAllConfig();
+            assertEquals(committedRevision, store.currentRevision());
+            assertEquals(1, pending.size());
+            var retry = pending.get(0);
+            assertEquals("a", retry.getDeviceId());
+            assertEquals(11L, retry.getExpectedApplicationIntent());
+            assertNotEquals(a1.getEventId(), retry.getEventId());
+            sync.recordApplicationResult(a1, "APPLIED", 5L, 11L, null);
+            assertEquals("PENDING", sync.getApplicationStatus().applicationStatus());
+            sync.recordApplicationResult(retry, "FAILED", 6L, 11L, "模拟补应用再次失败");
+
+            candidate.set(ConfigLoadResult.success(remoteSnapshot(configuration("a", "point-a"),
+                    configuration("b", "point-b-new")), "v2", 2));
+            pending.clear();
+            sync.syncAllConfig();
+            assertEquals(2L, bridge.readRemoteCurrent(sync.getSourceScope()).orElseThrow().sourceRevision());
+            assertTrue(store.currentRevision() > committedRevision);
+            assertEquals(2L, sync.getApplicationStatus().applicationRevision());
+            assertEquals(2, pending.size());
+            var a2 = pending.stream().filter(e -> "a".equals(e.getDeviceId())).findFirst().orElseThrow();
+            assertEquals(11L, a2.getExpectedApplicationIntent());
+            sync.recordApplicationResult(retry, "APPLIED", 6L, 11L, null);
+            assertEquals("PENDING", sync.getApplicationStatus().applicationStatus());
+            pending.forEach(event -> sync.recordApplicationResult(event, "APPLIED", 7L, 11L, null));
+            assertEquals("COMPLETED", sync.getApplicationStatus().applicationStatus());
+        }
+    }
+
+    @Test
+    void failedRemoteDeletionIsRetriedUntilRemovedButNotAppliedToRecreatedDevice() throws Exception {
+        var properties = new CollectorProperties();
+        var candidate = new AtomicReference<>(ConfigLoadResult.success(remoteSnapshot(
+                configuration("a", "point-a")), "v1", 1));
+        try (var store = database()) {
+            var bridge = new WangbinSqliteLocalConfigurationPersistence(store);
+            var sync = new ConfigSyncService(offlineCapableLoader(properties, candidate), Runnable::run,
+                    properties, persistenceProvider(bridge));
+            var dispatched = new ArrayList<ConfigUpdateEvent>();
+            sync.registerConfigListener(dispatched::add);
+
+            sync.syncAllConfig();
+            assertEquals(1, dispatched.size());
+            ConfigUpdateEvent initial = dispatched.remove(0);
+            sync.bindApplicationIntent(initial, 9L, 17L);
+            sync.recordApplicationResult(initial, "APPLIED", 9L, 17L, null);
+
+            candidate.set(ConfigLoadResult.success(ConfigSnapshot.empty(), "v2", 2));
+            sync.syncAllConfig();
+            assertEquals(1, dispatched.size());
+            ConfigUpdateEvent deletion = dispatched.remove(0);
+            assertEquals("local-delete", deletion.getConfigType());
+            assertNull(deletion.getExpectedApplicationIntent(), "普通应用的 RUNNING 意图不是撤下令牌");
+            sync.bindApplicationIntent(deletion, 9L, 18L);
+            sync.recordApplicationResult(deletion, "FAILED", 9L, 18L, "模拟撤下失败");
+
+            candidate.set(ConfigLoadResult.success(ConfigSnapshot.empty(), "v2", 2));
+            sync.syncAllConfig();
+            assertEquals(1, dispatched.size());
+            ConfigUpdateEvent retry = dispatched.remove(0);
+            assertEquals("local-delete", retry.getConfigType());
+            assertEquals(18L, retry.getExpectedApplicationIntent());
+            sync.recordApplicationResult(retry, "FAILED", 9L, 18L, "模拟再次失败");
+
+            candidate.set(ConfigLoadResult.success(remoteSnapshot(configuration("b", "point-b")), "v3", 3));
+            sync.syncAllConfig();
+            assertEquals(2, dispatched.size());
+            var continued = dispatched.stream().filter(event -> "a".equals(event.getDeviceId())).findFirst().orElseThrow();
+            assertEquals("local-delete", continued.getConfigType());
+            assertEquals(3L, continued.getSourceRevision());
+            assertEquals(18L, continued.getExpectedApplicationIntent());
+            assertNotEquals(retry.getEventId(), continued.getEventId());
+            sync.recordApplicationResult(retry, "REMOVED", 9L, 18L, null);
+            assertTrue(sync.isCurrentApplicationAttempt(continued));
+            sync.recordApplicationResult(continued, "FAILED", 9L, 18L, null);
+            dispatched.clear();
+
+            candidate.set(ConfigLoadResult.success(remoteSnapshot(configuration("a", "point-a-new"),
+                    configuration("b", "point-b")), "v4", 4));
+            sync.syncAllConfig();
+            assertEquals(1, dispatched.size());
+            ConfigUpdateEvent recreated = dispatched.remove(0);
+            assertNotEquals("local-delete", recreated.getConfigType());
+            assertNull(recreated.getExpectedApplicationIntent());
+        }
+    }
+
+    @Test
+    void failedRemoteRemovalReachesLifecycleAgainAfterRuntimeConfigurationIsGone() throws Exception {
+        var properties = new CollectorProperties();
+        properties.getConfig().setLocalDeviceSnapshotFile(directory.resolve("never-write.json").toString());
+        var candidate = new AtomicReference<>(ConfigLoadResult.success(remoteSnapshot(
+                configuration("a", "point-a")), "v1", 1));
+        var executor = Executors.newScheduledThreadPool(1);
+        try (var store = database()) {
+            var provider = persistenceProvider(new WangbinSqliteLocalConfigurationPersistence(store));
+            var sync = new ConfigSyncService(offlineCapableLoader(properties, candidate), Runnable::run, properties, provider);
+            var schedulerRef = new AtomicReference<CollectionScheduler>();
+            var manager = new ConfigManager(sync, event -> {
+                events.add(event);
+                if (event instanceof ConfigUpdateEvent update) schedulerRef.get().handleConfigUpdate(update);
+            }, new FieldUniquenessValidator(), new LocalDeviceConfigStore(new ObjectMapper(), properties), null, null, provider);
+            var cleanups = new AtomicInteger();
+            var collectors = new CollectionManager(null, null) {
+                @Override public void cleanupDevice(String deviceId) {
+                    assertEquals("a", deviceId);
+                    if (cleanups.incrementAndGet() == 1) throw new IllegalStateException("模拟采集器释放失败");
+                }
+            };
+            var runtime = new SchedulerRuntimeState();
+            var guard = new CollectionTaskGuard();
+            var statistics = new CollectionStatistics();
+            var points = new PointRuntimeStateService();
+            var reconnect = new ReconnectCoordinator(collectors, properties, guard, runtime, null);
+            var batch = new DeviceBatchExecutor(collectors, manager, statistics, properties,
+                    null, guard, runtime, null, reconnect, null, null, null);
+            var health = new CollectionHealthReporter() {
+                @Override public void markDeviceStarted(String deviceId) { fail("撤下不应启动设备"); }
+                @Override public void markDeviceStopped(String deviceId) { }
+            };
+            var cleanup = new DeviceLifecycleCleanup(collectors, statistics, health, points, runtime, batch, reconnect, guard);
+            var preparer = new DeviceStartPreparer(manager, properties, guard, points, runtime, reconnect);
+            var lifecycle = new DeviceLifecycleCoordinator(collectors, statistics, health, null, null,
+                    guard, runtime, null, preparer, cleanup, null);
+            var restart = new ConfigRestartCoordinator(lifecycle, null, executor, manager, sync);
+            var scheduler = new CollectionScheduler(collectors, statistics, runtime, null, lifecycle, batch,
+                    reconnect, null, null, null, null, restart, null);
+            schedulerRef.set(scheduler);
+            manager.init();
+            sync.syncAllConfig();
+            installForExplicitStart(manager, "a");
+
+            candidate.set(ConfigLoadResult.success(ConfigSnapshot.empty(), "v2", 2));
+            sync.syncAllConfig();
+            executor.submit(() -> {}).get(3, TimeUnit.SECONDS);
+            assertTrue(store.findDevice("a").isEmpty());
+            assertNull(manager.getDeviceContext("a"));
+            assertEquals("FAILED", sync.getApplicationStatus().targets().get(0).status());
+            long originalStop = runtime.getIntentRevision("a");
+            assertTrue(originalStop > 0L);
+            var firstRemoval = (ConfigUpdateEvent) events.get(events.size() - 1);
+            long sqliteRevision = store.currentRevision();
+
+            candidate.set(ConfigLoadResult.failed("模拟离线"));
+            sync.syncAllConfig();
+            executor.submit(() -> {}).get(3, TimeUnit.SECONDS);
+            assertEquals("REMOVED", sync.getApplicationStatus().targets().get(0).status());
+            assertEquals(originalStop, sync.getApplicationStatus().targets().get(0).intentRevision());
+            assertEquals(2, cleanups.get());
+            assertEquals(sqliteRevision, store.currentRevision());
+
+            candidate.set(ConfigLoadResult.success(remoteSnapshot(configuration("a", "point-a-new")), "v3", 3));
+            sync.syncAllConfig();
+            assertNull(manager.getDeviceContext("a"));
+            installForExplicitStart(manager, "a");
+            scheduler.handleConfigUpdate(firstRemoval);
+            assertNotNull(manager.getDeviceContext("a"));
+            assertEquals(2, cleanups.get());
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(3, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    void remoteOpcUaWireAliasesSurviveReopenAndRejectedCandidatesNeverWrite() throws Exception {
+        String alias = "opc.tcp://sample.invalid:4840/route-a";
+        String primary = "opc.tcp://sample.invalid:4840/route-b";
+        String typed = "\"endpointUrl\":\"" + alias + "\",\"trustAllServerCert\":false";
+        String legacy = "\"extJson\": {" + typed + "}";
+        Path database = directory.resolve("private/collector.db");
+        Path wal = database.resolveSibling("collector.db-wal");
+        var wire = new AtomicReference<>(opcUaWire(1, typed));
+        var dispatched = new ArrayList<ConfigUpdateEvent>();
+        var properties = new CollectorProperties();
+        properties.getConfig().setServiceId("opc-wire");
+        properties.getConfig().setTenantId("7");
+        properties.getConfig().setApiToken("TEST_TOKEN_PLACEHOLDER");
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/iot/collector/config/snapshot/opc-wire", exchange -> {
+            byte[] payload = wire.get().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, payload.length);
+            try (var body = exchange.getResponseBody()) { body.write(payload); }
+        });
+        upstream.start();
+        properties.getConfig().setYunUrl("http://127.0.0.1:" + upstream.getAddress().getPort());
+        try {
+            try (var store = database()) {
+                var bridge = new WangbinSqliteLocalConfigurationPersistence(store);
+                var provider = persistenceProvider(bridge);
+                var sync = new ConfigSyncService(new RemoteConfigLoader(new RestTemplateBuilder(), properties),
+                        Runnable::run, properties, provider);
+                sync.registerConfigListener(dispatched::add);
+                sync.syncAllConfig();
+                var stored = store.findDevice("opc-sample").orElseThrow();
+                var connection = codec.toRuntime(stored.configuration()).getConnectionConfig();
+                assertNull(connection.getUrl());
+                assertEquals(alias, connection.getStringConfig("endpointUrl", null));
+                assertEquals(Boolean.FALSE, connection.getExtJson().get("trustAllServerCert"));
+
+                // 旧扩展对象与新类型字段语义等价，同修订不得重写库或派发应用事件。
+                byte[] beforeDb = Files.readAllBytes(database);
+                byte[] beforeWal = Files.exists(wal) ? Files.readAllBytes(wal) : null;
+                int eventsBefore = dispatched.size();
+                wire.set(opcUaWire(1, legacy));
+                sync.syncAllConfig();
+                assertEquals("ONLINE", sync.getSyncState());
+                for (String invalid : List.of("\"url\":\"" + primary + "\",\"endpointUrl\":42",
+                        "\"url\":\"" + primary + "\",\"endpoint\":\"http://sample.invalid/\"",
+                        "\"url\":\"" + primary + "\",\"unrecognizedSetting\":true",
+                        "\"url\":\"" + primary + "\",\"extJson\":{\"unknownSetting\":true}")) {
+                    wire.set(opcUaWire(2, invalid));
+                    sync.syncAllConfig();
+                    assertEquals(1L, sync.getSourceRevision());
+                    assertEquals(stored.revision(), store.findDevice("opc-sample").orElseThrow().revision());
+                    assertEquals(eventsBefore, dispatched.size());
+                    assertArrayEquals(beforeDb, Files.readAllBytes(database));
+                    assertTrue(Arrays.equals(beforeWal, Files.exists(wal) ? Files.readAllBytes(wal) : null));
+                }
+                wire.set(opcUaWire(2, "\"url\":\"" + primary + "\"," + typed));
+                sync.syncAllConfig();
+                assertEquals(2L, sync.getSourceRevision());
+            }
+            try (var reopened = SqliteConfigurationStore.openExisting(database, 100)) {
+                var connection = codec.toRuntime(reopened.findDevice("opc-sample").orElseThrow().configuration())
+                        .getConnectionConfig();
+                assertEquals(primary, connection.getUrl());
+                assertEquals(alias, connection.getStringConfig("endpointUrl", null));
+                assertEquals(Boolean.FALSE, connection.getExtJson().get("trustAllServerCert"));
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    @Test
+    void remoteNonOpcUaSafeFieldsSurviveWireSqliteReopenAndRejectUnknownTypes() throws Exception {
+        String fields = "\"host\":\"127.0.0.1\",\"port\":502,\"byteOrder\":\"LITTLE_ENDIAN\","
+                + "\"interFrameDelay\":9,\"localBindAddress\":\"127.0.0.1\",\"rts\":true,"
+                + "\"dtr\":false,\"echo\":false";
+        Path database = directory.resolve("private/non-opc-wire.db");
+        Path wal = database.resolveSibling("non-opc-wire.db-wal");
+        var wire = new AtomicReference<>(nonOpcWire(1, fields));
+        var properties = new CollectorProperties();
+        properties.getConfig().setServiceId("non-opc-wire");
+        properties.getConfig().setTenantId("8");
+        properties.getConfig().setApiToken("TEST_TOKEN_PLACEHOLDER");
+        var upstream = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        upstream.createContext("/iot/collector/config/snapshot/non-opc-wire", exchange -> {
+            byte[] payload = wire.get().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, payload.length);
+            try (var body = exchange.getResponseBody()) { body.write(payload); }
+        });
+        upstream.start();
+        properties.getConfig().setYunUrl("http://127.0.0.1:" + upstream.getAddress().getPort());
+        try {
+            try (var store = SqliteConfigurationStore.createNew(database, 1000)) {
+                var bridge = new WangbinSqliteLocalConfigurationPersistence(store);
+                var sync = new ConfigSyncService(new RemoteConfigLoader(new RestTemplateBuilder(), properties),
+                        Runnable::run, properties, persistenceProvider(bridge));
+                sync.syncAllConfig();
+                var connection = codec.toRuntime(store.findDevice("modbus-sample").orElseThrow().configuration())
+                        .getConnectionConfig();
+                assertEquals("LITTLE_ENDIAN", connection.getStringConfig("byteOrder", null));
+                assertEquals(9, connection.getIntConfig("interFrameDelay", null));
+                assertEquals("127.0.0.1", connection.getStringConfig("localBindAddress", null));
+                assertEquals(Boolean.TRUE, connection.getBoolConfig("rts", null));
+                assertEquals(Boolean.FALSE, connection.getBoolConfig("dtr", null));
+                assertEquals(Boolean.FALSE, connection.getBoolConfig("echo", null));
+                byte[] beforeDb = Files.readAllBytes(database);
+                byte[] beforeWal = Files.exists(wal) ? Files.readAllBytes(wal) : null;
+
+                for (String invalid : List.of("\"interFrameDelay\":1.5", "\"unknownSetting\":true")) {
+                    wire.set(nonOpcWire(2, "\"host\":\"127.0.0.1\",\"port\":502," + invalid));
+                    sync.syncAllConfig();
+                    assertEquals(1L, sync.getSourceRevision());
+                    assertArrayEquals(beforeDb, Files.readAllBytes(database));
+                    assertTrue(Arrays.equals(beforeWal, Files.exists(wal) ? Files.readAllBytes(wal) : null));
+                }
+            }
+            try (var reopened = SqliteConfigurationStore.openExisting(database, 1000)) {
+                var connection = codec.toRuntime(reopened.findDevice("modbus-sample").orElseThrow().configuration())
+                        .getConnectionConfig();
+                assertEquals("LITTLE_ENDIAN", connection.getStringConfig("byteOrder", null));
+                assertEquals(9, connection.getIntConfig("interFrameDelay", null));
+            }
+        } finally {
+            upstream.stop(0);
+        }
+    }
+
+    private String opcUaWire(int version, String connectionFields) {
+        return """
+                {"code":0,"data":{"serviceId":"opc-wire","sourceVersion":"wire-%d","snapshotVersion":%d,
+                "devices":[{"deviceId":"opc-sample","deviceName":"示例","protocolType":"OPC_UA"}],
+                "connections":[{"id":1,"deviceId":"opc-sample","connectionType":"OPC_UA",%s}],"points":[]}}
+                """.formatted(version, version, connectionFields);
+    }
+
+    private String nonOpcWire(int version, String connectionFields) {
+        return """
+                {"code":0,"data":{"serviceId":"non-opc-wire","sourceVersion":"wire-%d","snapshotVersion":%d,
+                "devices":[{"deviceId":"modbus-sample","deviceName":"示例","protocolType":"MODBUS_TCP"}],
+                "connections":[{"id":1,"deviceId":"modbus-sample","connectionType":"MODBUS_TCP",%s}],"points":[]}}
+                """.formatted(version, version, connectionFields);
+    }
+
+    @Test
+    void managementKeepsTrustedRemoteUntilPublicationAndStartRechecksRevision() throws Exception {
+        var committed = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var loaderResult = new AtomicReference<>(ConfigLoadResult.failed("模拟离线"));
+        var properties = new CollectorProperties();
+        var loader = offlineCapableLoader(properties, loaderResult);
+        try (var store = database()) {
+            var bridge = new WangbinSqliteLocalConfigurationPersistence(store);
+            var provider = persistenceProvider(bridge);
+            var sync = new ConfigSyncService(loader, Runnable::run, properties, provider);
+            sync.init();
+            var manager = remoteManager(sync, properties, provider);
+            save(manager, configuration("local", "p-local"));
+            assertEquals(RemoteReadStatus.UNAVAILABLE, manager.getConfigurationDeviceList().remoteStatus());
+            assertEquals(List.of("local"), configuredIds(manager));
+            assertThrows(WangbinConfigurationPersistenceException.class, manager::getSqliteConfigurationExportSnapshots);
+
+            var old = configuration("remote", "p-n");
+            var sibling = configuration("sibling", "p-sibling");
+            loaderResult.set(ConfigLoadResult.success(remoteSnapshot(old, sibling), "v1", 1));
+            sync.syncAllConfig();
+            assertEquals(1, sync.getSourceRevision());
+            assertEquals(RemoteReadStatus.AVAILABLE, manager.getConfigurationDeviceList().remoteStatus());
+            assertEquals(List.of("local", "remote", "sibling"), configuredIds(manager));
+
+            // 只暂停把真实 SQLite 提交结果交回同步服务，不伪造 SQLite 的读写结果。
+            var pausedStore = (SqliteConfigService) Proxy.newProxyInstance(SqliteConfigService.class.getClassLoader(),
+                    new Class<?>[]{SqliteConfigService.class}, (proxy, method, args) -> {
+                        Object result;
+                        try {
+                            result = method.invoke(store, args);
+                        } catch (InvocationTargetException failure) {
+                            throw failure.getCause();
+                        }
+                        if ("transaction".equals(method.getName())) {
+                            committed.countDown();
+                            assertTrue(release.await(10, TimeUnit.SECONDS));
+                        }
+                        return result;
+                    });
+            var pausedProvider = persistenceProvider(new WangbinSqliteLocalConfigurationPersistence(pausedStore));
+            sync = new ConfigSyncService(loader, Runnable::run, properties, pausedProvider);
+            sync.init();
+            assertEquals("OFFLINE_CONFIG", sync.getSyncState());
+            manager = remoteManager(sync, properties, pausedProvider);
+            var target = manager;
+            var oldStart = target.loadLocalStartConfiguration("remote");
+            assertEquals(1, oldStart.sourceRevision());
+            var next = configuration("remote", "p-n-plus-one");
+            var device = next.getDeviceInfo();
+            device.setDeviceName("新版本");
+            var connection = next.copyConnectionConfig();
+            connection.setPort(2502);
+            loaderResult.set(ConfigLoadResult.success(remoteSnapshot(DeviceContext.of(device, connection, next.getDataPoints())), "v2", 2));
+
+            var worker = Executors.newSingleThreadExecutor();
+            try {
+                ConfigSyncService applying = sync;
+                var write = worker.submit(applying::syncAllConfig);
+                assertTrue(committed.await(10, TimeUnit.SECONDS));
+                long revision = store.currentRevision();
+                events.clear();
+                assertEquals(RemoteReadStatus.COMMIT_PENDING, target.getConfigurationDeviceList().remoteStatus());
+                assertEquals(List.of("local", "remote", "sibling"), configuredIds(target));
+                assertEquals("remote", target.getConfigurationDevice("remote").getDeviceName());
+                assertEquals(1502, target.getConfigurationConnection("remote").getConnectionConfig().getPort());
+                assertEquals("p-n", target.getConfigurationPoints("remote").getDataPoints().get(0).getPointId());
+                assertEquals("p-n", target.getConfigurationDeviceSnapshot("remote").context().getDataPoints().get(0).getPointId());
+                var export = target.getSqliteConfigurationExportSnapshots();
+                assertEquals(List.of("local", "remote", "sibling"), export.stream().map(row -> row.context().getDeviceId()).sorted().toList());
+                assertTrue(export.stream().anyMatch(row -> row.persistedRevision() == oldStart.persistedRevision()));
+                assertThrows(WangbinConfigurationPersistenceException.class, () -> target.loadLocalStartConfiguration("remote"));
+                assertThrows(WangbinConfigurationPersistenceException.class, () -> target.loadLocalStartConfiguration("sibling"));
+                assertTrue(target.getAllDeviceIds().isEmpty());
+                assertTrue(events.isEmpty());
+                assertEquals(revision, store.currentRevision());
+                var local = target.loadLocalStartConfiguration("local");
+                assertTrue(target.installLocalStartConfiguration("local", 1L, local));
+                assertEquals(List.of("local"), List.copyOf(target.getAllDeviceIds()));
+                target.releaseLocalRuntimeConfiguration("local", 1L);
+                assertTrue(store.findDevice("local").isPresent());
+                release.countDown();
+                write.get(10, TimeUnit.SECONDS);
+                assertEquals(RemoteReadStatus.AVAILABLE, target.getConfigurationDeviceList().remoteStatus());
+                assertEquals(List.of("local", "remote"), configuredIds(target));
+                assertEquals("新版本", target.getConfigurationDevice("remote").getDeviceName());
+                assertEquals(2502, target.getConfigurationConnection("remote").getConnectionConfig().getPort());
+                assertEquals("p-n-plus-one", target.getConfigurationPoints("remote").getDataPoints().get(0).getPointId());
+                assertFalse(target.installLocalStartConfiguration("remote", 2L, oldStart));
+                var fresh = target.loadLocalStartConfiguration("remote");
+                assertTrue(target.installLocalStartConfiguration("remote", 3L, fresh));
+                assertEquals(List.of("remote"), List.copyOf(target.getAllDeviceIds()));
+                target.releaseLocalRuntimeConfiguration("remote", 3L);
+                assertFalse(target.installLocalStartConfiguration("remote", 3L, fresh));
+                assertTrue(store.findDevice("remote").isPresent());
+                assertEquals(revision, store.currentRevision());
+            } finally {
+                release.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(10, TimeUnit.SECONDS));
+            }
+        }
+        try (var reopened = SqliteConfigurationStore.openExisting(directory.resolve("private/collector.db"), 1000)) {
+            var provider = persistenceProvider(new WangbinSqliteLocalConfigurationPersistence(reopened));
+            loaderResult.set(ConfigLoadResult.failed("模拟离线"));
+            var sync = new ConfigSyncService(loader, Runnable::run, properties, provider);
+            sync.init();
+            var manager = remoteManager(sync, properties, provider);
+            assertEquals("OFFLINE_CONFIG", sync.getSyncState());
+            assertEquals("新版本", manager.getConfigurationDevice("remote").getDeviceName());
+            assertEquals(2, manager.getSqliteConfigurationExportSnapshots().size());
+            assertTrue(manager.getAllDeviceIds().isEmpty());
+            loaderResult.set(ConfigLoadResult.success(ConfigSnapshot.empty(), "v3", 3));
+            sync.syncAllConfig();
+            assertEquals(RemoteReadStatus.AVAILABLE, manager.getConfigurationDeviceList().remoteStatus());
+            assertEquals(List.of("local"), configuredIds(manager));
+            assertEquals(1, manager.getSqliteConfigurationExportSnapshots().size());
+        }
+    }
+
+    @Test
+    void existingOwnerInEitherRemoteScopeRejectsWholeCandidate() throws Exception {
+        try (var store = database()) {
+            var bridge = new WangbinSqliteLocalConfigurationPersistence(store);
+            var a = "remote:1:a";
+            var b = "remote:1:b";
+            bridge.persistRemoteSnapshot(remoteSnapshot(scopedDevice("a-device", a)), a, "a1", 1);
+            bridge.persistRemoteSnapshot(remoteSnapshot(scopedDevice("b-device", b)), b, "b1", 1);
+            long revision = store.currentRevision();
+            assertThrows(ConfigurationConflictException.class, () -> bridge.persistRemoteSnapshot(
+                    remoteSnapshot(scopedDevice("b-device", a)), a, "a2", 2));
+            assertThrows(ConfigurationConflictException.class, () -> bridge.persistRemoteSnapshot(
+                    remoteSnapshot(scopedDevice("a-device", b)), b, "b2", 2));
+            assertEquals(revision, store.currentRevision());
+            assertEquals(1, bridge.readRemoteCurrent(a).orElseThrow().sourceRevision());
+            assertEquals(1, bridge.readRemoteCurrent(b).orElseThrow().sourceRevision());
+            assertEquals(a, codec.toRuntime(store.findDevice("a-device").orElseThrow().configuration()).getDeviceInfo().getSourceScope());
+            assertEquals(b, codec.toRuntime(store.findDevice("b-device").orElseThrow().configuration()).getDeviceInfo().getSourceScope());
+        }
+    }
+
+    private DeviceContext scopedDevice(String id, String scope) {
+        var base = configuration(id, "point-" + id);
+        var device = base.getDeviceInfo();
+        device.setConfigSource("remote");
+        device.setTemporaryConfig(false);
+        device.setSourceScope(scope);
+        return DeviceContext.of(device, base.getConnectionConfig(), base.getDataPoints());
+    }
+
+    private ConfigSnapshot remoteSnapshot(DeviceContext... contexts) {
+        Map<String, DeviceInfo> devices = new java.util.LinkedHashMap<>();
+        Map<String, List<DataPoint>> points = new java.util.LinkedHashMap<>();
+        Map<String, DeviceConnection> connections = new java.util.LinkedHashMap<>();
+        for (var context : contexts) {
+            String id = context.getDeviceId();
+            devices.put(id, context.getDeviceInfo());
+            points.put(id, context.getDataPoints());
+            connections.put(id, context.getConnectionConfig());
+        }
+        return new ConfigSnapshot(devices, points, connections);
+    }
+
+    private RemoteConfigLoader offlineCapableLoader(CollectorProperties properties, AtomicReference<ConfigLoadResult> result) {
+        return new RemoteConfigLoader(new RestTemplateBuilder(), properties) {
+            @Override public ConfigLoadResult loadSnapshotResult() { return result.get(); }
+        };
+    }
+
+    private org.springframework.beans.factory.ObjectProvider<WangbinLocalConfigurationPersistence> persistenceProvider(
+            WangbinLocalConfigurationPersistence bridge) {
+        return new StaticListableBeanFactory(Map.of("persistence", bridge)).getBeanProvider(WangbinLocalConfigurationPersistence.class);
+    }
+
+    private ConfigManager remoteManager(ConfigSyncService sync, CollectorProperties properties,
+            org.springframework.beans.factory.ObjectProvider<WangbinLocalConfigurationPersistence> provider) {
+        properties.getConfig().setLocalDeviceSnapshotFile(directory.resolve("never-write.json").toString());
+        var manager = new ConfigManager(sync, events::add, new FieldUniquenessValidator(),
+                new LocalDeviceConfigStore(new ObjectMapper(), properties), null, null, provider);
+        manager.init();
+        return manager;
+    }
+
+    private List<String> configuredIds(ConfigManager manager) {
+        return manager.getConfigurationDevices().stream().map(DeviceInfo::getDeviceId).sorted().toList();
+    }
 
     @Test
     void createCommitsAggregateAndRestartRestoresIt() throws Exception {
@@ -106,14 +659,18 @@ class WangbinSqliteConfigManagerCrudTest {
             assertTrue(manager.deleteLocalDeviceConfig("d"));
             assertTrue(store.findDevice("d").isEmpty());
             assertNull(manager.getDeviceContext("d"));
-            manager.clearDeviceConfig("b");
+            assertTrue(manager.clearDeviceConfig("b"));
             assertTrue(manager.isLocalTemporaryDevice("b"));
-            assertTrue(manager.refreshDeviceConfig("b"));
+            assertRefreshKeepsRuntimeEmpty(store, manager, "b");
+            installForExplicitStart(manager, "b");
             assertState(store, manager, "b");
             manager.clearAllCache();
             assertEquals(3, store.listDevices().size());
-            assertTrue(manager.refreshDeviceConfig("c"));
+            assertRefreshKeepsRuntimeEmpty(store, manager, "c");
+            assertTrue(manager.getAllDeviceIds().isEmpty());
+            installForExplicitStart(manager, "c");
             assertState(store, manager, "c");
+            assertEquals(List.of("c"), manager.getAllDeviceIds().stream().toList());
             // clearAllCache 后新实例不再从 SQLite 全量安装运行缓存，配置列表仍保持完整。
             ConfigManager restarted = manager(store);
             assertEquals(3, restarted.getConfigurationDevices().size());
@@ -125,8 +682,13 @@ class WangbinSqliteConfigManagerCrudTest {
     void save(ConfigManager manager, DeviceContext input) {
         manager.saveLocalDeviceConfigWithResult(input.getDeviceInfo(), input.copyConnectionConfig(), input.copyDataPoints(), false);
         // 旧 CRUD 回归在后续断言中验证运行态；运行态必须由正式 START 显式建立，不能由 CRUD 隐式建立。
-        assertTrue(manager.installLocalStartConfiguration(input.getDeviceInfo().getDeviceId(), nextExplicitStartGeneration++,
-                manager.loadLocalStartConfiguration(input.getDeviceInfo().getDeviceId())));
+        installForExplicitStart(manager, input.getDeviceInfo().getDeviceId());
+    }
+
+    private void installForExplicitStart(ConfigManager manager, String id) {
+        var candidate = manager.loadLocalStartConfiguration(id);
+        assertNotNull(candidate);
+        assertTrue(manager.installLocalStartConfiguration(id, nextExplicitStartGeneration++, candidate));
     }
 
     @Test
@@ -224,6 +786,21 @@ class WangbinSqliteConfigManagerCrudTest {
         assertNotEquals(stored.revision(), manager.getDeviceConfigVersion(id));
     }
 
+    private void assertRefreshKeepsRuntimeEmpty(SqliteConfigurationStore store, ConfigManager manager, String id) {
+        var stored = store.findDevice(id).orElseThrow();
+        long revisionBeforeRefresh = store.currentRevision();
+        int eventsBeforeRefresh = events.size();
+        assertNull(manager.getDeviceConfigurationSnapshot(id).context());
+        assertTrue(manager.refreshDeviceConfig(id));
+        assertNull(manager.getDeviceConfigurationSnapshot(id).context(), "刷新不得为设备重建运行上下文");
+        var configuration = manager.getConfigurationDeviceSnapshot(id);
+        assertEquals(stored.revision(), configuration.persistedRevision());
+        assertTrue(codec.equivalent(codec.toRuntime(stored.configuration()), configuration.context()));
+        assertEquals(stored, store.findDevice(id).orElseThrow());
+        assertEquals(revisionBeforeRefresh, store.currentRevision());
+        assertEquals(eventsBeforeRefresh, events.size());
+    }
+
     @Test
     void noOpKeepsSqlJvmAndEventsAndStaleJvmCasStillConflicts() throws Exception {
         try (var store = database()) {
@@ -254,7 +831,7 @@ class WangbinSqliteConfigManagerCrudTest {
         try (var store = database()) {
             var manager = manager(store);
             save(manager, configuration("a", "p-a"));
-            manager.clearDeviceConfig("a");
+            assertTrue(manager.clearDeviceConfig("a"));
             long sql = store.currentRevision();
             int count = events.size();
             assertThrows(IllegalArgumentException.class, () -> save(manager, configuration("b", "p-a")));
@@ -267,7 +844,8 @@ class WangbinSqliteConfigManagerCrudTest {
             assertEquals(count, events.size());
             assertEquals(1, store.listDevices().size());
             assertNull(manager.getDevice("b"));
-            assertTrue(manager.refreshDeviceConfig("a"));
+            assertRefreshKeepsRuntimeEmpty(store, manager, "a");
+            installForExplicitStart(manager, "a");
             assertState(store, manager, "a");
         }
     }

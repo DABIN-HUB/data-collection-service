@@ -20,6 +20,29 @@ public class ProtocolSchemaServiceTest {
     private final ProtocolSchemaService service = new ProtocolSchemaService(registry);
 
     @Test
+    void batchPolicyShouldComeFromEveryProductionDescriptorAndItsAliases() {
+        assertEquals(26, registry.primaryDescriptors().size());
+        for (ProtocolDescriptor descriptor : registry.primaryDescriptors()) {
+            assertNotNull(descriptor.batchPolicy(), descriptor.code());
+            assertEquals(descriptor.batchPolicy(), registry.resolveBatchPolicy(descriptor.code()));
+        }
+        for (String code : registry.allSupportedCodes()) {
+            assertEquals(registry.resolveBatchPolicy(registry.canonicalProtocol(code)), registry.resolveBatchPolicy(code), code);
+        }
+        assertEquals(new ProtocolBatchPolicy(125, 125, 125, 50), registry.resolveBatchPolicy("MODBUS_ASCII"));
+        assertEquals(new ProtocolBatchPolicy(200, 300, 100, 50), registry.resolveBatchPolicy("S7"));
+        assertEquals(new ProtocolBatchPolicy(100, 200, 100, 50), registry.resolveBatchPolicy("OPCUA"));
+        assertEquals(new ProtocolBatchPolicy(100, 200, 100, 50), registry.resolveBatchPolicy("OPCUA_PLC4X"));
+        assertEquals(new ProtocolBatchPolicy(64, 128, 128, 50), registry.resolveBatchPolicy("AB_ETH"));
+        assertEquals(new ProtocolBatchPolicy(64, 120, 120, 50), registry.resolveBatchPolicy("OMRONFINS"));
+        assertEquals(new ProtocolBatchPolicy(16, 16, 16, 8), registry.resolveBatchPolicy("DLT645"));
+        assertEquals(new ProtocolBatchPolicy(30, 50, 50, 50), registry.resolveBatchPolicy("MQTT_SSL"));
+        assertEquals(new ProtocolBatchPolicy(20, 30, 30, 50), registry.resolveBatchPolicy("SNMP_V3"));
+        assertEquals(new ProtocolBatchPolicy(20, 20, 20, 50), registry.resolveBatchPolicy("COAP_SSL"));
+        assertEquals(ProtocolBatchPolicy.DEFAULT, registry.resolveBatchPolicy("UNKNOWN"));
+    }
+
+    @Test
     void protocolSchemaServiceShouldStayConsistentWithRegistry() {
         assertEquals(registry.primaryDescriptors().size(), service.getAllSchemas().size());
 

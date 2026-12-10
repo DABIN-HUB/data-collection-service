@@ -32,6 +32,7 @@
   border: 1px solid var(--log-line-soft);
   border-radius: 6px;
   background: var(--app-color-panel);
+  box-shadow: var(--app-surface-shadow);
 }
 .log-summary-details > summary {
   display: flex;
@@ -43,9 +44,13 @@
   cursor: pointer;
   font-size: 13px;
 }
-.log-summary-details > summary span {
-  color: var(--log-muted);
-  font-size: 11px;
+.log-summary-details > summary::after {
+  color: var(--app-color-primary);
+  content: '+';
+}
+
+.log-summary-details[open] > summary::after {
+  content: '−';
 }
 .log-summary-details > summary:focus-visible {
   outline: 2px solid var(--app-control-border-focus);
@@ -120,6 +125,8 @@
   border-color: var(--app-color-primary);
   color: #ffffff;
   background: var(--app-color-primary);
+  box-shadow: var(--app-primary-shadow);
+  font-weight: 600;
 }
 
 .exact-page.log-view button.primary:hover {
@@ -173,6 +180,7 @@
   border-color: var(--log-line);
   border-radius: 6px;
   background: var(--app-color-panel);
+  box-shadow: var(--app-surface-shadow);
 }
 
 .log-view .log-panel-heading {
@@ -362,6 +370,7 @@
   border-color: var(--log-line);
   border-radius: 6px;
   background: var(--app-color-panel);
+  box-shadow: var(--app-surface-shadow);
 }
 
 .log-view .log-stream-heading {
@@ -397,9 +406,9 @@
   position: sticky;
   z-index: 1;
   top: 0;
-  color: var(--app-color-text-muted);
-  background: var(--app-color-bg-soft);
-  font-weight: 500;
+  color: var(--app-color-text-secondary);
+  background: var(--app-color-panel-muted);
+  font-weight: 600;
 }
 
 .log-view .modao-log-row {
@@ -429,8 +438,8 @@
   overflow-wrap: anywhere;
 }
 
-.log-view .modao-log-level.ERROR { color: var(--app-color-error); }
-.log-view .modao-log-level.WARN { color: var(--app-color-warning); }
+.log-view .modao-log-level.ERROR { color: var(--app-color-error-text); }
+.log-view .modao-log-level.WARN { color: var(--app-color-warning-text); }
 .log-view .modao-log-level.INFO { color: var(--app-color-info); }
 .log-view .modao-log-level.DEBUG { color: var(--app-color-text-muted); }
 
@@ -526,8 +535,9 @@
   text-underline-offset: 3px;
 }
 
-.log-view .log-recovery-actions > span {
-  flex-basis: 100%;
+.log-source-block :deep(.operation-source--error) {
+  border-color: var(--app-color-border);
+  background: var(--app-color-panel-soft);
 }
 
 .log-view .log-recovery-actions a:focus-visible {

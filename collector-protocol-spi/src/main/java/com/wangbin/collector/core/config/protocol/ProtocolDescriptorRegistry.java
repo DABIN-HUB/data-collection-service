@@ -3,6 +3,7 @@ package com.wangbin.collector.core.config.protocol;
 import com.wangbin.collector.common.domain.entity.DeviceConnection;
 import com.wangbin.collector.core.collector.protocol.base.ProtocolCollector;
 import org.springframework.core.annotation.AnnotationAwareOrderComparator;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.Arrays;
@@ -20,6 +21,7 @@ import java.util.function.Consumer;
  * 协议描述注册表，只负责收集 Provider、校验冲突并建立查询索引。
  */
 @Component
+@Slf4j
 public class ProtocolDescriptorRegistry {
 
     private static final Set<String> TOP_LEVEL_CONNECTION_FIELDS = new HashSet<>(List.of(
@@ -64,6 +66,18 @@ public class ProtocolDescriptorRegistry {
     public ProtocolDescriptor resolve(String protocol) {
         String canonical = canonicalProtocol(protocol);
         return canonical == null ? null : descriptors.get(canonical);
+    }
+
+    /** 规范协议和别名共用同一策略；未识别编码保持兼容默认值。 */
+    public ProtocolBatchPolicy resolveBatchPolicy(String protocol) {
+        ProtocolDescriptor descriptor = resolve(protocol);
+        if (descriptor == null) {
+            if (protocol != null && !protocol.isBlank()) {
+                log.debug("未知协议 {} 使用默认调度批量策略", protocol);
+            }
+            return ProtocolBatchPolicy.DEFAULT;
+        }
+        return descriptor.batchPolicy() != null ? descriptor.batchPolicy() : ProtocolBatchPolicy.DEFAULT;
     }
 
     public Collection<ProtocolDescriptor> primaryDescriptors() {
@@ -170,6 +184,11 @@ public class ProtocolDescriptorRegistry {
         }
     }
 
+    /** Provider 注册完整协议描述及所属调度策略。 */
+    void registerPrimary(ProtocolBatchPolicy policy, ProtocolDescriptor descriptor) {
+        registerPrimary(descriptor.withBatchPolicy(policy));
+    }
+
     /**
      * Provider 使用该方法注册主协议；重复 code、alias 与主 code 冲突会在启动时失败。
      *
@@ -191,6 +210,9 @@ public class ProtocolDescriptorRegistry {
         }
         descriptors.put(code, descriptor);
         descriptorOwners.put(code, currentProviderName);
+        if (descriptor.batchPolicy() == null) {
+            log.warn("协议 {} 未声明调度批量策略，使用兼容默认值，Provider={}", code, currentProviderName);
+        }
         for (String alias : descriptor.aliases()) {
             registerAlias(alias, code, null);
         }

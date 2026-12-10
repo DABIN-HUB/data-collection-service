@@ -16,7 +16,7 @@ public class Dlt645ProtocolDescriptorProvider implements ProtocolDescriptorProvi
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("DLT645_2007", "DL/T 645-2007",
+        registry.registerPrimary(new ProtocolBatchPolicy(16, 16, 16, 8), registry.descriptor("DLT645_2007", "DL/T 645-2007",
                 "电能表串行通信数据采集。",
                 List.of("DLT645", "DL_T_645", "DLT_645_2007"), Dlt645Collector.class, "DLT645_2007", null,
                 ProtocolAddressingMode.SYMBOLIC,

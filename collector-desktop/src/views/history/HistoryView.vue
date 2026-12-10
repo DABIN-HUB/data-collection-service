@@ -5,13 +5,12 @@
         <div class="history-title-line">
           <h1>历史趋势</h1>
         </div>
-        <p>围绕同一设备，查询主点位并保留完整记录、告警和原始结果。</p>
       </div>
       <div class="history-heading-meta">
-        <span>当前查询</span>
+        <span>已加载结果</span>
         <span class="history-heading-count">{{ historyPresentation.recordCount }} 条</span>
         <span aria-hidden="true">·</span>
-        <span>对比 {{ comparePointRefs.length }} 个点位</span>
+        <span>对比 {{ loadedComparePointRefs.length }} 个点位</span>
         <span class="history-badge" :class="{ 'is-warning': Boolean(historyError || historyPartialWarning) }">
           {{ historyPresentation.stateLabel }}
         </span>
@@ -22,7 +21,6 @@
       <section class="history-panel history-query-panel" aria-label="历史查询条件">
         <div class="history-query-head">
           <h2>查询条件</h2>
-          <span>先选设备和主点位，再调整时间范围</span>
         </div>
         <div class="history-query-fields">
           <label class="history-field">
@@ -57,7 +55,7 @@
           </label>
           <div class="history-query-actions">
             <button type="button" class="history-button primary" :disabled="historyQueryDisabled || !deviceId || !pointRef" @click="loadHistory">查询历史</button>
-            <button type="button" class="history-button" :disabled="loading || !historySeries.length" @click="downloadHistory">导出趋势</button>
+            <button type="button" class="history-button" :disabled="loading || !canExportHistory" @click="downloadHistory">导出趋势</button>
           </div>
         </div>
         <div class="history-compare-row">
@@ -69,12 +67,13 @@
               </option>
             </select>
           </label>
-          <p>可选多个点位做趋势对比<br /><small>按住 Ctrl / Command 多选</small></p>
+          <p>按住 Ctrl / Command 多选</p>
         </div>
       </section>
 
       <el-alert v-if="historyCapabilityMessage && !appStore.capabilities?.history.available" class="history-notice" :title="historyCapabilityMessage" type="warning" :closable="false" />
       <el-alert v-if="historyReadStatusText" class="history-notice" :title="historyReadStatusText" :type="historyReadStatusType" :closable="false" />
+      <el-alert v-if="historyDraftStatusText" class="history-notice" :title="historyDraftStatusText" type="info" :closable="false" />
       <el-alert v-if="historyPartialWarning" class="history-notice" :title="historyPartialWarning" type="warning" :closable="false" />
 
       <div class="history-workspace">
@@ -82,14 +81,14 @@
         <article v-for="card in historySummaryCards.slice(0, 3)" :key="card.label">
           <span>{{ card.label }}</span>
           <strong :title="historyPresentation.hasResult ? card.value : historyPresentation.stateLabel">{{ historyPresentation.hasResult ? card.value : '—' }}</strong>
-          <small>{{ historyPresentation.hasResult ? card.detail : historyPresentation.stateLabel }}</small>
+          <small v-if="historyPresentation.hasResult && card.detail">{{ card.detail }}</small>
         </article>
       </div>
       <div class="history-trend-grid">
         <section class="history-panel history-curve-panel">
           <div class="history-panel-head">
             <h2>点位历史曲线</h2>
-            <span>{{ selectedPointLabel }}</span>
+            <span>{{ historyResultPointLabel }}</span>
           </div>
           <div v-if="historyChartPresentation" class="history-chart-wrap">
             <div class="history-chart-caption"><span>数值</span><span>按事件时间升序排列</span></div>
@@ -131,11 +130,11 @@
               {{ series.label }} <b>{{ series.latestText }}</b>
             </span>
           </div>
-          <p v-if="historyChartPresentation" class="history-chart-note">按可识别事件时间升序、缺失时间排末尾；横向距离表示各曲线的样本顺序，不表示等时间间隔；序号参考最长曲线，统一原始数值尺度，不换算单位。</p>
+          <p v-if="historyChartPresentation" class="history-chart-note">横轴按样本顺序排列，不代表等时间间隔；数值不换算单位。</p>
           <p v-if="failedComparePointRefs.length" class="history-compare-note">摘要统计成功曲线；标题和下方的对比点位数为已选择数量。</p>
           <div class="history-stat-row">
             <span>主曲线记录数 <b>{{ historyPresentation.recordCount }}</b></span>
-            <span>对比点位 <b>{{ comparePointRefs.length }}</b></span>
+            <span>对比点位 <b>{{ loadedComparePointRefs.length }}</b></span>
             <span>最小值 <b>{{ historyMin }}</b></span>
             <span>最大值 <b>{{ historyMax }}</b></span>
             <span>最新值 <b>{{ historyLatest }}</b></span>
@@ -145,42 +144,41 @@
       </div>
 
       <details v-if="historySummaryCards.length" class="history-summary-details">
-        <summary>补充查询摘要 <span>全部曲线、告警与范围统计</span></summary>
+        <summary>补充查询摘要</summary>
       <div class="history-summary">
         <article v-for="card in historySummaryCards" :key="card.label" :class="{ 'history-time-range': card.label === '时间范围', 'history-value-range': card.label === '数值范围' }">
           <span>{{ card.label }}</span>
           <strong :title="historyPresentation.hasResult || card.label === '时间范围' ? card.value : historyPresentation.stateLabel">
             {{ historyPresentation.hasResult || card.label === '时间范围' ? card.value : '—' }}
           </strong>
-          <small>{{ historyPresentation.hasResult || card.label === '时间范围' ? card.detail : historyPresentation.stateLabel }}</small>
+          <small v-if="(historyPresentation.hasResult || card.label === '时间范围') && card.detail">{{ card.detail }}</small>
         </article>
       </div>
       </details>
 
       <div class="history-context-grid">
         <section class="history-panel history-query-context">
-          <div class="history-panel-head"><h2>查询上下文</h2><span>当前条件</span></div>
+          <div class="history-panel-head"><h2>查询上下文</h2><span>已加载结果</span></div>
           <dl class="history-context-list">
-            <div><dt>设备</dt><dd :title="deviceId">{{ deviceStore.devices.find(device => device.normalizedId === deviceId)?.displayName || deviceId || '尚未选择' }}</dd></div>
-            <div><dt>主点位</dt><dd :title="pointRef">{{ selectedPointLabel || pointRef || '尚未选择' }}</dd></div>
-            <div><dt>时间范围</dt><dd>{{ historyTimeRangeText }}</dd></div>
-            <div><dt>查询上限</dt><dd>{{ limit }} 条 / 点位</dd></div>
-            <div><dt>已选对比</dt><dd>{{ comparePointRefs.length }} 个点位</dd></div>
+            <div><dt>设备</dt><dd :title="historyResultDeviceId">{{ historyResultDeviceLabel }}</dd></div>
+            <div><dt>主点位</dt><dd :title="loadedPointRef">{{ historyResultPointLabel || loadedPointRef || '尚未查询' }}</dd></div>
+            <div><dt>时间范围</dt><dd>{{ historyResultTimeRangeText }}</dd></div>
+            <div><dt>查询上限</dt><dd>{{ loadedHistoryContext ? `${loadedHistoryContext.limit} 条 / 点位` : '尚未查询' }}</dd></div>
+            <div><dt>已选对比</dt><dd>{{ loadedComparePointRefs.length }} 个点位</dd></div>
           </dl>
           <div class="history-context-status" role="status">
             <strong>{{ historyReadStatusText || historyPresentation.stateLabel }}</strong>
             <p>{{ historyLastSuccessAt === null ? '尚无成功查询记录' : `最后成功 ${new Date(historyLastSuccessAt).toLocaleString()}` }}</p>
-            <p v-if="lastSuccessfulHistoryContext">已加载上下文：{{ lastSuccessfulHistoryContext.deviceId }} / {{ lastSuccessfulHistoryContext.pointRef }}</p>
-            <p>当前条件与已加载上下文分别显示；更改条件不代表新查询成功。</p>
+            <p v-if="loadedHistoryContext">已加载上下文：{{ loadedHistoryContext.deviceId }} / {{ loadedHistoryContext.pointRef }}</p>
           </div>
         </section>
         <details class="history-panel history-json-panel">
-          <summary class="history-panel-head"><h2>查询结果 JSON</h2><span>完整原始结果</span></summary>
+          <summary class="history-panel-head"><h2>查询结果 JSON</h2></summary>
           <div class="history-json-actions">
             <button type="button" class="history-button history-json-refresh" :disabled="historyQueryDisabled || !deviceId || !pointRef" @click="loadHistory">刷新</button>
           </div>
           <div class="history-json-body">
-            <pre class="history-json-view" tabindex="0" aria-label="完整历史查询 JSON，可独立横向和纵向滚动">{{ historyExportText }}</pre>
+            <pre class="history-json-view" tabindex="0" aria-label="完整历史查询 JSON，可独立横向和纵向滚动">{{ historyExportText || '尚未查询历史数据' }}</pre>
             <p class="history-mobile-access-note">移动端：左右滑动查看完整原始结果</p>
           </div>
         </details>
@@ -217,7 +215,7 @@
       <section class="history-panel history-data-panel">
         <div class="history-panel-head">
           <h2>历史数据表</h2>
-          <span class="history-mono">{{ deviceId || '-' }} / {{ pointRef || '-' }}</span>
+          <span class="history-mono">{{ historyResultDeviceId || '-' }} / {{ loadedPointRef || '-' }}</span>
         </div>
         <div class="history-table-scroll history-data-scroll" tabindex="0" role="region" aria-label="完整历史记录表，可独立横向和纵向滚动">
           <table class="history-data-table">
@@ -305,69 +303,87 @@ const historyQueryOwner = createLatestRequestOwner(isSameHistoryQueryContext);
 
 const devices = computed(() => deviceStore.devices);
 
-const selectedPointLabel = computed(() => {
-  const point = points.value.find((item) => pointKey(item) === pointRef.value);
-  const base = point ? `${point.pointName || point.pointCode || point.pointId || point.address} · ${point.dataType || "未知类型"}` : "未选择点位";
-  return comparePointRefs.value.length ? `${base} · 对比 ${comparePointRefs.value.length} 项` : base;
+const loadedHistoryContext = computed(() => lastSuccessfulHistoryContext.value);
+const loadedPointRef = computed(() => loadedHistoryContext.value?.pointRef || "");
+const loadedComparePointRefs = computed(() => loadedHistoryContext.value?.comparePointRefs || []);
+const historyResultDeviceId = computed(() => loadedHistoryContext.value?.deviceId || "");
+const historyResultDeviceLabel = computed(() => {
+  if (!historyResultDeviceId.value) {
+    return "尚未查询";
+  }
+  return deviceStore.devices.find((device) => deviceMatchesId(device, historyResultDeviceId.value))?.displayName
+    || historyResultDeviceId.value;
 });
+const historyResultPointLabel = computed(() => loadedPointRef.value ? pointLabelOf(loadedPointRef.value) : "未选择点位");
 
 const comparePointOptions = computed(() => points.value
   .map((point) => ({ key: pointKey(point), label: point.pointName || point.pointCode || point.pointId || point.address || "未命名点位" }))
   .filter((item) => item.key && item.key !== pointRef.value));
 
-const historySeries = computed(() => buildHistoryTrendSeries([
-  { key: pointRef.value, label: selectedPointLabel.value, rows: historyRows.value },
-  ...comparePointRefs.value
-    .filter((ref) => ref && ref !== pointRef.value)
-    .filter((ref) => !failedComparePointRefs.value.includes(ref))
-    .map((ref) => ({ key: ref, label: pointLabelOf(ref), rows: comparePointRows.value[ref] || [] }))
-]));
+const historySeries = computed(() => {
+  if (!loadedHistoryContext.value) {
+    return [];
+  }
+  return buildHistoryTrendSeries([
+    { key: loadedPointRef.value, label: historyResultPointLabel.value, rows: historyRows.value },
+    ...loadedComparePointRefs.value
+      .filter((ref) => ref && ref !== loadedPointRef.value)
+      .filter((ref) => !failedComparePointRefs.value.includes(ref))
+      .map((ref) => ({ key: ref, label: pointLabelOf(ref), rows: comparePointRows.value[ref] || [] }))
+  ]);
+});
 
 const numericValues = computed(() => historyRows.value.map(historyNumericValue).filter((value): value is number => value !== undefined));
 const historyMin = computed(() => numericValues.value.length ? Math.min(...numericValues.value).toFixed(2) : "-");
 const historyMax = computed(() => numericValues.value.length ? Math.max(...numericValues.value).toFixed(2) : "-");
 const historyLatest = computed(() => latestHistoryValueText(historyRows.value));
-const historyTimeRangeText = computed(() => {
-  if (!startTime.value || !endTime.value) {
-    return "-";
-  }
-  return `${startTime.value.replace("T", " ")} ~ ${endTime.value.replace("T", " ")}`;
-});
-const historySummaryCards = computed(() => buildHistoryTrendSummaryCards({
-  deviceId: deviceId.value,
-  pointRef: pointRef.value,
-  pointLabel: selectedPointLabel.value,
+const historyResultTimeRangeText = computed(() => formatHistoryQueryTimeRange(loadedHistoryContext.value));
+const historySummaryCards = computed(() => loadedHistoryContext.value ? buildHistoryTrendSummaryCards({
+  deviceId: historyResultDeviceId.value,
+  pointRef: loadedPointRef.value,
+  pointLabel: historyResultPointLabel.value,
   series: historySeries.value,
   relatedAlarms: relatedAlarms.value,
   relatedAlarmsUnavailable: relatedAlarmsUnavailable.value,
-  timeRangeText: historyTimeRangeText.value
-}));
-const historyExportText = computed(() => buildHistoryTrendExportText({
-  deviceId: deviceId.value,
-  pointRef: pointRef.value,
-  pointLabel: selectedPointLabel.value,
+  timeRangeText: historyResultTimeRangeText.value
+}) : []);
+const historyExportText = computed(() => loadedHistoryContext.value ? buildHistoryTrendExportText({
+  deviceId: historyResultDeviceId.value,
+  pointRef: loadedPointRef.value,
+  pointLabel: historyResultPointLabel.value,
   series: historySeries.value,
   relatedAlarms: relatedAlarms.value,
   relatedAlarmsUnavailable: relatedAlarmsUnavailable.value,
   failedComparePointRefs: failedComparePointRefs.value,
   partialWarning: historyPartialWarning.value
-}));
+}) : "");
 const relatedAlarmsSummaryText = computed(() => relatedAlarmsUnavailable.value ? "暂不可用" : `${relatedAlarms.value.length} 条`);
 const relatedAlarmsEmptyText = computed(() => relatedAlarmsUnavailable.value ? "关联告警暂不可用" : "暂无相关告警");
-const hasHistoryLastGoodForCurrentContext = computed(() => hasLastGoodForContext(lastSuccessfulHistoryContext.value, currentHistoryQueryContext(), isSameHistoryQueryContext));
+const historyStatusContext = computed(() => loadedHistoryContext.value || currentHistoryQueryContext());
+const hasHistoryLastGoodForCurrentContext = computed(() => hasLastGoodForContext(
+  lastSuccessfulHistoryContext.value,
+  historyStatusContext.value,
+  isSameHistoryQueryContext
+));
 const historyReadStatusText = computed(() => buildContextualReadStatus({
   loading: loading.value,
   error: historyError.value,
   lastSuccessfulContext: lastSuccessfulHistoryContext.value,
-  currentContext: currentHistoryQueryContext(),
+  currentContext: historyStatusContext.value,
   isSameContext: isSameHistoryQueryContext,
   loadingText: "历史数据加载中...",
   refreshingText: "刷新中 · 当前显示上次成功历史数据",
-  staleText: "刷新失败 · 当前显示上次成功历史数据",
+  staleText: "刷新失败 · 显示上次数据",
   initialErrorPrefix: "历史数据加载失败",
   lastSuccessAt: historyLastSuccessAt.value
 }));
 const historyReadStatusType = computed(() => historyError.value && hasHistoryLastGoodForCurrentContext.value ? "warning" : "error");
+const historyDraftChanged = computed(() => loadedHistoryContext.value !== null
+  && !isSameHistoryQueryContext(loadedHistoryContext.value, currentHistoryQueryContext()));
+const historyDraftStatusText = computed(() => historyDraftChanged.value
+  ? "当前显示已加载结果，查询条件尚未提交"
+  : "");
+const canExportHistory = computed(() => loadedHistoryContext.value !== null);
 const historyEmptyText = computed(() => historyError.value ? `历史数据加载失败：${historyError.value}` : "暂无历史数据");
 const historyQueryDisabled = computed(() => !appStore.capabilities?.history.available || shouldDisableHistorySubmit(
   loading.value,
@@ -666,14 +682,15 @@ function currentHistoryQueryContext() {
 }
 
 function downloadHistory() {
-  if (!historySeries.value.length) {
+  const context = loadedHistoryContext.value;
+  if (!context || !canExportHistory.value || !historyExportText.value) {
     return;
   }
   const blob = new Blob([historyExportText.value], { type: "application/json;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `collector-history-${deviceId.value || "device"}-${pointRef.value || "point"}-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+  anchor.download = `collector-history-${context.deviceId || "device"}-${context.pointRef || "point"}-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
   anchor.click();
   URL.revokeObjectURL(url);
 }
@@ -764,6 +781,13 @@ function pointLabelOf(ref: string): string {
   return point ? `${point.pointName || point.pointCode || point.pointId || point.address || ref} · ${point.dataType || "未知类型"}` : ref;
 }
 
+function formatHistoryQueryTimeRange(context: HistoryQueryContext | null): string {
+  if (!context || context.startTs === undefined || context.endTs === undefined) {
+    return "-";
+  }
+  return `${defaultDateTimeLocal(0, context.startTs).replace("T", " ")} ~ ${defaultDateTimeLocal(0, context.endTs).replace("T", " ")}`;
+}
+
 function compactJson(value: unknown): string {
   return JSON.stringify(value);
 }
@@ -787,7 +811,7 @@ function refreshDefaultTimeWindow() {
 const historyPresentation = computed(() => {
   const hasResult = historyLastSuccessAt.value !== null;
   const capabilityUnavailable = appStore.capabilities?.history.available === false;
-  const stateLabel = loading.value ? "历史数据加载中" : historyError.value ? "历史数据加载失败" : capabilityUnavailable ? "历史存储能力不可用" : appStore.capabilities == null ? "历史存储能力待确认" : "尚未查询";
+  const stateLabel = loading.value ? "历史数据加载中" : historyError.value ? "历史数据加载失败" : capabilityUnavailable ? "历史存储能力不可用" : hasResult ? "已加载结果" : appStore.capabilities == null ? "历史存储能力待确认" : "尚未查询";
   const dataEmpty = hasResult || historyError.value ? historyEmptyText.value : stateLabel;
   return {
     hasResult,

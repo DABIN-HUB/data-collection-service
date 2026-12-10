@@ -16,7 +16,7 @@ public class Iec101ProtocolDescriptorProvider implements ProtocolDescriptorProvi
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("IEC101", "IEC 60870-5-101",
+        registry.registerPrimary(new ProtocolBatchPolicy(50, 100, 100, 50), registry.descriptor("IEC101", "IEC 60870-5-101",
                 "非平衡式主站串行遥测与遥控。",
                 List.of("IEC_101", "IEC60870_5_101"), Iec101Collector.class, "IEC101", null,
                 ProtocolAddressingMode.MIXED,

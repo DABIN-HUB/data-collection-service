@@ -18,7 +18,7 @@ public class BacnetProtocolDescriptorProvider implements ProtocolDescriptorProvi
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("BACNET_IP", "BACnet/IP",
+        registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("BACNET_IP", "BACnet/IP",
                 "BACnet/IP building automation protocol collector.",
                 List.of("BACNET", "BACNETIP", "BACNET/IP"), BacnetIpCollector.class, "BACNET_IP", 47808,
                 ProtocolAddressingMode.MIXED,
@@ -72,7 +72,7 @@ public class BacnetProtocolDescriptorProvider implements ProtocolDescriptorProvi
                         registry.field("timeout", "number", "Protocol timeout (ms)", false, "5000", null, "advanced")))
                 .withDriverPrimarySchema("BACnet driver type", bacnetDriverDataTypes(), bacnetPointFields(registry)));
 
-        registry.registerPrimary(registry.descriptor("BACNET_MSTP", "BACnet MS/TP",
+        registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("BACNET_MSTP", "BACnet MS/TP",
                 "BACnet MS/TP collector over RS485 with token passing, CRC framing and serial transport.",
                 List.of("BACNETMSTP", "BACNET-MS/TP", "BACNET_MSTP"), BacnetMstpCollector.class, "BACNET_MSTP",
                 null, ProtocolAddressingMode.MIXED,
@@ -108,7 +108,7 @@ public class BacnetProtocolDescriptorProvider implements ProtocolDescriptorProvi
                         registry.field("timeout", "number", "Protocol timeout (ms)", false, "5000", null, "advanced")))
                 .withDriverPrimarySchema("BACnet MS/TP driver type", bacnetDriverDataTypes(), bacnetPointFields(registry)));
 
-        registry.registerPrimary(registry.descriptor("BACNET_SC", "BACnet/SC",
+        registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("BACNET_SC", "BACnet/SC",
                 "Experimental BACnet/SC collector over secure WebSocket transport.",
                 List.of("BACNETSC", "BACNET/SC", "BACNET-SC"), BacnetScCollector.class, "BACNET_SC", 443,
                 ProtocolAddressingMode.MIXED,

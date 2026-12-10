@@ -15,7 +15,7 @@ public class SnmpProtocolDescriptorProvider implements ProtocolDescriptorProvide
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("SNMP", "SNMP", "SNMP polling protocol.",
+        registry.registerPrimary(new ProtocolBatchPolicy(20, 30, 30, 50), registry.descriptor("SNMP", "SNMP", "SNMP polling protocol.",
                 List.of("SNMP_V1", "SNMP_V2C", "SNMP_V3"), SnmpCollector.class, "SNMP", 161,
                 ProtocolAddressingMode.NUMERIC,
                 ProtocolCapabilityState.SUPPORTED,

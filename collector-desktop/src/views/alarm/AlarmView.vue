@@ -11,8 +11,6 @@
       </div>
     </div>
 
-    <p class="alarm-page-note">分别查看告警级别与确认状态；确认记录不等同于告警恢复。</p>
-
     <div class="exact-page-body">
 
       <div class="exact-toolbar">
@@ -61,7 +59,7 @@
       <div class="alarm-workspace">
       <div class="alarm-primary">
       <section class="exact-table-card alarm-ack-table">
-        <div class="alarm-records-head"><h2>告警历史记录</h2><span>级别 / 发生条件 / 处理记录</span></div>
+        <div class="alarm-records-head"><h2>告警历史记录</h2></div>
         <div v-if="alarms.length" class="alarm-table-scroll" tabindex="0" role="region" aria-label="告警历史记录，可横向和纵向滚动">
         <table>
           <thead>
@@ -108,7 +106,7 @@
       </section>
       <section class="alarm-context-panel alarm-trace-panel">
         <div class="alarm-records-head"><h2>确认记录</h2><span>当前列表，不是操作历史</span></div>
-        <p class="alarm-context-note">确认状态查询与提交确认分开；确认不代表恢复。以下仅展示当前列表已有的确认记录。</p>
+        <p class="alarm-context-note">确认不代表告警恢复。</p>
         <div class="alarm-trace-list" tabindex="0" role="region" aria-label="当前列表的确认记录，可独立滚动">
           <div v-for="alarm in alarms" :key="buildAlarmIdentity(alarm)" class="alarm-trace-row">
             <strong :title="buildAlarmIdentity(alarm)">{{ alarm.deviceName || alarm.deviceId || '-' }} / {{ alarm.pointCode || alarm.pointId || '-' }}</strong>
@@ -131,7 +129,7 @@
           </div>
         </section>
         <section class="alarm-context-panel">
-          <div class="alarm-records-head"><h2>读取上下文</h2><span>历史 / 确认分开</span></div>
+          <div class="alarm-records-head"><h2>读取上下文</h2></div>
           <dl class="alarm-context-list">
             <div><dt>当前设备范围</dt><dd>{{ alarmScopeText }}</dd></div>
             <div><dt>时间 / 上限</dt><dd>最近 {{ alarmHours }} 小时 / {{ alarmLimit }} 条</dd></div>
@@ -139,7 +137,6 @@
             <div><dt>最后成功</dt><dd>{{ alarmLastSuccessAt === null ? '未知' : new Date(alarmLastSuccessAt).toLocaleString() }}</dd></div>
             <div><dt>确认状态读取</dt><dd>{{ ackStatusLoading ? '查询中' : ackStatusUnavailable ? '读取不完整' : ackStatusInitialized ? '已查询' : '尚未查询' }}</dd></div>
           </dl>
-          <p class="alarm-context-note">历史成功时间不证明确认状态查询成功；本页不提供独立确认查询成功时间。</p>
         </section>
       </aside>
       </div>
@@ -148,7 +145,6 @@
         <section class="alarm-ack-dialog">
           <div class="alarm-ack-dialog-head">
             <div>
-              <span class="panel-kicker">告警处理</span>
               <h2 id="alarmAckTitle">确认告警</h2>
             </div>
             <button type="button" @click="closeAlarmAcknowledgementDialog">关闭</button>
@@ -274,7 +270,7 @@ const alarmReadStatusText = computed(() => buildContextualReadStatus({
   isSameContext: isSameAlarmQueryContext,
   loadingText: "告警历史加载中...",
   refreshingText: "告警历史刷新中 · 当前显示上次成功数据",
-  staleText: "告警历史刷新失败 · 当前显示上次成功数据",
+  staleText: "告警历史刷新失败 · 显示上次数据",
   initialErrorPrefix: "告警历史加载失败",
   lastSuccessAt: alarmLastSuccessAt.value
 }));
@@ -609,14 +605,8 @@ function currentAlarmAcknowledgementRefreshContext() {
 .alarm-view .heading-actions { flex-wrap: wrap; }
 
 .alarm-view .heading-online {
-  font-size: 11px;
-  font-weight: 400;
-}
-
-.alarm-view .alarm-page-note {
-  margin: 6px 0 22px;
-  color: var(--console-text-muted);
   font-size: 12px;
+  font-weight: 600;
 }
 
 .alarm-view .exact-page-body {
@@ -630,6 +620,7 @@ function currentAlarmAcknowledgementRefreshContext() {
   padding: 17px 19px;
   overflow: visible;
   border-radius: 8px;
+  box-shadow: var(--app-surface-shadow);
 }
 
 .alarm-view .exact-toolbar-filters {
@@ -702,6 +693,7 @@ function currentAlarmAcknowledgementRefreshContext() {
   padding: 0;
   overflow: hidden;
   border-radius: 8px;
+  box-shadow: var(--app-surface-shadow);
 }
 
 .alarm-view .alarm-records-head {
@@ -754,10 +746,9 @@ function currentAlarmAcknowledgementRefreshContext() {
   z-index: 1;
   top: 0;
   height: 40px;
-  color: var(--console-text-muted);
-  background: var(--console-panel-soft);
-  font-size: 11px;
-  font-weight: 500;
+  color: var(--console-text-secondary);
+  background: var(--console-panel-muted);
+  font-weight: 600;
 }
 
 .alarm-view .alarm-ack-table td:first-child { font-weight: 600; }
@@ -833,10 +824,10 @@ function currentAlarmAcknowledgementRefreshContext() {
   max-height: min(720px, calc(100dvh - 48px));
   padding: 22px 24px;
   overflow: auto;
-  border: 1px solid var(--console-border);
-  border-radius: 10px;
+  border: 1px solid var(--console-overlay-border);
+  border-radius: var(--app-radius-panel);
   color: var(--console-text-primary);
-  background: var(--console-panel);
+  background: var(--console-overlay-bg);
   box-shadow: var(--console-overlay-shadow);
 }
 
@@ -943,6 +934,7 @@ function currentAlarmAcknowledgementRefreshContext() {
   border: 1px solid var(--console-border);
   border-radius: 6px;
   background: var(--console-panel);
+  box-shadow: var(--app-surface-shadow);
 }
 .alarm-view .alarm-aside .alarm-summary-cards {
   margin: 0;

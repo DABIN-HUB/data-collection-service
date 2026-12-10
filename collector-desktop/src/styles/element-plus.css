@@ -2,10 +2,11 @@
 :root {
   --el-font-family: var(--app-font-family);
   --el-color-primary: var(--app-color-primary);
-  --el-color-primary-light-3: #5a9b9b;
-  --el-color-primary-light-5: #89b7b7;
-  --el-color-primary-light-8: #d0e2e2;
-  --el-color-primary-light-9: #eaf5f3;
+  --el-color-primary-light-3: #398d92;
+  --el-color-primary-light-5: #85b7ba;
+  --el-color-primary-light-7: #b8d4d6;
+  --el-color-primary-light-8: #d9e9ea;
+  --el-color-primary-light-9: #edf5f5;
   --el-color-primary-dark-2: var(--app-color-primary-active);
   --el-color-info: var(--app-color-info);
   --el-color-info-light-3: #7a97a8;
@@ -95,6 +96,10 @@
   color: #fff;
   border-color: var(--app-color-primary);
   background: var(--app-color-primary);
+}
+
+.el-button--primary:not(.is-plain, .is-link, .is-text, :disabled, .is-disabled) {
+  box-shadow: var(--app-primary-shadow);
 }
 
 .el-button--primary:hover,
@@ -462,15 +467,18 @@
   color: var(--app-color-success-text);
 }
 
-.el-alert.el-alert--warning {
-  border-color: rgba(249, 115, 22, 0.52);
-  background: var(--app-color-warning-soft);
+.el-alert.el-alert--warning,
+.el-alert.el-alert--error {
+  border-color: var(--app-color-border);
+  background: var(--app-color-panel-soft);
+  color: var(--app-color-text-secondary);
+}
+
+.el-alert--warning .el-alert__icon {
   color: var(--app-color-warning-text);
 }
 
-.el-alert.el-alert--error {
-  border-color: rgba(239, 68, 68, 0.52);
-  background: var(--app-color-danger-soft);
+.el-alert--error .el-alert__icon {
   color: var(--app-color-danger-text);
 }
 
@@ -483,8 +491,8 @@
 .el-table {
   --el-table-bg-color: var(--app-color-panel);
   --el-table-tr-bg-color: var(--app-color-panel);
-  --el-table-header-bg-color: var(--app-color-bg-soft);
-  --el-table-header-text-color: var(--app-color-text-muted);
+  --el-table-header-bg-color: var(--app-color-panel-soft);
+  --el-table-header-text-color: var(--app-color-text-secondary);
   --el-table-text-color: var(--app-control-text);
   --el-table-border-color: var(--app-color-border-soft);
   --el-table-row-hover-bg-color: var(--app-control-bg-hover);
@@ -503,8 +511,8 @@
 }
 
 .el-table th.el-table__cell {
-  color: var(--app-color-text-muted);
-  background: var(--app-color-bg-soft);
+  color: var(--el-table-header-text-color);
+  background: var(--el-table-header-bg-color);
 }
 
 .el-table .cell {
@@ -807,7 +815,6 @@
   border-top: 1px solid var(--app-color-border-soft);
 }
 
-.el-message,
 .el-notification {
   color: var(--app-control-text);
   border-color: var(--app-overlay-border);
@@ -815,20 +822,45 @@
   box-shadow: var(--app-overlay-shadow);
 }
 
-.el-message__content,
 .el-notification__title,
 .el-notification__content {
   color: var(--app-control-text);
 }
 
-.el-message__closeBtn,
 .el-notification__closeBtn {
   color: var(--app-color-text-muted);
 }
 
-.el-message__closeBtn:hover,
 .el-notification__closeBtn:hover {
   color: var(--app-color-text-primary);
+}
+
+.el-message {
+  --el-message-bg-color: #15323e;
+  --el-message-border-color: #365660;
+  --el-message-close-icon-color: #a7c5cf;
+  --el-message-close-hover-color: #f5fbfc;
+  max-width: min(100vw - 32px, 520px);
+  box-shadow: var(--app-overlay-shadow);
+}
+
+.el-message .el-message__content {
+  color: #f5fbfc;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.el-message .el-message-icon--success,
+.el-message .el-message-icon--info {
+  color: #9ed6cb;
+}
+
+.el-message .el-message-icon--warning {
+  color: #f3d39b;
+}
+
+.el-message .el-message-icon--error {
+  color: #f6b5bd;
 }
 
 .el-scrollbar__bar.is-vertical .el-scrollbar__thumb,

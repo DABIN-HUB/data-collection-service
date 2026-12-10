@@ -6,5 +6,9 @@ package com.wangbin.collector.core.report.outbox;
 public record CloudOutboxSnapshot(boolean enabled,
                                   long pending,
                                   long isolated,
-                                  long oldestMessageAgeMillis) {
+                                  long oldestMessageAgeMillis,
+                                  boolean reliableCommitAvailable) {
+    public CloudOutboxSnapshot(boolean enabled, long pending, long isolated, long oldestMessageAgeMillis) {
+        this(enabled, pending, isolated, oldestMessageAgeMillis, enabled);
+    }
 }

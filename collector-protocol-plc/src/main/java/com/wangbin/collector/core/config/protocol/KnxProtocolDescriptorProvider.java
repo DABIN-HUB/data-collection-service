@@ -16,7 +16,7 @@ public class KnxProtocolDescriptorProvider implements ProtocolDescriptorProvider
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("KNXNET_IP", "KNXnet/IP",
+        registry.registerPrimary(new ProtocolBatchPolicy(30, 50, 50, 50), registry.descriptor("KNXNET_IP", "KNXnet/IP",
                 "PLC4X-backed KNXnet/IP group address collector.",
                 List.of("KNX", "KNXNETIP", "KNXNET/IP", "KNX_NET_IP"), KnxNetIpCollector.class, "KNXNET_IP", 3671,
                 ProtocolAddressingMode.SYMBOLIC,

@@ -29,7 +29,7 @@ public class CollectionService {
      * 处理组件生命周期。
      */
     public boolean startDevice(String deviceId) {
-        if (configManager.isLocalTemporaryDevice(deviceId)) {
+        if (configManager.isPersistedConfigurationDevice(deviceId)) {
             return collectionScheduler.startDevice(deviceId);
         }
         boolean prepared = configManager.refreshDeviceConfig(deviceId);

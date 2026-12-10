@@ -16,7 +16,7 @@ public class OmronProtocolDescriptorProvider implements ProtocolDescriptorProvid
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("OMRON_FINS", "OMRON FINS",
+        registry.registerPrimary(new ProtocolBatchPolicy(64, 120, 120, 50), registry.descriptor("OMRON_FINS", "OMRON FINS",
                 "OMRON FINS over UDP/TCP with explicit transport and connection lifecycle.",
                 List.of("FINS", "OMRONFINS"), OmronFinsCollector.class, "OMRON_FINS", 9600,
                 ProtocolAddressingMode.MIXED,

@@ -89,7 +89,9 @@ class ConfigConsoleApplicationServiceTest {
         local.setTemporaryConfig(true);
         DeviceInfo remote = device("remote", "远端设备");
         remote.setConfigSource("remote");
-        when(configManager.getConfigurationDevices()).thenReturn(List.of(local, remote));
+        when(configManager.getConfigurationDeviceList()).thenReturn(
+                new com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence.CurrentList(
+                        List.of(local, remote), null));
         when(configManager.getConfigurationDevice("remote")).thenReturn(remote);
         when(configSyncService.getDeviceConfigs()).thenReturn(Map.of("remote", remote));
 

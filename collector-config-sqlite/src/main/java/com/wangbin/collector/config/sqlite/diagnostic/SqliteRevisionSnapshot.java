@@ -1,5 +1,7 @@
 package com.wangbin.collector.config.sqlite.diagnostic;
 
+import com.wangbin.collector.config.sqlite.database.SqliteDatabase;
+
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -15,7 +17,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** 仅供受控进程内诊断使用；不经会收紧文件权限的配置仓储入口。 */
 public final class SqliteRevisionSnapshot {
-    private static final int APP_ID = 0x57424346;
 
     private SqliteRevisionSnapshot() { }
 
@@ -43,8 +44,8 @@ public final class SqliteRevisionSnapshot {
                     execute(connection, "PRAGMA busy_timeout=250");
                     execute(connection, "PRAGMA query_only=ON");
                     if (number(connection, "PRAGMA query_only") != 1
-                            || number(connection, "PRAGMA application_id") != APP_ID
-                            || number(connection, "PRAGMA user_version") != 1
+                            || !SqliteDatabase.supportsRevisionDiagnostics(number(connection, "PRAGMA application_id"),
+                            number(connection, "PRAGMA user_version"))
                             || !"wal".equalsIgnoreCase(text(connection, "PRAGMA journal_mode"))) {
                         throw new IllegalStateException("数据库身份或只读状态不符合要求");
                     }

@@ -154,6 +154,9 @@ public class SqliteConfigServiceImpl implements SqliteConfigService {
         return read(s -> s.findRemoteSnapshot(source, id, version));
     }
     @Override public List<RemoteSnapshot> listRemoteSnapshots(String source) { return read(s -> s.listRemoteSnapshots(source)); }
+    @Override public long latestRemoteWriteRevision(String source, String id) {
+        return read(s -> s.latestRemoteWriteRevision(source, id));
+    }
     @Override public long currentRevision() { return read(Session::currentRevision); }
     @Override public List<ConfigurationRevision> listRevisions(long after, int limit) { return read(s -> s.listRevisions(after, limit)); }
     @Override public Optional<MigrationRecord> findMigration(String id) { return read(s -> s.findMigration(id)); }
@@ -208,7 +211,7 @@ public class SqliteConfigServiceImpl implements SqliteConfigService {
 
         private void validateStoredDevice(StoredDeviceConfiguration item) {
             try {
-                codec.validateLocalDevice(item.configuration());
+                codec.validatePersistedDevice(item.configuration());
             } catch (IllegalArgumentException | ClassCastException | NullPointerException
                      | java.time.DateTimeException exception) {
                 throw new IllegalStateException("数据库配置记录不合法");
@@ -293,6 +296,10 @@ public class SqliteConfigServiceImpl implements SqliteConfigService {
             check(); identity(source);
             return List.copyOf(mapper.listRemoteSnapshots(source));
         }
+        @Override public long latestRemoteWriteRevision(String source, String id) {
+            check(); identity(source); identity(id);
+            return mapper.latestRemoteWriteRevision(source, id);
+        }
         @Override public long currentRevision() { check(); return mapper.currentRevision(); }
         @Override public List<ConfigurationRevision> listRevisions(long after, int limit) {
             check();
@@ -310,7 +317,7 @@ public class SqliteConfigServiceImpl implements SqliteConfigService {
 
         @Override public StoredDeviceConfiguration saveDevice(DeviceConfiguration config, long expected) {
             return mutate(session -> {
-                codec.validateLocalDevice(config);
+                codec.validatePersistedDevice(config);
                 long actual = mapper.deviceRevision(config.deviceId());
                 cas(actual, expected, false);
                 long revision = audit("DEVICE", config.deviceId(), actual == 0 ? "CREATE" : "UPDATE");

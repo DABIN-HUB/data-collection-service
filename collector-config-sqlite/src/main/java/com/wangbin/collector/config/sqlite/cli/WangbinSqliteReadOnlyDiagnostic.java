@@ -1,6 +1,7 @@
 package com.wangbin.collector.config.sqlite.cli;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wangbin.collector.config.sqlite.database.SqliteDatabase;
 
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -32,7 +33,7 @@ public final class WangbinSqliteReadOnlyDiagnostic {
     private static final Path CURRENT_JAR = Path.of("C:/Program Files/WangbinCollector-R2A2/"
             + RUN_ID + "/code/collector/collector.jar").toAbsolutePath().normalize();
     private static final String SERVICE_ACCOUNT = "NT SERVICE\\WangbinCollector-R2A2-Collector";
-    private static final int APP_ID = 0x57424346;
+
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private WangbinSqliteReadOnlyDiagnostic() { }
@@ -72,8 +73,9 @@ public final class WangbinSqliteReadOnlyDiagnostic {
             try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + uri + "?mode=ro")) {
                 execute(connection, "PRAGMA busy_timeout=2000");
                 execute(connection, "PRAGMA query_only=ON");
-                if (number(connection, "PRAGMA query_only") != 1 || number(connection, "PRAGMA application_id") != APP_ID
-                        || number(connection, "PRAGMA user_version") != 1
+                if (number(connection, "PRAGMA query_only") != 1
+                        || !SqliteDatabase.supportsRevisionDiagnostics(number(connection, "PRAGMA application_id"),
+                        number(connection, "PRAGMA user_version"))
                         || !"wal".equalsIgnoreCase(text(connection, "PRAGMA journal_mode"))) {
                     throw new IllegalStateException();
                 }

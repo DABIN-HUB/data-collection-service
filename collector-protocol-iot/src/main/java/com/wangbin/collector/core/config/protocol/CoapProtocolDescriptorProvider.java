@@ -16,7 +16,7 @@ public class CoapProtocolDescriptorProvider implements ProtocolDescriptorProvide
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("COAP", "CoAP",
+        registry.registerPrimary(new ProtocolBatchPolicy(20, 20, 20, 50), registry.descriptor("COAP", "CoAP",
                 "CoAP request/response collection protocol.",
                 List.of("COAP_SSL"), CoapCollector.class, "COAP", 5683,
                 ProtocolAddressingMode.SYMBOLIC,

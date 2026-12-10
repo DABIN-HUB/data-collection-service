@@ -19,7 +19,7 @@ public class MqttProtocolDescriptorProvider implements ProtocolDescriptorProvide
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("MQTT", "MQTT",
+        registry.registerPrimary(new ProtocolBatchPolicy(30, 50, 50, 50), registry.descriptor("MQTT", "MQTT",
                 "MQTT 默认使用 SUBSCRIPTION 接收实时遥测；显式旧 SUBSCRIBE 保持兼容，POLLING 仅读取已接收缓存。",
                 List.of("MQTT_SSL"), MqttCollector.class, "MQTT", 1883,
                 ProtocolAddressingMode.SYMBOLIC,

@@ -24,7 +24,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.HashMap;
-import java.util.stream.Collectors;
 
 /**
  * 配置导入导出应用服务。
@@ -45,29 +44,26 @@ public class ConfigImportExportApplicationService {
      * @return 配置导出响应
      */
     public ApiResult<ConfigExportResponse> exportConfigs() {
-        List<DeviceContext> contexts = configManager.getAllDeviceContexts();
-        List<ConfigBundle> bundles = contexts.stream()
-                .map(ctx -> {
-                    boolean local = configManager.isSqlitePersistenceEnabled()
-                            && ConfigManager.CONFIG_SOURCE_LOCAL.equalsIgnoreCase(ctx.getDeviceInfo().getConfigSource())
-                            && Boolean.TRUE.equals(ctx.getDeviceInfo().getTemporaryConfig());
-                    ConfigManager.DeviceConfigurationSnapshot snapshot = local
-                            ? configManager.getConfigurationDeviceSnapshot(ctx.getDeviceId()) : null;
-                    DeviceContext current = snapshot == null ? ctx : snapshot.context();
-                    if (current == null) return null;
-                    return ConfigBundle.builder()
-                            .device(sensitiveConfigSanitizer.sanitize(current.getDeviceInfo()))
-                            .connection(sensitiveConfigSanitizer.sanitize(current.getConnectionConfig()))
-                            .points(current.getDataPoints())
-                            .persistedRevision(snapshot == null ? null : snapshot.persistedRevision())
-                            .build();
-                })
-                .filter(java.util.Objects::nonNull)
-                .collect(Collectors.toList());
+        List<ConfigBundle> bundles = configManager.isSqlitePersistenceEnabled()
+                ? configManager.getSqliteConfigurationExportSnapshots().stream()
+                        .map(snapshot -> exportBundle(snapshot.context(), snapshot.persistedRevision()))
+                        .toList()
+                : configManager.getAllDeviceContexts().stream()
+                        .map(context -> exportBundle(context, null))
+                        .toList();
         ConfigExportResponse response = ConfigExportResponse.builder()
                 .bundles(bundles)
                 .build();
         return success(response);
+    }
+
+    private ConfigBundle exportBundle(DeviceContext context, Long persistedRevision) {
+        return ConfigBundle.builder()
+                .device(sensitiveConfigSanitizer.sanitize(context.getDeviceInfo()))
+                .connection(sensitiveConfigSanitizer.sanitize(context.getConnectionConfig()))
+                .points(context.getDataPoints())
+                .persistedRevision(persistedRevision)
+                .build();
     }
 
     /**

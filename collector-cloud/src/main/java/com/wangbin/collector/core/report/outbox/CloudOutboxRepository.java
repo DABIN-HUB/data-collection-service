@@ -2,6 +2,7 @@ package com.wangbin.collector.core.report.outbox;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * 云端上报发件箱仓储。
@@ -23,33 +24,16 @@ public interface CloudOutboxRepository {
      */
     List<CloudOutboxMessage> claimDue(long now, int limit, long leaseUntil);
 
-    /**
-     * 按下一次可调度时间重新写回消息。
-     */
-    void reschedule(CloudOutboxMessage message);
+    /** 仅当当前状态及修订与预期一致时更新，成功后返回的新快照包含递增修订。 */
+    boolean compareAndSet(CloudOutboxMessage expected, CloudOutboxMessage next);
 
-    /**
-     * 仅当消息仍存在时重新写回，避免 ACK 已完成后的迟到发布回调复活消息。
-     *
-     * @param message 待更新的发件箱消息
-     * @return 消息仍存在并完成写回时返回 true
-     */
-    boolean rescheduleIfPresent(CloudOutboxMessage message);
-
-    /**
-     * 仅当消息存在且仍在隔离集合中时，原子地将其恢复为待调度状态。
-     *
-     * @param message 已清除错误并设置为到期待发送状态的消息
-     * @return 隔离状态未发生变化且恢复成功时返回 true
-     */
-    default boolean replayIsolated(CloudOutboxMessage message) {
-        return false;
+    /** 仅允许提交中的当前版本原子删除数据及全部索引。 */
+    default boolean complete(CloudOutboxMessage expected) {
+        return complete(expected, Set.of());
     }
 
-    /**
-     * 完成并移除消息。
-     */
-    void complete(String messageId);
+    /** 若原先存在其他积压的设备现已只剩本消息，保留待提交，重新执行窗口确认。 */
+    boolean complete(CloudOutboxMessage expected, Set<String> deferredDevices);
 
     /**
      * 记录或统计业务状态。
@@ -74,4 +58,7 @@ public interface CloudOutboxRepository {
     }
 
     boolean hasPendingForDevice(String localDeviceId);
+
+    /** 排除正在提交的消息，隔离消息仍然阻止窗口清理。 */
+    boolean hasOtherPendingForDevice(String localDeviceId, String messageId);
 }

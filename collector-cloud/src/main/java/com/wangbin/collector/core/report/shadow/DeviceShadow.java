@@ -1,11 +1,16 @@
 package com.wangbin.collector.core.report.shadow;
 
 import com.wangbin.collector.common.domain.entity.DataPoint;
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
 
+import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,6 +21,13 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 @Data
 public class DeviceShadow {
+
+    private static final AtomicLong LAST_CREATION = new AtomicLong();
+    /** 字段最新采样版本与已确认快照版本分别持久化，不能用全局确认版本替代。 */
+    @Getter(AccessLevel.NONE)
+    private final Map<String, Long> latestSampleVersions = new ConcurrentHashMap<>();
+    @Getter(AccessLevel.NONE)
+    private final Map<String, Long> committedSampleVersions = new ConcurrentHashMap<>();
 
     /** 设备 ID。 */
     private final String deviceId;
@@ -30,7 +42,7 @@ public class DeviceShadow {
     private final Map<String, PointInfo> pointInfos = new ConcurrentHashMap<>();
 
     /** 最近一次成功上报的属性值，用于和当前采集值比较，判断是否触发变化上报。 */
-    private final Map<String, Object> lastReportedValues = new ConcurrentHashMap<>();
+    private final Map<String, Object> lastReportedValues = Collections.synchronizedMap(new LinkedHashMap<>());
 
     /** 每个字段上一次触发变化上报的时间，用于执行 changeMinIntervalMs 限频。 */
     private final Map<String, Long> lastChangeTriggerAt = new ConcurrentHashMap<>();
@@ -42,13 +54,21 @@ public class DeviceShadow {
     private final Map<String, Long> eventSignatureTimes = new ConcurrentHashMap<>();
 
     /** 当前设备影子生成上报消息时使用的递增序号，写入上报 metadata.seq。 */
-    private final AtomicLong sequence = new AtomicLong(0);
+    @Setter(AccessLevel.NONE)
+    private AtomicLong sequence = new AtomicLong(0);
 
-    /** 影子版本号。reported 或 desired 变化时递增，不保存历史版本内容。 */
+    /** 影子版本号。采样、期望值及确认状态发生变更时递增。 */
     private final AtomicLong version = new AtomicLong(0);
 
     /** 这个设备影子第一次创建的时间，毫秒时间戳。 */
     private long createdAt;
+
+    /** 持久生命周期身份，避免不同 JVM 同一毫秒创建影子时误认。 */
+    private String lifecycleId;
+
+    /** 已确认但尚未完成窗口推进的最大窗口证据。 */
+    private long acceptedWindowStart;
+    private long acceptedWindowEnd;
 
     /** 最近一次上报链路标记“已上报”的时间，不等于最近一次采集时间。 */
     private volatile long lastReportAt;
@@ -66,11 +86,43 @@ public class DeviceShadow {
      * 创建当前组件实例。
      */
     public DeviceShadow(String deviceId) {
+        this(deviceId, nextCreationTime());
+        lifecycleId = java.util.UUID.randomUUID().toString();
+    }
+
+    DeviceShadow(String deviceId, long createdAt) {
         this.deviceId = deviceId;
-        long now = System.currentTimeMillis();
-        this.createdAt = now;
-        this.lastReportAt = now;
-        this.updatedAt = now;
+        this.createdAt = createdAt;
+        LAST_CREATION.accumulateAndGet(createdAt, Math::max);
+        this.lastReportAt = createdAt;
+        this.updatedAt = createdAt;
+    }
+
+    private static long nextCreationTime() {
+        return LAST_CREATION.updateAndGet(previous -> Math.max(System.currentTimeMillis(), previous + 1));
+    }
+
+    void ensureLifecycleIdentity() {
+        if (createdAt <= 0) {
+            createdAt = nextCreationTime();
+            touch();
+        }
+        if (lifecycleId == null) {
+            lifecycleId = java.util.UUID.randomUUID().toString();
+        }
+    }
+
+    /** 恢复持久化文档时，仅继承同一生命周期的进程内限频及序号状态。 */
+    void inheritRuntime(DeviceShadow cached) {
+        if (cached == null || createdAt != cached.createdAt
+                || !Objects.equals(lifecycleId, cached.lifecycleId)) {
+            return;
+        }
+        sequence = cached.sequence;
+        pointInfos.putAll(cached.pointInfos);
+        lastChangeTriggerAt.putAll(cached.lastChangeTriggerAt);
+        lastEventTriggerAt.putAll(cached.lastEventTriggerAt);
+        eventSignatureTimes.putAll(cached.eventSignatureTimes);
     }
 
     /**
@@ -80,17 +132,14 @@ public class DeviceShadow {
         if (field == null || field.isBlank() || valueMeta == null) {
             return;
         }
-        ValueMeta previous = latest.put(field, valueMeta);
+        latest.put(field, valueMeta);
         if (point != null) {
             pointInfos.put(field, new PointInfo(point.getPointId(), point.getPointCode(), point.getPointName()));
         }
-        boolean changed = isMetaChanged(previous, valueMeta);
-        if (clearDesiredIfSatisfied(field, valueMeta.getValue())) {
-            changed = true;
-        }
-        if (changed) {
-            touch();
-        }
+        clearDesiredIfSatisfied(field, valueMeta.getValue());
+        // 每次真实采样都是新的快照证据，即使值和质量没有变化。
+        touch();
+        latestSampleVersions.put(field, currentVersion());
     }
 
     /**
@@ -131,7 +180,9 @@ public class DeviceShadow {
      * 查询并返回业务数据。
      */
     public Map<String, Object> snapshotLastReportedValues() {
-        return Collections.unmodifiableMap(new LinkedHashMap<>(lastReportedValues));
+        synchronized (lastReportedValues) {
+            return Collections.unmodifiableMap(new LinkedHashMap<>(lastReportedValues));
+        }
     }
 
     public PointInfo getPointInfo(String field) {
@@ -172,11 +223,10 @@ public class DeviceShadow {
                 continue;
             }
             ValueMeta meta = new ValueMeta(entry.getValue(), now, "DESIRED", resolvedSource);
-            ValueMeta previous = desired.put(field, meta);
-            if (isMetaChanged(previous, meta)) {
-                changed = true;
-            }
-            if (isDesiredSatisfied(field, entry.getValue()) && desired.remove(field) != null) {
+            if (isDesiredSatisfied(field, entry.getValue())) {
+                changed |= desired.remove(field) != null;
+            } else if (isMetaChanged(desired.get(field), meta)) {
+                desired.put(field, meta);
                 changed = true;
             }
         }
@@ -234,10 +284,22 @@ public class DeviceShadow {
      * 记录或统计业务状态。
      */
     public void markReportedWindowCommitted(long reportTimestamp, long start, long end) {
-        this.lastReportAt = reportTimestamp;
+        if (end <= lastWindowEnd) {
+            return;
+        }
+        this.lastReportAt = Math.max(lastReportAt, reportTimestamp);
         this.lastWindowStart = start;
         this.lastWindowEnd = end;
         touchReportedState();
+    }
+
+    /** 最大已接受窗口独立于最终窗口，避免乱序完成后遗失证据。 */
+    void acceptWindow(long start, long end) {
+        if (end > Math.max(acceptedWindowEnd, lastWindowEnd) && start <= end) {
+            acceptedWindowStart = start;
+            acceptedWindowEnd = end;
+            touchReportedState();
+        }
     }
 
     public void setLastWindow(long start, long end) {
@@ -261,8 +323,10 @@ public class DeviceShadow {
             String field = entry.getKey();
             Object value = entry.getValue();
             if (field != null) {
+                boolean present = lastReportedValues.containsKey(field);
                 Object previous = lastReportedValues.put(field, value);
-                if (!valuesEqual(previous, value)) {
+                if (!present || !valuesEqual(previous, value)) {
+                    committedSampleVersions.remove(field);
                     changed = true;
                 }
             }
@@ -317,6 +381,78 @@ public class DeviceShadow {
             }
         }
         return latestTimestamp;
+    }
+
+    /** 按字段确认快照版本。旧快照仍可以补齐尚未被更新快照确认的其他字段。 */
+    void commitFields(long snapshotVersion, Map<String, Object> properties) {
+        if (properties == null || properties.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (Map.Entry<String, Object> entry : properties.entrySet()) {
+            String field = entry.getKey();
+            if (field == null || !latest.containsKey(field)) {
+                continue;
+            }
+            Long committed = committedSampleVersions.get(field);
+            if (committed != null && committed >= snapshotVersion) {
+                continue;
+            }
+            Long sampled = latestSampleVersions.get(field);
+            // 快照若声称已经包含当前样本，值也必须一致；否则不能建立确认版本证据。
+            if (sampled != null && snapshotVersion >= sampled
+                    && !valuesEqual(latest.get(field).getValue(), entry.getValue())) {
+                continue;
+            }
+            // 旧格式只有上报值，没有确认版本；不得推断其已被某个快照覆盖。
+            if (committed == null && lastReportedValues.containsKey(field)
+                    && snapshotVersion < latestSampleVersions.getOrDefault(field, currentVersion())) {
+                continue;
+            }
+            lastReportedValues.put(field, entry.getValue());
+            committedSampleVersions.put(field, snapshotVersion);
+            changed = true;
+        }
+        if (changed) {
+            touchReportedState();
+        }
+    }
+
+    /** 值相等不足以证明新采样已经上报，还需确认版本覆盖字段最新采样。 */
+    boolean allLatestSamplesCommitted() {
+        if (latest.isEmpty()) {
+            return true;
+        }
+        for (Map.Entry<String, ValueMeta> entry : latest.entrySet()) {
+            String field = entry.getKey();
+            Long sampled = latestSampleVersions.get(field);
+            Long committed = committedSampleVersions.get(field);
+            if (sampled == null || committed == null || committed < sampled
+                    || !lastReportedValues.containsKey(field)
+                    || !valuesEqual(lastReportedValues.get(field), entry.getValue().getValue())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void restoreSampleVersions(Map<String, Long> sampled, Map<String, Long> committed) {
+        // 对旧文档只使用当前版本作为最新采样的保守上界，不补造确认版本。
+        latest.keySet().forEach(field -> latestSampleVersions.put(field,
+                sampled.getOrDefault(field, currentVersion())));
+        committed.forEach((field, version) -> {
+            if (latest.containsKey(field) && lastReportedValues.containsKey(field)) {
+                committedSampleVersions.put(field, version);
+            }
+        });
+    }
+
+    Map<String, Long> snapshotLatestSampleVersions() {
+        return new LinkedHashMap<>(latestSampleVersions);
+    }
+
+    Map<String, Long> snapshotCommittedSampleVersions() {
+        return new LinkedHashMap<>(committedSampleVersions);
     }
 
     public long getLastChangeTriggerAt(String field) {
@@ -393,7 +529,26 @@ public class DeviceShadow {
      */
     private boolean valuesEqual(Object left, Object right) {
         if (left instanceof Number leftNumber && right instanceof Number rightNumber) {
-            return Double.compare(leftNumber.doubleValue(), rightNumber.doubleValue()) == 0;
+            try {
+                return new BigDecimal(leftNumber.toString()).compareTo(new BigDecimal(rightNumber.toString())) == 0;
+            } catch (NumberFormatException e) {
+                return Double.compare(leftNumber.doubleValue(), rightNumber.doubleValue()) == 0;
+            }
+        }
+        if (left instanceof Map<?, ?> leftMap && right instanceof Map<?, ?> rightMap) {
+            return leftMap.keySet().equals(rightMap.keySet()) && leftMap.entrySet().stream()
+                    .allMatch(entry -> valuesEqual(entry.getValue(), rightMap.get(entry.getKey())));
+        }
+        if (left instanceof List<?> leftList && right instanceof List<?> rightList) {
+            if (leftList.size() != rightList.size()) {
+                return false;
+            }
+            for (int i = 0; i < leftList.size(); i++) {
+                if (!valuesEqual(leftList.get(i), rightList.get(i))) {
+                    return false;
+                }
+            }
+            return true;
         }
         return Objects.equals(left, right);
     }
@@ -402,7 +557,7 @@ public class DeviceShadow {
      * 解析或转换业务数据。
      */
     private void touch() {
-        updatedAt = System.currentTimeMillis();
+        updatedAt = Math.max(updatedAt, System.currentTimeMillis());
         version.incrementAndGet();
     }
 
@@ -410,7 +565,7 @@ public class DeviceShadow {
      * 解析或转换业务数据。
      */
     private void touchReportedState() {
-        updatedAt = System.currentTimeMillis();
+        updatedAt = Math.max(updatedAt, System.currentTimeMillis());
         version.incrementAndGet();
     }
 

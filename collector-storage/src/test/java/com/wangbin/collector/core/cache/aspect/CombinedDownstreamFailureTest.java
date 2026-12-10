@@ -874,7 +874,9 @@ class CombinedDownstreamFailureTest {
             properties.setRetryBackoffMs(100L);
             properties.setMaxRetryBackoffMs(500L);
             properties.setRetryJitterEnabled(false);
-            this.coordinator = new CloudOutboxCoordinator(repository, mock(ShadowManager.class), properties);
+            ShadowManager shadowManager = mock(ShadowManager.class);
+            when(shadowManager.isReliableCommitAvailable()).thenReturn(true);
+            this.coordinator = new CloudOutboxCoordinator(repository, shadowManager, properties, null);
             ReportConfigProvider configProvider = mock(ReportConfigProvider.class);
             when(configProvider.getConfig("gateway-1")).thenReturn(validConfig());
             this.service = new CloudOutboxService(repository, coordinator, reportManager, configProvider, properties);
@@ -1000,12 +1002,12 @@ class CombinedDownstreamFailureTest {
                 throw new RedisConnectionFailureException("cloud outbox redis unavailable");
             }
             message.setNextAttemptAt(leaseUntil);
-            return messages.computeIfAbsent(message.getMessageId(), ignored -> message);
+            return messages.computeIfAbsent(message.getMessageId(), ignored -> message.copyState()).copyState();
         }
 
         @Override
         public synchronized Optional<CloudOutboxMessage> find(String messageId) {
-            return Optional.ofNullable(messages.get(messageId));
+            return Optional.ofNullable(messages.get(messageId)).map(CloudOutboxMessage::copyState);
         }
 
         @Override
@@ -1018,24 +1020,31 @@ class CombinedDownstreamFailureTest {
                     .limit(limit)
                     .forEach(message -> {
                         message.setNextAttemptAt(leaseUntil);
-                        due.add(message);
+                        message.setRevision(message.getRevision() + 1);
+                        due.add(message.copyState());
                     });
             return due;
         }
 
         @Override
-        public synchronized void reschedule(CloudOutboxMessage message) {
-            messages.put(message.getMessageId(), message);
+        public synchronized boolean compareAndSet(CloudOutboxMessage expected, CloudOutboxMessage next) {
+            CloudOutboxMessage current = messages.get(expected.getMessageId());
+            if (current == null || current.getStatus() != expected.getStatus()
+                    || current.getRevision() != expected.getRevision()) return false;
+            next.setRevision(expected.getRevision() + 1);
+            messages.put(next.getMessageId(), next.copyState());
+            return true;
         }
 
         @Override
-        public synchronized boolean rescheduleIfPresent(CloudOutboxMessage message) {
-            return messages.replace(message.getMessageId(), message) != null;
-        }
-
-        @Override
-        public synchronized void complete(String messageId) {
-            messages.remove(messageId);
+        public synchronized boolean complete(CloudOutboxMessage expected, java.util.Set<String> deferredDevices) {
+            if (deferredDevices.stream().anyMatch(device -> !hasOtherPendingForDevice(device, expected.getMessageId()))) return false;
+            CloudOutboxMessage current = messages.get(expected.getMessageId());
+            if (current == null || current.getStatus() != CloudOutboxStatus.COMMITTING
+                    || expected.getStatus() != current.getStatus()
+                    || current.getRevision() != expected.getRevision()) return false;
+            messages.remove(expected.getMessageId());
+            return true;
         }
 
         @Override
@@ -1067,6 +1076,13 @@ class CombinedDownstreamFailureTest {
                     .anyMatch(commit -> localDeviceId.equals(commit.getLocalDeviceId()));
         }
 
+        @Override
+        public synchronized boolean hasOtherPendingForDevice(String localDeviceId, String messageId) {
+            return messages.values().stream()
+                    .filter(message -> !messageId.equals(message.getMessageId()))
+                    .anyMatch(message -> message.containsLocalDevice(localDeviceId));
+        }
+
         private void setStoreFailing(boolean failing) {
             storeFailing.set(failing);
         }
@@ -1083,7 +1099,7 @@ class CombinedDownstreamFailureTest {
         }
 
         private synchronized List<CloudOutboxMessage> messages() {
-            return List.copyOf(messages.values());
+            return messages.values().stream().map(CloudOutboxMessage::copyState).toList();
         }
 
         private long storeFailures() {

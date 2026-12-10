@@ -8,6 +8,7 @@ import com.wangbin.collector.core.config.persistence.ConnectionConfiguration;
 import com.wangbin.collector.core.config.persistence.DeviceConfiguration;
 import com.wangbin.collector.core.config.persistence.PointConfiguration;
 import com.wangbin.collector.core.config.persistence.StoredDeviceConfiguration;
+import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence.CurrentDevice;
 import com.wangbin.collector.core.config.store.LocalDeviceConfigStore;
 import com.wangbin.collector.core.report.validator.FieldUniquenessValidator;
 import org.junit.jupiter.api.Test;
@@ -51,6 +52,7 @@ class WangbinConfigManagerRecoveryTest {
         when(sync.loadAllDevices()).thenReturn(List.of());
         ReflectionTestUtils.setField(sync, "sourceVersion", "wangbin-source-v9");
         when(sync.getSourceVersion()).thenReturn("wangbin-source-v9");
+        doCallRealMethod().when(sync).readAuthority(any());
         var manager = new ConfigManager(sync, publisher, new FieldUniquenessValidator(), legacy);
         installBridge(manager, List.of(local), null);
         manager.init();
@@ -113,6 +115,7 @@ class WangbinConfigManagerRecoveryTest {
         remote.setDeviceName("远端同名配置");
         remote.setConfigSource("remote");
         when(sync.loadAllDevices()).thenReturn(List.of(remote));
+        doCallRealMethod().when(sync).readAuthority(any());
         var manager = new ConfigManager(sync, publisher, new FieldUniquenessValidator(), legacy);
         installBridge(manager, List.of(local), null);
         manager.init();
@@ -139,6 +142,8 @@ class WangbinConfigManagerRecoveryTest {
                 case "toRuntime" -> contexts.stream().filter(context -> context.getDeviceId().equals(
                         ((DeviceConfiguration) args[0]).deviceId())).findFirst().orElseThrow();
                 case "findDevice" -> stored.stream().filter(item -> item.configuration().deviceId().equals(args[0])).findFirst();
+                case "readCurrentDevice" -> contexts.stream().filter(context -> context.getDeviceId().equals(args[1]))
+                        .map(context -> new CurrentDevice(context, 77L, 0L)).findFirst();
                 case "existsDevice" -> stored.stream().anyMatch(item -> item.configuration().deviceId().equals(args[0]));
                 case "equivalent" -> equivalent((DeviceContext) args[0], (DeviceContext) args[1]);
                 case "toString" -> "wangbin恢复测试桥接";

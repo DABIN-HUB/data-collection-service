@@ -81,7 +81,9 @@ class DeviceBatchPlanner {
             allBatches.addAll(createSmartBatches(group, deviceId, performanceMonitor, protocol, addressingMode));
         }
 
-        allBatches = mergeSmallBatches(allBatches, 10, protocolBatchStrategy.maxMergedBatchSize(protocol));
+        int mergedLimit = Math.min(protocolBatchStrategy.maxBatchSize(protocol),
+                protocolBatchStrategy.maxMergedBatchSize(protocol));
+        allBatches = mergeSmallBatches(allBatches, 10, mergedLimit);
         log.debug("设备 {} 智能分组完成: {}点 -> {}批", deviceId, points.size(), allBatches.size());
         return allBatches;
     }
@@ -139,7 +141,7 @@ class DeviceBatchPlanner {
             return batches;
         }
 
-        int optimalBatchSize = getOptimalBatchSize(deviceId, performanceMonitor);
+        int optimalBatchSize = getOptimalBatchSize(deviceId, performanceMonitor, protocol);
         int addressGapThreshold = protocolBatchStrategy.addressGapThreshold(protocol);
         List<DataPoint> currentBatch = new ArrayList<>();
         String lastAddress = null;
@@ -205,7 +207,7 @@ class DeviceBatchPlanner {
         return finalBatches;
     }
 
-    private int getOptimalBatchSize(String deviceId, PerformanceMonitor performanceMonitor) {
+    private int getOptimalBatchSize(String deviceId, PerformanceMonitor performanceMonitor, String protocol) {
         try {
             DevicePerformance perf = performanceMonitor.devicePerformance.get(deviceId);
             if (perf != null) {
@@ -223,38 +225,12 @@ class DeviceBatchPlanner {
                     optimalSize = Math.max(10, optimalSize * 70 / 100);
                 }
 
-                DeviceInfo deviceInfo = configManager.getDevice(deviceId);
-                if (deviceInfo != null) {
-                    String protocol = deviceInfo.getProtocolType();
-                    if (protocol != null) {
-                        optimalSize = Math.min(optimalSize, getProtocolMaxBatchSize(protocol));
-                    }
-                }
-                return optimalSize;
+                return Math.max(1, Math.min(optimalSize, protocolBatchStrategy.maxBatchSize(protocol)));
             }
         } catch (Exception e) {
             log.warn("获取设备 {} 最优批量大小失败，使用默认值", deviceId, e);
         }
-        return getDefaultBatchSizeByProtocol(deviceId);
-    }
-
-    private int getDefaultBatchSizeByProtocol(String deviceId) {
-        try {
-            DeviceInfo deviceInfo = configManager.getDevice(deviceId);
-            if (deviceInfo != null) {
-                String protocol = deviceInfo.getProtocolType();
-                if (protocol != null) {
-                    return protocolBatchStrategy.defaultBatchSize(protocol);
-                }
-            }
-        } catch (Exception e) {
-            log.warn("获取设备 {} 协议类型失败，使用默认批量大小", deviceId, e);
-        }
-        return protocolBatchStrategy.defaultBatchSize(null);
-    }
-
-    private int getProtocolMaxBatchSize(String protocol) {
-        return protocolBatchStrategy.maxBatchSize(protocol);
+        return protocolBatchStrategy.defaultBatchSize(protocol);
     }
 
     private ToLongFunction<DataPoint> buildCollectionIntervalResolver(String deviceId, DeviceInfo deviceInfo) {

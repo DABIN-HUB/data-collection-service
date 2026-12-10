@@ -4,9 +4,7 @@
       <div>
         <div class="realtime-title-line">
           <h1>实时数据查询</h1>
-          <span class="realtime-heading-badge">实时采集链路</span>
         </div>
-        <p>设备健康与点位质量分开展示</p>
       </div>
       <div class="realtime-heading-actions">
         <button type="button" :disabled="loading" @click="refreshRealtime">立即刷新</button>
@@ -43,14 +41,14 @@
           <button type="button" class="realtime-auto" :class="{ 'is-active': realtimeAuto }" :aria-pressed="realtimeAuto" @click="realtimeAuto = !realtimeAuto">
             <span class="realtime-toggle-track" aria-hidden="true"><i></i></span>自动刷新
           </button>
-          <small>默认间隔 5 秒</small>
+          <small>每 5 秒</small>
         </div>
       </div>
 
       <div v-if="realtimeError" class="realtime-notice realtime-notice-error" role="alert">
         <strong>实时数据刷新失败</strong>
         <span>{{ realtimeError }}</span>
-        <span>{{ realtimeRows.length || deviceHealthSnapshot || allDeviceHealth.length ? '保留最近一次成功快照，当前刷新未提交新数据。' : '尚无可显示的成功快照，请检查服务后立即刷新。' }}</span>
+        <span>{{ realtimeRows.length || deviceHealthSnapshot || allDeviceHealth.length ? '显示上次数据' : '请检查服务后重试' }}</span>
       </div>
       <div v-else-if="loading" class="realtime-notice" role="status">
         <template v-if="realtimeRows.length || deviceHealthSnapshot || allDeviceHealth.length || realtimeDeltaState.cursor">
@@ -62,7 +60,7 @@
         等待实时数据完整快照，记录数暂未知。
       </div>
       <div v-else-if="realtimeSummary.bad > 0" class="realtime-notice realtime-notice-warning">
-        部分点位存在异常、未知状态或旧值；下方保留原值、质量与状态说明。此状态不表示查询请求失败。
+        部分点位异常、未知或仍显示旧值，详情见表格。
       </div>
 
       <div v-if="realtimeDeviceId && deviceHealthSnapshot?.deviceHealth" class="realtime-health-strip">
@@ -171,7 +169,6 @@
         <div v-else class="realtime-empty" role="status">
           <template v-if="realtimeError">
             <strong>实时数据暂不可用</strong>
-            <p>请求失败，无法显示当前记录及最近完整健康快照。</p>
           </template>
           <template v-else-if="!realtimeRows.length && !deviceHealthSnapshot && !allDeviceHealth.length && !realtimeDeltaState.cursor">
             <strong>{{ loading ? '正在加载点位数据' : '等待点位数据' }}</strong>
@@ -179,11 +176,9 @@
           </template>
           <template v-else-if="realtimeKeyword.trim()">
             <strong>没有匹配的点位</strong>
-            <p>可调整名称、编码或地址关键词，查看当前设备的实时记录。</p>
           </template>
           <template v-else>
             <strong>当前没有实时记录</strong>
-            <p>选择“全部设备”可聚合查看所有设备实时数据，也可选择单设备过滤。</p>
           </template>
         </div>
         <div class="realtime-pagination">
@@ -194,7 +189,6 @@
             <template v-else>
               <span>共 {{ realtimePageWindow.total }} 条</span>
               <small v-if="realtimePageWindow.total > 0">显示 {{ realtimePageWindow.startIndex }}–{{ realtimePageWindow.endIndex }} 条</small>
-              <small v-else>当前没有可分页的数据</small>
             </template>
           </div>
           <div class="realtime-page-actions">
@@ -213,14 +207,13 @@
 
       <div class="realtime-source-context" role="note">
         <strong>实时读取来源</strong>
-        <p>完整快照 / 增量轮询；设备健康来自最近完整快照，不能用点位质量代替。当前页面不宣称 WebSocket 可用。</p>
+        <p>完整快照 / 增量轮询；设备健康以最近完整快照为准。</p>
         <span>范围：{{ realtimeDeviceId ? deviceDisplayName(realtimeDeviceId) : '全部设备' }} · 自动刷新{{ realtimeAuto ? '开启' : '关闭' }}</span>
       </div>
 
       <details class="realtime-panel realtime-single-panel" aria-labelledby="realtime-single-title" :aria-busy="singleLoading" :open="singleLoading || Boolean(realtimeSingleResult) || Boolean(singleRealtimeError)">
         <summary class="realtime-panel-head">
           <h2 id="realtime-single-title">单点实时查询</h2>
-          <span>按稳定 pointId / 点位编码查询</span>
         </summary>
         <div class="realtime-single-body">
           <div class="realtime-single-form">

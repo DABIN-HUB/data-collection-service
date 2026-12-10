@@ -15,7 +15,7 @@ public class Iec61850ProtocolDescriptorProvider implements ProtocolDescriptorPro
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("IEC61850", "IEC 61850",
+        registry.registerPrimary(new ProtocolBatchPolicy(50, 100, 100, 50), registry.descriptor("IEC61850", "IEC 61850",
                 "IEC61850 MMS collection.",
                 List.of("IEC_61850"), Iec61850Collector.class, "IEC61850", 102,
                 ProtocolAddressingMode.SYMBOLIC,

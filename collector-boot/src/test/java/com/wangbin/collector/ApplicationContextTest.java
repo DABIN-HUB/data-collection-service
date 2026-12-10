@@ -6,6 +6,11 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.context.ApplicationContext;
+import com.wangbin.collector.core.report.service.CacheReportService;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -35,7 +40,16 @@ class ApplicationContextTest {
     }
 
     @Test
-    void contextShouldStart() {
+    void contextShouldStart(ApplicationContext context) {
+        CacheReportService facade = context.getBean(CacheReportService.class);
+        Object ingress = context.getBean("cloudReportIngress");
+        Object flush = context.getBean("cloudFlushCoordinator");
+        Object delivery = context.getBean("cloudDeliveryCoordinator");
+        assertSame(ingress, ReflectionTestUtils.getField(facade, "ingress"));
+        assertSame(flush, ReflectionTestUtils.getField(facade, "flush"));
+        assertSame(ingress, ReflectionTestUtils.getField(flush, "ingress"));
+        assertSame(delivery, ReflectionTestUtils.getField(flush, "delivery"));
+        assertSame(delivery, ReflectionTestUtils.getField(ingress, "delivery"));
         Path database = directory.resolve("sqlite/collector.db");
         if (!Files.isRegularFile(database)) {
             throw new AssertionError("测试专用 SQLite 数据库未由应用初始化: " + database);

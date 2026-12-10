@@ -5,6 +5,9 @@ import com.wangbin.collector.common.domain.entity.DeviceConnection;
 import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.common.web.result.ApiResult;
 import com.wangbin.collector.core.config.CollectorProperties;
+import com.wangbin.collector.core.config.model.ConfigLoadResult;
+
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.web.client.RestTemplateBuilder;
@@ -17,12 +20,12 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.HttpClientErrorException;
 
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * 通过远程配置接口加载设备、点位和连接配置。
@@ -37,6 +40,7 @@ public class RemoteConfigLoader implements ConfigLoader {
 
     private final CollectorProperties.ConfigConfig configProperties;
     private final RestTemplate restTemplate;
+    private final RemoteConfigSnapshotDecoder snapshotDecoder = new RemoteConfigSnapshotDecoder();
 
     /**
      * 创建远程配置加载器并设置接口调用超时。
@@ -51,6 +55,30 @@ public class RemoteConfigLoader implements ConfigLoader {
     }
 
     /**
+     * 加载同一事务生成的远端版本化全量快照；旧的设备、连接、点位分请求仅保留兼容 API。
+     */
+    @Override
+    public ConfigLoadResult loadSnapshotResult() {
+        String url = configProperties.getYunUrl() + "/iot/collector/config/snapshot/"
+                + configProperties.getServiceId();
+        try {
+            ResponseEntity<ApiResult<JsonNode>> response = restTemplate.exchange(
+                    url, HttpMethod.GET, createAuthRequest(), new ParameterizedTypeReference<>() {
+                    });
+            JsonNode data = readSuccessfulData(response, "配置全量快照");
+            RemoteConfigSnapshotDecoder.DecodedSnapshot decoded = snapshotDecoder.decode(
+                    data, configProperties.getServiceId());
+            return ConfigLoadResult.success(decoded.snapshot(), decoded.sourceVersion(), decoded.snapshotVersion());
+        } catch (ResourceAccessException exception) {
+            return ConfigLoadResult.failed("远端配置服务不可达");
+        } catch (Exception exception) {
+            String message = exception instanceof ConfigLoadException configLoadException
+                    ? configLoadException.getMessage() : "加载远端配置全量快照失败";
+            return ConfigLoadResult.rejected(message);
+        }
+    }
+
+    /**
      * 加载全部远程设备配置。
      */
     @Override
@@ -60,11 +88,7 @@ public class RemoteConfigLoader implements ConfigLoader {
             ResponseEntity<ApiResult<List<DeviceInfo>>> response = restTemplate.exchange(
                     url, HttpMethod.GET, createAuthRequest(), new ParameterizedTypeReference<>() {
                     });
-            if (response.getStatusCode() == HttpStatus.OK && response.getBody() != null) {
-                List<DeviceInfo> devices = response.getBody().getData();
-                return devices != null ? devices : Collections.emptyList();
-            }
-            throw new ConfigLoadException("远程设备配置响应异常，状态码: " + response.getStatusCode());
+            return readRequiredList(response, "设备列表");
         } catch (Exception exception) {
             if (exception instanceof ConfigLoadException configLoadException) {
                 throw configLoadException;
@@ -83,11 +107,7 @@ public class RemoteConfigLoader implements ConfigLoader {
             ResponseEntity<ApiResult<DeviceInfo>> response = restTemplate.exchange(
                     url, HttpMethod.GET, createAuthRequest(), new ParameterizedTypeReference<>() {
                     });
-            if (response.getStatusCode() == HttpStatus.OK && response.getBody() != null) {
-                return response.getBody().getData();
-            }
-            throw new ConfigLoadException("远程设备配置响应异常，设备=" + deviceId
-                    + "，状态码=" + response.getStatusCode());
+            return readSuccessfulData(response, "设备=" + deviceId);
         } catch (HttpClientErrorException.NotFound exception) {
             return null;
         } catch (Exception exception) {
@@ -108,12 +128,7 @@ public class RemoteConfigLoader implements ConfigLoader {
             ResponseEntity<ApiResult<List<DataPoint>>> response = restTemplate.exchange(
                     url, HttpMethod.GET, createAuthRequest(), new ParameterizedTypeReference<>() {
                     });
-            if (response.getStatusCode() == HttpStatus.OK && response.getBody() != null) {
-                List<DataPoint> points = response.getBody().getData();
-                return points != null ? points : Collections.emptyList();
-            }
-            throw new ConfigLoadException("远程点位配置响应异常，设备=" + deviceId
-                    + "，状态码=" + response.getStatusCode());
+            return readRequiredList(response, "点位列表，设备=" + deviceId);
         } catch (Exception exception) {
             if (exception instanceof ConfigLoadException configLoadException) {
                 throw configLoadException;
@@ -132,17 +147,34 @@ public class RemoteConfigLoader implements ConfigLoader {
             ResponseEntity<ApiResult<DeviceConnection>> response = restTemplate.exchange(
                     url, HttpMethod.GET, createAuthRequest(), new ParameterizedTypeReference<>() {
                     });
-            if (response.getStatusCode() == HttpStatus.OK) {
-                return Objects.requireNonNull(response.getBody()).getData();
-            }
-            throw new ConfigLoadException("远程连接配置响应异常，设备=" + deviceId
-                    + "，状态码=" + response.getStatusCode());
+            return readSuccessfulData(response, "连接，设备=" + deviceId);
         } catch (Exception exception) {
             if (exception instanceof ConfigLoadException configLoadException) {
                 throw configLoadException;
             }
             throw new ConfigLoadException("加载远程连接配置失败，设备=" + deviceId, exception);
         }
+    }
+
+    /** 只有显式数组才能表示列表结果；缺失数据不能当作空清单应用。 */
+    private static <T> List<T> readRequiredList(ResponseEntity<ApiResult<List<T>>> response, String resource) {
+        List<T> data = readSuccessfulData(response, resource);
+        if (data == null) {
+            throw new ConfigLoadException("远程配置响应缺少列表数据：" + resource);
+        }
+        return data;
+    }
+
+    /** HTTP 成功不表示业务成功，不把上游响应内容写入异常。 */
+    private static <T> T readSuccessfulData(ResponseEntity<ApiResult<T>> response, String resource) {
+        ApiResult<T> body = response.getBody();
+        if (response.getStatusCode() != HttpStatus.OK || body == null) {
+            throw new ConfigLoadException("远程配置响应异常：" + resource + "，HTTP 状态=" + response.getStatusCode());
+        }
+        if (!body.isSuccess()) {
+            throw new ConfigLoadException("远程配置接口返回业务失败：" + resource);
+        }
+        return body.getData();
     }
 
     /**

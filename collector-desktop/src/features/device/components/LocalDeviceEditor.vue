@@ -16,7 +16,7 @@
       <header class="local-editor-title">
         <div class="local-title-copy">
           <div class="local-title-line"><span class="device-symbol"><LocalDeviceEditorIcon name="device" /></span><h3 id="localEditorTitle">{{ editingDeviceId ? "编辑本地临时设备" : "新增本地临时设备" }}</h3><span class="pill">本地临时配置</span></div>
-          <p>配置通信、点位及上报，一次保存完整设备配置。</p>
+
         </div>
         <div class="local-editor-title-actions">
           <div class="local-editor-stats">

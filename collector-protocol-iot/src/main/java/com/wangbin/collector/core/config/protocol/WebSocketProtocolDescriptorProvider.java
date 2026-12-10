@@ -15,7 +15,7 @@ public class WebSocketProtocolDescriptorProvider implements ProtocolDescriptorPr
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("WEBSOCKET", "WebSocket",
+        registry.registerPrimary(new ProtocolBatchPolicy(30, 50, 50, 50), registry.descriptor("WEBSOCKET", "WebSocket",
                 "WebSocket collection protocol.",
                 List.of("WEBSOCKET_SSL"), WebSocketCollector.class, "WEBSOCKET", 80,
                 ProtocolAddressingMode.SYMBOLIC,

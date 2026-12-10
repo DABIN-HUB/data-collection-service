@@ -16,7 +16,7 @@ public class OpcDaProtocolDescriptorProvider implements ProtocolDescriptorProvid
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("OPC_DA", "OPC DA",
+        registry.registerPrimary(new ProtocolBatchPolicy(50, 100, 100, 50), registry.descriptor("OPC_DA", "OPC DA",
                 "OPC DA access through local or bridge mode.",
                 List.of(), OpcDaCollector.class, "OPC_DA", null,
                 ProtocolAddressingMode.SYMBOLIC,

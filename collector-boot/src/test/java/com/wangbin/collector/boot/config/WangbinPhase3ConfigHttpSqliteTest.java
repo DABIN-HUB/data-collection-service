@@ -9,6 +9,7 @@ import com.wangbin.collector.api.exception.ConfigApiExceptionHandler;
 import com.wangbin.collector.common.domain.entity.*;
 import com.wangbin.collector.config.sqlite.codec.ConfigurationJsonCodec;
 import com.wangbin.collector.config.sqlite.database.SqliteDatabase;
+import com.wangbin.collector.config.sqlite.runtime.WangbinSqliteLocalConfigurationPersistence;
 import com.wangbin.collector.config.sqlite.service.impl.SqliteConfigServiceImpl;
 import com.wangbin.collector.config.sqlite.store.SqliteConfigurationStore;
 import com.wangbin.collector.core.collector.CollectionService;
@@ -16,8 +17,12 @@ import com.wangbin.collector.core.collector.runtime.PointRuntimeStateService;
 import com.wangbin.collector.core.collector.scheduler.DeviceLifecycleCoordinator;
 import com.wangbin.collector.core.config.CollectorProperties;
 import com.wangbin.collector.core.config.loader.FileConfigLoader;
+import com.wangbin.collector.core.config.loader.RemoteConfigLoader;
 import com.wangbin.collector.core.config.manager.ConfigManager;
 import com.wangbin.collector.core.config.manager.ConfigSyncService;
+import com.wangbin.collector.core.config.model.ConfigLoadResult;
+import com.wangbin.collector.core.config.model.ConfigSnapshot;
+import com.wangbin.collector.core.config.model.ConfigUpdateEvent;
 import com.wangbin.collector.core.config.model.DeviceContext;
 import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence;
 import com.wangbin.collector.core.config.persistence.SqliteConfigService;
@@ -32,6 +37,7 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.boot.autoconfigure.security.servlet.SecurityAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.client.RestTemplateBuilder;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.context.annotation.Import;
@@ -58,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -81,6 +88,70 @@ class WangbinPhase3ConfigHttpSqliteTest {
     @EnableAutoConfiguration(exclude = {DataSourceAutoConfiguration.class, SecurityAutoConfiguration.class})
     @Import({ConfigController.class, ConfigApiExceptionHandler.class})
     static class IsolatedHttpApp { }
+
+    @Test
+    void actualLoopbackSyncStatusSeparatesCommitAndApplicationForSameRevision() throws Exception {
+        try (var store = SqliteConfigurationStore.createNew(directory.resolve("private/collector.db"), 1000)) {
+            var bridge = new WangbinSqliteLocalConfigurationPersistence(store);
+            var properties = new CollectorProperties();
+            properties.getConfig().setServiceId("status-sample");
+            properties.getConfig().setTenantId("7");
+            var device = configuration("status-device", "not-in-status-point");
+            device.getDeviceInfo().setRemark("not-in-status-body");
+            var snapshot = new ConfigSnapshot(Map.of(device.getDeviceId(), device.getDeviceInfo()),
+                    Map.of(device.getDeviceId(), device.getDataPoints()),
+                    Map.of(device.getDeviceId(), device.getConnectionConfig()));
+            var loader = new RemoteConfigLoader(new RestTemplateBuilder(), properties) {
+                @Override public ConfigLoadResult loadSnapshotResult() {
+                    return ConfigLoadResult.success(snapshot, "sample-v1", 1L);
+                }
+            };
+            var beans = new StaticListableBeanFactory(Map.of("persistence", bridge));
+            var sync = new ConfigSyncService(loader, Runnable::run, properties,
+                    beans.getBeanProvider(WangbinLocalConfigurationPersistence.class));
+            var event = new AtomicReference<ConfigUpdateEvent>();
+            sync.registerConfigListener(event::set);
+            var application = service(manager(store, bridge), mock(CollectionService.class), sync);
+            try (var server = new SpringApplicationBuilder(IsolatedHttpApp.class)
+                    .web(WebApplicationType.SERVLET)
+                    .properties("server.address=127.0.0.1", "server.port=0", "spring.jmx.enabled=false",
+                            "spring.main.banner-mode=off", "spring.config.location=optional:classpath:/stage3-isolated-no-config.yml")
+                    .initializers(context -> context.getBeanFactory().registerSingleton("configConsoleApplicationService", application))
+                    .run()) {
+                var web = (ServletWebServerApplicationContext) server;
+                URI statusUrl = URI.create("http://127.0.0.1:" + web.getWebServer().getPort()
+                        + web.getServletContext().getContextPath() + "/api/config/sync/status");
+                HttpClient client = HttpClient.newHttpClient();
+                sync.syncAllConfig();
+                long durableRevision = store.currentRevision();
+                assertEquals(1L, bridge.readRemoteCurrent(sync.getSourceScope()).orElseThrow().sourceRevision());
+                assertNotNull(event.get());
+                var pending = http(client, statusUrl, "GET", null, 200).path("data");
+                assertEquals("status-sample", pending.path("serviceId").asText());
+                assertEquals("sample-v1", pending.path("sourceVersion").asText());
+                assertTrue(pending.path("lastSyncTime").asLong() > 0);
+                assertEquals(1, pending.path("listenerCount").asInt());
+                assertEquals(1, pending.path("snapshotDeviceCount").asInt());
+                assertEquals("COMMITTED", pending.path("commitStatus").asText());
+                assertEquals("PENDING", pending.path("applicationStatus").asText());
+                assertEquals(1, pending.path("applicationPendingCount").asInt());
+                sync.recordApplicationResult(event.get(), "FAILED", 5L, 11L, "配置重启失败");
+                var failed = http(client, statusUrl, "GET", null, 200).path("data");
+                assertEquals("COMMITTED", failed.path("commitStatus").asText());
+                assertEquals("FAILED", failed.path("applicationStatus").asText());
+                assertEquals(1L, failed.path("sourceRevision").asLong());
+                assertEquals(1L, failed.path("applicationRevision").asLong());
+                assertEquals(1, failed.path("applicationFailedCount").asInt());
+                var target = failed.path("applicationTargets").get(0);
+                assertEquals("status-device", target.path("deviceId").asText());
+                assertEquals(1L, target.path("sourceRevision").asLong());
+                assertEquals(5L, target.path("generation").asLong());
+                assertEquals(11L, target.path("intentRevision").asLong());
+                assertFalse(failed.toString().contains("not-in-status-"));
+                assertEquals(durableRevision, store.currentRevision());
+            }
+        }
+    }
 
     @Test
     void actualLoopbackHttpDeliversCommittedReceiptAndStaleRevisionConflict() throws Exception {
@@ -208,7 +279,8 @@ class WangbinPhase3ConfigHttpSqliteTest {
                     .initializers(context -> context.getBeanFactory().registerSingleton("configConsoleApplicationService", application))
                     .run()) {
                 int port = ((ServletWebServerApplicationContext) server).getWebServer().getPort();
-                URI base = URI.create("http://127.0.0.1:" + port + "/api/config/local/device/");
+                String contextPath = ((ServletWebServerApplicationContext) server).getServletContext().getContextPath();
+                URI base = URI.create("http://127.0.0.1:" + port + contextPath + "/api/config/local/device/");
                 HttpClient client = HttpClient.newHttpClient();
                 JsonNode stale = http(client, URI.create(base + "a?baseRevision=" + oldA), "DELETE", null, 409);
                 assertEquals("CONFIG_PERSISTENCE_CONFLICT", stale.path("machineCode").asText());
@@ -638,10 +710,14 @@ class WangbinPhase3ConfigHttpSqliteTest {
     }
 
     private ConfigConsoleApplicationService service(ConfigManager manager, CollectionService collection) {
+        return service(manager, collection, mock(ConfigSyncService.class));
+    }
+
+    private ConfigConsoleApplicationService service(ConfigManager manager, CollectionService collection, ConfigSyncService sync) {
         var sanitizer = new SensitiveConfigSanitizer();
         var local = new LocalDeviceConfigApplicationService(manager, collection, mock(DeviceLifecycleCoordinator.class));
         var exchange = new ConfigImportExportApplicationService(manager, collection, sanitizer);
-        return new ConfigConsoleApplicationService(manager, mock(ConfigSyncService.class), sanitizer,
+        return new ConfigConsoleApplicationService(manager, sync, sanitizer,
                 mock(PointRuntimeStateService.class), local, exchange, new ConfigDiffCalculator());
     }
 

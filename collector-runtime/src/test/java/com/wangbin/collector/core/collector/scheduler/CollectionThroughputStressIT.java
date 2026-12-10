@@ -103,7 +103,7 @@ class CollectionThroughputStressIT {
             CollectionTaskGuard collectionTaskGuard = new CollectionTaskGuard();
             SchedulerRuntimeState runtimeState = new SchedulerRuntimeState();
             PerformanceMonitor performanceMonitor = new PerformanceMonitor();
-            ProtocolBatchStrategy protocolBatchStrategy = new ProtocolBatchStrategy();
+            ProtocolBatchStrategy protocolBatchStrategy = new ProtocolBatchStrategy(ProtocolDescriptorTestProviders.registry());
             PointRuntimeStateService pointRuntimeStateService = new PointRuntimeStateService();
             DeviceBatchPlanner batchPlanner = new DeviceBatchPlanner(
                     configManager,

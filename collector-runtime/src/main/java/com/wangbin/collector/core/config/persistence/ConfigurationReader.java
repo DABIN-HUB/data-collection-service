@@ -19,6 +19,8 @@ public interface ConfigurationReader {
     /** 按来源、快照身份和远端版本联合定位，历史版本互不覆盖。 */
     Optional<RemoteSnapshot> findRemoteSnapshot(String source, String snapshotId, String sourceVersion);
     List<RemoteSnapshot> listRemoteSnapshots(String source);
+    /** 只检查来源 current 的持久写入修订，不读取快照配置 JSON。没有 current 返回零。 */
+    long latestRemoteWriteRevision(String source, String snapshotId);
     /** 未发生变更时为零；普通读取返回已提交最大修订，事务读取还包含本事务待提交修订。 */
     long currentRevision();
     /** 按修订升序返回严格大于 afterRevision 的记录；游标非负，limit 必须为正数。 */

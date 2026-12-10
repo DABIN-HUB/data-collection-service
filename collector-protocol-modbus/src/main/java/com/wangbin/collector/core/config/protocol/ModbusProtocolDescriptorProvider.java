@@ -22,7 +22,7 @@ public class ModbusProtocolDescriptorProvider implements ProtocolDescriptorProvi
      */
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("MODBUS_TCP", "Modbus TCP",
+        registry.registerPrimary(new ProtocolBatchPolicy(125, 125, 125, 50), registry.descriptor("MODBUS_TCP", "Modbus TCP",
                 "Modbus TCP register polling over Ethernet.",
                 List.of(), Plc4xModbusTcpCollector.class, "MODBUS_TCP", 502, ProtocolAddressingMode.NUMERIC,
                 true, true, false,
@@ -51,7 +51,7 @@ public class ModbusProtocolDescriptorProvider implements ProtocolDescriptorProvi
                 .withSchema(modbusDataTypes(), ProtocolTypeMode.PLATFORM_ONLY, "dataType",
                         PlatformDataTypeMode.REQUIRED, false, null, null, Collections.emptyList(),
                         modbusPointFields(registry)));
-        registry.registerPrimary(registry.descriptor("MODBUS_RTU", "Modbus RTU",
+        registry.registerPrimary(new ProtocolBatchPolicy(125, 125, 125, 50), registry.descriptor("MODBUS_RTU", "Modbus RTU",
                 "Modbus serial line collection.",
                 List.of("MODBUS_ASCII"), Plc4xModbusRtuCollector.class, "MODBUS_RTU", null,
                 ProtocolAddressingMode.NUMERIC,

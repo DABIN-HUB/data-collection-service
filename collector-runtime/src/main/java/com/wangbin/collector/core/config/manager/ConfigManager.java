@@ -18,6 +18,9 @@ import com.wangbin.collector.core.config.persistence.WangbinConfigurationPersist
 import com.wangbin.collector.core.config.persistence.WangbinConfigurationPersistenceException.Outcome;
 import java.util.function.Supplier;
 import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence;
+import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence.CurrentDetail;
+import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence.CurrentDevice;
+import com.wangbin.collector.core.config.persistence.WangbinLocalConfigurationPersistence.CurrentList;
 import com.wangbin.collector.core.config.store.LocalDeviceConfigStore;
 import com.wangbin.collector.core.config.security.SensitiveConfigSanitizer;
 import com.wangbin.collector.core.config.validator.ProtocolConnectionValidator;
@@ -51,6 +54,9 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 public class ConfigManager {
 
     public static final String CONFIG_SOURCE_LOCAL = "local";
+    public static final String CONFIG_SOURCE_REMOTE = "remote";
+    public static final String LOCAL_SOURCE_SCOPE = "local:default";
+    public static final String REMOTE_SOURCE_SCOPE_PREFIX = "remote:";
     public static final String CONFIG_SOURCE_KEY = "configSource";
     public static final String TEMPORARY_CONFIG_KEY = "temporaryConfig";
 
@@ -157,7 +163,6 @@ public class ConfigManager {
                     isLocalTemporaryDeviceInfo(cached)
                             || localConfigurationRevisions.containsKey(deviceId)
                             || localRecoveryRequired.contains(deviceId),
-                    cached != null && !isLocalTemporaryDeviceInfo(cached),
                     localRecoveryRequired.contains(deviceId));
         } finally {
             lock.readLock().unlock();
@@ -165,10 +170,11 @@ public class ConfigManager {
     }
 
     private WangbinConfigurationPersistenceException localConfigurationUnavailable(String deviceId) {
-        return new WangbinConfigurationPersistenceException(Outcome.CONFIGURATION_UNAVAILABLE, List.of(deviceId));
+        return new WangbinConfigurationPersistenceException(Outcome.CONFIGURATION_UNAVAILABLE,
+                deviceId == null ? List.of() : List.of(deviceId));
     }
 
-    private record LocalRuntimeState(boolean local, boolean cachedRemote, boolean recoveryRequired) {
+    private record LocalRuntimeState(boolean local, boolean recoveryRequired) {
     }
 
     private record LocalRuntimeGeneration(long generation, boolean active) {
@@ -235,7 +241,7 @@ public class ConfigManager {
                 versions.put(id, version);
                 results.put(id, new DeviceConfigCommitResult(id, version, version,
                         candidate == null ? 0 : candidate.getDataPoints().size(),
-                        localConfigurationRevisions.getOrDefault(id, 0L)));
+                        localConfigurationRevisions.getOrDefault(id, 0L), false));
                 expectedRevisions.put(id, submittedRevisions.getOrDefault(id,
                         localConfigurationRevisions.getOrDefault(id, 0L)));
                 if (sameDeviceConfiguration(before, candidate)) continue;
@@ -307,7 +313,7 @@ public class ConfigManager {
                 for (String id : ids) {
                     DeviceConfigCommitResult unchanged = results.get(id);
                     results.put(id, new DeviceConfigCommitResult(id, unchanged.previousVersion(),
-                            unchanged.configVersion(), unchanged.pointCount(), expectedRevisions.get(id)));
+                            unchanged.configVersion(), unchanged.pointCount(), expectedRevisions.get(id), false));
                 }
                 return results;
             }
@@ -328,14 +334,14 @@ public class ConfigManager {
                 if (!changes.containsKey(id)) {
                     DeviceConfigCommitResult unchanged = results.get(id);
                     results.put(id, new DeviceConfigCommitResult(id, unchanged.previousVersion(),
-                            unchanged.configVersion(), unchanged.pointCount(), expectedRevisions.get(id)));
+                            unchanged.configVersion(), unchanged.pointCount(), expectedRevisions.get(id), false));
                     continue;
                 }
                 DeviceContext candidate = changes.get(id);
                 results.put(id, new DeviceConfigCommitResult(id, versions.get(id),
                         deviceConfigVersions.getOrDefault(id, versions.get(id)),
                         candidate == null ? 0 : candidate.getDataPoints().size(),
-                        candidate == null ? 0L : committedRevisions.get(id)));
+                        candidate == null ? 0L : committedRevisions.get(id), true));
             }
             return results;
         } catch (RuntimeException failure) {
@@ -558,9 +564,9 @@ public class ConfigManager {
     public void init() {
         log.info("配置管理器初始化开始...");
         if (isSqlitePersistenceEnabled()) {
-            // SQLite 是配置权威源，但启动时不把全库配置安装进运行缓存；数据库身份、Schema
-            // 和可用性已由 WangbinConfigSqliteConfiguration 在创建仓储前完成校验。
-            log.info("SQLite配置权威已就绪，跳过本地设备全量运行配置恢复");
+            // SQLite 是配置权威源；启动只校验存储可用性，不把配置安装到运行缓存。
+            // 配置页面直接读取 SQLite，显式 START 再按 deviceId 读取并安装运行投影。
+            log.info("SQLite配置权威已就绪，跳过配置全量运行缓存恢复");
         } else {
             restorePersistedLocalTemporaryContexts();
             loadAllConfig();
@@ -570,8 +576,8 @@ public class ConfigManager {
     }
 
     /**
-     * 在 ConfigManager 锁外按设备 ID读取 SQLite 启动配置；远端设备返回 null。
-     * 已确认属于本地设备但数据库缺失、读取失败或校验失败时必须封闭启动。
+     * 在 ConfigManager 锁外按设备 ID读取 SQLite 启动配置；本地与远端 current 均从 SQLite 读取。
+     * 数据库缺失、读取失败或校验失败时必须封闭启动，不回退远端网络或旧缓存。
      */
     public LocalStartConfiguration loadLocalStartConfiguration(String deviceId) {
         Objects.requireNonNull(deviceId, "设备ID不能为空");
@@ -580,33 +586,17 @@ public class ConfigManager {
         LocalRuntimeState state = snapshotLocalRuntimeState(deviceId);
         if (state.recoveryRequired()) throw localConfigurationUnavailable(deviceId);
 
-        Optional<StoredDeviceConfiguration> stored;
         try {
-            // SQLite 读取和配置转换故意不持有 ConfigManager 锁，停止操作可以同时使启动代次失效。
-            stored = localConfigurationPersistence.findDevice(deviceId);
-            if (stored == null) throw new IllegalStateException("SQLite设备读取结果为空");
-        } catch (RuntimeException readFailure) {
-            if (state.cachedRemote() && !state.local()) return null;
-            throw localConfigurationUnavailable(deviceId);
-        }
-        if (stored.isEmpty()) {
-            if (state.local()) throw localConfigurationUnavailable(deviceId);
-            return null;
-        }
-
-        try {
-            StoredDeviceConfiguration item = stored.get();
-            DeviceConfiguration configuration = item.configuration();
-            if (!deviceId.equals(configuration.deviceId())) {
-                throw new IllegalArgumentException("SQLite设备身份不一致");
+            // SQLite 读取不持有运行锁，使并发 STOP 可以取消原启动代次。
+            CurrentDevice current = readPersistedCurrent(deviceId, CurrentDetail.START);
+            if (current == null) {
+                if (state.local() || configSyncService.usesSqliteRemoteCurrent()) {
+                    throw localConfigurationUnavailable(deviceId);
+                }
+                return null;
             }
-            DeviceContext candidate = localConfigurationPersistence.toRuntime(configuration);
-            if (candidate == null || !deviceId.equals(candidate.getDeviceId())
-                    || !isLocalTemporaryDeviceInfo(candidate.getDeviceInfo())) {
-                throw new IllegalArgumentException("SQLite本地设备来源不合法");
-            }
-            validateRestoredDeviceContext(deviceId, candidate);
-            return new LocalStartConfiguration(candidate, item.revision());
+            validateRestoredDeviceContext(deviceId, current.context());
+            return new LocalStartConfiguration(current.context(), current.deviceRevision(), current.sourceRevision());
         } catch (RuntimeException invalidConfiguration) {
             // 不传播协议校验器或 codec 的原始消息，避免把敏感配置带出启动失败路径。
             throw localConfigurationUnavailable(deviceId);
@@ -641,28 +631,34 @@ public class ConfigManager {
             if (loaded == null) throw localConfigurationUnavailable(deviceId);
             DeviceContext installed = DeviceContext.of(loaded.getDeviceInfo(), loaded.getConnectionConfig(),
                     loaded.getDataPoints());
-            if (!deviceId.equals(installed.getDeviceId())
-                    || !isLocalTemporaryDeviceInfo(installed.getDeviceInfo())) {
-                throw localConfigurationUnavailable(deviceId);
-            }
+            CurrentDevice current = readPersistedCurrent(deviceId, CurrentDetail.START);
+            if (current == null || !deviceId.equals(installed.getDeviceId())
+                    || current.deviceRevision() != candidate.persistedRevision()
+                    || current.sourceRevision() != candidate.sourceRevision()
+                    || !Objects.equals(current.context().getDeviceInfo().getSourceScope(), installed.getDeviceInfo().getSourceScope())) return false;
             validateRestoredDeviceContext(deviceId, installed);
 
             DeviceContext previous = deviceContextCache.get(deviceId);
-            boolean sameLocalConfiguration = previous != null
-                    && isLocalTemporaryDeviceInfo(previous.getDeviceInfo())
+            boolean samePersistedConfiguration = previous != null
+                    && isPersistedDeviceInfo(previous.getDeviceInfo())
                     && sameDeviceConfiguration(previous, installed);
             Long previousVersion = deviceConfigVersions.get(deviceId);
             boolean revisionChanged = !Objects.equals(currentRevision, candidate.persistedRevision());
 
-            // 写锁覆盖四个缓存及两个版本字段，读线程不会观察到半安装状态。
-            restoreDeviceContext(deviceId, installed);
-            localConfigurationRevisions.put(deviceId, candidate.persistedRevision());
-            if (previousVersion == null || !sameLocalConfiguration || revisionChanged) {
-                deviceConfigVersions.put(deviceId, nextConfigVersion());
-            }
-            localRuntimeGenerations.put(deviceId, new LocalRuntimeGeneration(generation, true));
-            if (previousVersion == null || !sameLocalConfiguration || revisionChanged) markConfigMutation();
-            return true;
+            // 写锁覆盖四个缓存和版本；远端安装还与该来源开始写入互斥。
+            java.util.function.BooleanSupplier install = () -> {
+                restoreDeviceContext(deviceId, installed);
+                localConfigurationRevisions.put(deviceId, candidate.persistedRevision());
+                if (previousVersion == null || !samePersistedConfiguration || revisionChanged) {
+                    deviceConfigVersions.put(deviceId, nextConfigVersion());
+                    markConfigMutation();
+                }
+                localRuntimeGenerations.put(deviceId, new LocalRuntimeGeneration(generation, true));
+                return true;
+            };
+            return candidate.sourceRevision() > 0
+                    ? configSyncService.admitRemoteStart(deviceId, candidate.sourceRevision(), candidate.persistedRevision(), install)
+                    : install.getAsBoolean();
         } finally {
             lock.writeLock().unlock();
         }
@@ -743,7 +739,7 @@ public class ConfigManager {
         }
     }
 
-    /** SQLite恢复全部候选先校验后发布，失败不退回JSON、不创建空库、不发启停事件。 */
+    /** SQLite恢复全部 current 候选先校验后发布，失败不退回JSON、不创建空库、不发启停事件。 */
     private void restoreSqliteLocalConfigurations() {
         lock.writeLock().lock();
         try {
@@ -755,9 +751,9 @@ public class ConfigManager {
                 String deviceId = item.configuration().deviceId();
                 DeviceContext context = localConfigurationPersistence.toRuntime(item.configuration());
                 if (!Objects.equals(deviceId, context.getDeviceId())
-                        || !isLocalTemporaryDeviceInfo(context.getDeviceInfo())
+                        || !isPersistedDeviceInfo(context.getDeviceInfo())
                         || candidates.putIfAbsent(deviceId, context) != null) {
-                    throw new IllegalStateException("SQLite恢复失败，字段=deviceId/configSource");
+                    throw new IllegalStateException("SQLite恢复失败，字段=deviceId/configSource/temporaryConfig");
                 }
                 for (DataPoint point : context.getDataPoints()) {
                     if (!StringUtils.hasText(point.getPointId()) || !pointIds.add(point.getPointId())) {
@@ -778,7 +774,7 @@ public class ConfigManager {
             }
             localConfigurationRevisions.clear();
             localConfigurationRevisions.putAll(revisions);
-            log.info("SQLite本地配置恢复完成，设备数量={}", candidates.size());
+            log.info("SQLite current 配置投影恢复完成，设备数量={}", candidates.size());
         } finally {
             lock.writeLock().unlock();
         }
@@ -1143,7 +1139,6 @@ public class ConfigManager {
      */
     public DeviceInfo getDevice(String deviceId) {
         Objects.requireNonNull(deviceId, "设备ID不能为空");
-
         lock.readLock().lock();
         try {
             requireConfigurationReadable(deviceId);
@@ -1168,47 +1163,40 @@ public class ConfigManager {
         }
     }
 
-    /** 仅供配置管理页面使用；本地设备以 SQLite 基础记录为准，远端沿用运行缓存。 */
+    /** 仅供配置管理页面使用；SQLite 权威模式下本地和远端设备均从同一持久化快照读取。 */
     public List<DeviceInfo> getConfigurationDevices() {
-        if (!isSqlitePersistenceEnabled()) return getAllDevices();
-        // SQLite 查询不占用运行配置锁；锁内只合并短暂的恢复保护和远端缓存快照。
-        List<DeviceInfo> localDevices = localConfigurationPersistence.listDeviceSummaries();
+        return getConfigurationDeviceList().devices();
+    }
+
+    public CurrentList getConfigurationDeviceList() {
+        if (!isSqlitePersistenceEnabled()) return new CurrentList(getAllDevices(), null);
+        // SQLite 查询不占用运行配置锁；运行缓存只承载已启动设备，不作为配置回退来源。
+        CurrentList current = configSyncService.readAuthority(localConfigurationPersistence::readCurrentList);
         lock.readLock().lock();
         try {
             Map<String, DeviceInfo> devices = new LinkedHashMap<>();
-            for (DeviceInfo local : localDevices) {
-                if (localRecoveryRequired.contains(local.getDeviceId())) continue;
-                devices.put(local.getDeviceId(), local);
+            for (DeviceInfo device : current.devices()) {
+                if (!localRecoveryRequired.contains(device.getDeviceId())) devices.put(device.getDeviceId(), device);
             }
-            for (DeviceInfo cached : deviceCache.values()) {
-                if (!isLocalTemporaryDeviceInfo(cached)
-                        && !localRecoveryRequired.contains(cached.getDeviceId())) {
-                    devices.putIfAbsent(cached.getDeviceId(), cached);
+            if (!configSyncService.usesSqliteRemoteCurrent()) {
+                for (DeviceInfo cached : deviceCache.values()) {
+                    if (!isLocalTemporaryDeviceInfo(cached) && !localRecoveryRequired.contains(cached.getDeviceId())) {
+                        devices.putIfAbsent(cached.getDeviceId(), cached);
+                    }
                 }
             }
-            return List.copyOf(devices.values());
+            return new CurrentList(List.copyOf(devices.values()), current.remoteStatus());
         } finally {
             lock.readLock().unlock();
         }
     }
 
-    /** 配置查询优先取持久本地基础信息，不把远端配置误判为本地。 */
+    /** 配置查询读取 SQLite current，不把远端配置误判为运行缓存或本地临时配置。 */
     public DeviceInfo getConfigurationDevice(String deviceId) {
         Objects.requireNonNull(deviceId, "设备ID不能为空");
         if (!isSqlitePersistenceEnabled()) return getDevice(deviceId);
-        boolean readable;
-        DeviceInfo cached;
-        lock.readLock().lock();
-        try {
-            requireConfigurationReadable(deviceId);
-            readable = true;
-            cached = deviceCache.get(deviceId);
-        } finally {
-            lock.readLock().unlock();
-        }
-        DeviceInfo local = localConfigurationPersistence.findDeviceSummary(deviceId).orElse(null);
-        if (local != null) return local;
-        return readable && !isLocalTemporaryDeviceInfo(cached) ? cached : null;
+        DeviceContext current = getConfigurationContext(deviceId, CurrentDetail.DEVICE);
+        return current == null ? null : current.getDeviceInfo();
     }
 
     /**
@@ -1219,7 +1207,6 @@ public class ConfigManager {
      */
     public DeviceContext getDeviceContext(String deviceId) {
         Objects.requireNonNull(deviceId, "设备ID不能为空");
-
         lock.readLock().lock();
         try {
             requireConfigurationReadable(deviceId);
@@ -1260,61 +1247,55 @@ public class ConfigManager {
     public DeviceConfigurationSnapshot getConfigurationDeviceSnapshot(String deviceId) {
         Objects.requireNonNull(deviceId, "设备ID不能为空");
         if (!isSqlitePersistenceEnabled()) return getDeviceConfigurationSnapshot(deviceId);
-        DeviceContext cachedRemote;
         long configVersion;
         lock.readLock().lock();
         try {
             requireConfigurationReadable(deviceId);
-            DeviceContext cached = deviceContextCache.get(deviceId);
-            cachedRemote = cached == null || isLocalTemporaryDeviceInfo(cached.getDeviceInfo()) ? null
-                    : DeviceContext.of(cached.getDeviceInfo(), cached.getConnectionConfig(), cached.getDataPoints());
             configVersion = deviceConfigVersions.getOrDefault(deviceId, 0L);
         } finally {
             lock.readLock().unlock();
         }
-        StoredDeviceConfiguration stored;
-        try {
-            stored = localConfigurationPersistence.findDevice(deviceId).orElse(null);
-        } catch (RuntimeException readFailure) {
-            throw new WangbinConfigurationPersistenceException(Outcome.CONFIGURATION_UNAVAILABLE, List.of(deviceId));
-        }
-        DeviceContext local = stored == null ? null : localConfigurationPersistence.toRuntime(stored.configuration());
-        return new DeviceConfigurationSnapshot(local != null ? local : cachedRemote, configVersion,
-                stored == null ? 0L : stored.revision());
+        CurrentDevice current = readPersistedCurrent(deviceId, CurrentDetail.AGGREGATE);
+        return new DeviceConfigurationSnapshot(current == null ? compatibleConfigurationContext(deviceId) : current.context(),
+                configVersion, current == null ? 0L : current.deviceRevision());
     }
 
     /** 只为配置页面定向读取点位；运行采集仍调用 getDataPoints。 */
     public DeviceContext getConfigurationPoints(String deviceId) {
-        Objects.requireNonNull(deviceId, "设备ID不能为空");
-        if (!isSqlitePersistenceEnabled()) return getDeviceConfigurationSnapshot(deviceId).context();
-        DeviceContext cachedRemote;
-        lock.readLock().lock();
-        try {
-            requireConfigurationReadable(deviceId);
-            DeviceContext cached = deviceContextCache.get(deviceId);
-            cachedRemote = cached == null || isLocalTemporaryDeviceInfo(cached.getDeviceInfo()) ? null
-                    : DeviceContext.of(cached.getDeviceInfo(), cached.getConnectionConfig(), cached.getDataPoints());
-        } finally {
-            lock.readLock().unlock();
-        }
-        return localConfigurationPersistence.findDevicePointsContext(deviceId).orElse(cachedRemote);
+        return getConfigurationContext(deviceId, CurrentDetail.POINTS);
     }
 
     /** 只为配置页面定向读取连接；运行采集仍调用 getConnectionConfig。 */
     public DeviceContext getConfigurationConnection(String deviceId) {
+        return getConfigurationContext(deviceId, CurrentDetail.CONNECTION);
+    }
+
+    private DeviceContext getConfigurationContext(String deviceId, CurrentDetail detail) {
         Objects.requireNonNull(deviceId, "设备ID不能为空");
         if (!isSqlitePersistenceEnabled()) return getDeviceConfigurationSnapshot(deviceId).context();
-        DeviceContext cachedRemote;
         lock.readLock().lock();
         try {
             requireConfigurationReadable(deviceId);
-            DeviceContext cached = deviceContextCache.get(deviceId);
-            cachedRemote = cached == null || isLocalTemporaryDeviceInfo(cached.getDeviceInfo()) ? null
-                    : DeviceContext.of(cached.getDeviceInfo(), cached.getConnectionConfig(), cached.getDataPoints());
         } finally {
             lock.readLock().unlock();
         }
-        return localConfigurationPersistence.findDeviceConnectionContext(deviceId).orElse(cachedRemote);
+        CurrentDevice current = readPersistedCurrent(deviceId, detail);
+        return current == null ? compatibleConfigurationContext(deviceId) : current.context();
+    }
+
+    private CurrentDevice readPersistedCurrent(String deviceId, CurrentDetail detail) {
+        try {
+            return configSyncService.readAuthority(remote -> localConfigurationPersistence.readCurrentDevice(remote, deviceId, detail))
+                    .orElse(null);
+        } catch (RuntimeException unavailable) {
+            throw localConfigurationUnavailable(deviceId);
+        }
+    }
+
+    private DeviceContext compatibleConfigurationContext(String deviceId) {
+        if (configSyncService.usesSqliteRemoteCurrent()) return null;
+        DeviceContext cached = getDeviceConfigurationSnapshot(deviceId).context();
+        return cached == null || isLocalTemporaryDeviceInfo(cached.getDeviceInfo()) ? null : cached;
     }
 
     public record DeviceConfigurationSnapshot(DeviceContext context, long configVersion, long persistedRevision) {
@@ -1323,8 +1304,36 @@ public class ConfigManager {
         }
     }
 
+    /** 导出基于 SQLite 的本地与远端全量快照，不从运行缓存补齐未持久化配置。 */
+    public List<DeviceConfigurationExport> getSqliteConfigurationExportSnapshots() {
+        if (!isSqlitePersistenceEnabled()) throw new IllegalStateException("SQLite 配置持久化未启用");
+        lock.readLock().lock();
+        try {
+            if (!localRecoveryRequired.isEmpty()) {
+                throw new WangbinConfigurationPersistenceException(Outcome.CONFIGURATION_UNAVAILABLE,
+                        List.copyOf(localRecoveryRequired));
+            }
+            try {
+                return configSyncService.readAuthority(localConfigurationPersistence::readCompleteCurrent).stream()
+                        .map(current -> new DeviceConfigurationExport(current.context(), current.deviceRevision())).toList();
+            } catch (RuntimeException unavailable) {
+                throw new WangbinConfigurationPersistenceException(Outcome.CONFIGURATION_UNAVAILABLE, List.of());
+            }
+        } finally {
+            lock.readLock().unlock();
+        }
+
+
+    }
+
+    /** 导出使用持久修订，不携带 JVM 运行版本；未持久化来源无修订。 */
+    public record DeviceConfigurationExport(DeviceContext context, Long persistedRevision) {
+        @Override public String toString() { return "DeviceConfigurationExport[已隐藏配置]"; }
+    }
+
     /** SQLite 单设备启动快照；只在启动准备阶段传递，不构成第二份配置缓存。 */
-    public record LocalStartConfiguration(DeviceContext context, long persistedRevision) {
+    public record LocalStartConfiguration(DeviceContext context, long persistedRevision, long sourceRevision) {
+        @Override public String toString() { return "LocalStartConfiguration[已隐藏配置]"; }
     }
 
     /**
@@ -1423,7 +1432,6 @@ public class ConfigManager {
      */
     public List<DataPoint> getDataPoints(String deviceId) {
         Objects.requireNonNull(deviceId, "设备ID不能为空");
-
         lock.readLock().lock();
         try {
             requireConfigurationReadable(deviceId);
@@ -1853,11 +1861,18 @@ public class ConfigManager {
                 committed ? Outcome.COMMITTED_APPLY_FAILED : Outcome.CONFIGURATION_UNAVAILABLE, List.copyOf(failedIds));
     }
 
-    /** 单设备原子提交结果。 */
+    /** 单设备原子提交结果；有效配置变更独立于 JVM 运行配置版本。 */
     public record DeviceConfigCommitResult(String deviceId, long previousVersion, long configVersion,
-                                           int pointCount, long persistedRevision) {
+                                           int pointCount, long persistedRevision, boolean changed) {
         public DeviceConfigCommitResult(String deviceId, long previousVersion, long configVersion, int pointCount) {
             this(deviceId, previousVersion, configVersion, pointCount, 0L);
+        }
+
+        /** 兼容旧调用签名；SQLite 提交路径须显式传入有效变更结果。 */
+        public DeviceConfigCommitResult(String deviceId, long previousVersion, long configVersion,
+                                        int pointCount, long persistedRevision) {
+            this(deviceId, previousVersion, configVersion, pointCount, persistedRevision,
+                    previousVersion != configVersion);
         }
     }
 
@@ -1965,7 +1980,8 @@ public class ConfigManager {
             validateProtocolPoints(candidateDevice, normalized.get(deviceId));
             DeviceContext normalizedCandidate = DeviceContext.of(candidateDevice, candidateConnection, normalized.get(deviceId));
             if (sameDeviceConfiguration(contextBackup.get(deviceId), normalizedCandidate)) {
-                return new DeviceConfigCommitResult(deviceId, previousVersion, previousVersion, normalized.get(deviceId).size());
+                return new DeviceConfigCommitResult(deviceId, previousVersion, previousVersion,
+                        normalized.get(deviceId).size(), 0L, false);
             }
             deviceCache.put(deviceId, candidateDevice);
             if (candidateConnection == null) connectionCache.remove(deviceId);
@@ -1978,7 +1994,8 @@ public class ConfigManager {
             pendingEvent = configChangeEvent(deviceId, ConfigUpdateType.ALL, "config-bundle", previousVersion,
                     newVersion, !sameConnectionConfiguration(connectionBackup.get(deviceId), candidateConnection));
             pendingEvent.setRetiredPointIds(retiredPointIds(contextBackup.get(deviceId), normalizedCandidate));
-            commitResult = new DeviceConfigCommitResult(deviceId, previousVersion, newVersion, normalized.get(deviceId).size());
+            commitResult = new DeviceConfigCommitResult(deviceId, previousVersion, newVersion,
+                    normalized.get(deviceId).size(), 0L, true);
             markConfigMutation();
         } catch (RuntimeException exception) {
             restoreCache(deviceCache, deviceBackup);
@@ -2192,7 +2209,7 @@ public class ConfigManager {
 
             if (sameDeviceConfiguration(previousContext, DeviceContext.of(device, connection, safePoints))) {
                 long version = previousVersion == null ? 0L : previousVersion;
-                return new DeviceConfigCommitResult(deviceId, version, version, safePoints.size());
+                return new DeviceConfigCommitResult(deviceId, version, version, safePoints.size(), 0L, false);
             }
             deviceCache.put(deviceId, device);
             connectionCache.put(deviceId, connection);
@@ -2220,7 +2237,8 @@ public class ConfigManager {
                     .connectionChanged(true)
                     .updateTime(new Date())
                     .build();
-            result = new DeviceConfigCommitResult(deviceId, previousConfigVersion, newConfigVersion, safePoints.size());
+            result = new DeviceConfigCommitResult(deviceId, previousConfigVersion, newConfigVersion,
+                    safePoints.size(), 0L, true);
             log.info("本地临时设备配置已保存：{}，点位={}", deviceId, safePoints.size());
         } finally {
             lock.writeLock().unlock();
@@ -2304,9 +2322,26 @@ public class ConfigManager {
         } finally {
             lock.readLock().unlock();
         }
-        if (cachedLocal || !sqlite || recovery) return cachedLocal || recovery;
-        // 存在性判断只做轻量单设备查询，且不在运行配置锁内读取 SQLite 聚合。
-        return localConfigurationPersistence.existsDevice(deviceId);
+        if (!sqlite) return cachedLocal || recovery;
+        if (localConfigurationPersistence == null) return false;
+        // SQLite 模式下来源判断必须回到持久权威源，不能让清缓存或过期运行缓存改变设备归属。
+        DeviceInfo persisted = localConfigurationPersistence.findDeviceSummary(deviceId).orElse(null);
+        return isLocalTemporaryDeviceInfo(persisted);
+    }
+
+    /** 判断设备是否属于 SQLite current；本地和远端均可通过显式 START 进入运行投影。 */
+    public boolean isPersistedConfigurationDevice(String deviceId) {
+        Objects.requireNonNull(deviceId, "设备ID不能为空");
+        lock.readLock().lock();
+        try {
+            if (!isSqlitePersistenceEnabled() || localRecoveryRequired.contains(deviceId)) return false;
+        } finally {
+            lock.readLock().unlock();
+        }
+        // SQLite 模式下来源判断必须回到持久权威源，禁止使用远端同步缓存作为回退。
+        return localConfigurationPersistence.findDeviceSummary(deviceId)
+                .map(this::isPersistedDeviceInfo)
+                .orElse(false);
     }
 
     /**
@@ -2349,7 +2384,16 @@ public class ConfigManager {
      */
     public boolean refreshDeviceConfig(String deviceId) {
         Objects.requireNonNull(deviceId, "设备ID不能为空");
-        if (isSqlitePersistenceEnabled() && (isLocalTemporaryDevice(deviceId) || localConfigurationRevisionsContains(deviceId))) {
+        if (configSyncService.usesSqliteRemoteCurrent() && !isLocalTemporaryDevice(deviceId)) {
+            // 远端运行投影只由已提交事件更新；刷新只验证目标设备的配置可读。
+            return isStartupConfigurationReadable(deviceId);
+        }
+        if (isSqlitePersistenceEnabled() && (isPersistedConfigurationDevice(deviceId)
+                || localConfigurationRevisionsContains(deviceId))) {
+            // 刷新管理配置只校验 SQLite current；停止设备不得因刷新命令创建运行上下文。
+            if (!hasActiveRuntimeConfiguration(deviceId) && !requiresLocalRecovery(deviceId)) {
+                return isStartupConfigurationReadable(deviceId);
+            }
             List<ConfigUpdateEvent> events = new ArrayList<>();
             lock.writeLock().lock();
             try {
@@ -2379,6 +2423,14 @@ public class ConfigManager {
         reloadConnectionConfig(deviceId);
 
         return isCachedDeviceConfigAvailable(deviceId);
+    }
+
+    private boolean isStartupConfigurationReadable(String deviceId) {
+        try {
+            return loadLocalStartConfiguration(deviceId) != null;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     /**
@@ -2627,6 +2679,7 @@ public class ConfigManager {
         }
         device.setUpdateTime(now);
         device.setConfigSource(CONFIG_SOURCE_LOCAL);
+        device.setSourceScope(LOCAL_SOURCE_SCOPE);
         device.setTemporaryConfig(true);
     }
 
@@ -2788,6 +2841,25 @@ public class ConfigManager {
                 && Boolean.TRUE.equals(device.getTemporaryConfig());
     }
 
+    /** SQLite 持久化配置允许本地临时设备和已校验的远端设备两种来源。 */
+    private boolean isPersistedDeviceInfo(DeviceInfo device) {
+        if (device == null || !StringUtils.hasText(device.getConfigSource()) || device.getTemporaryConfig() == null) {
+            return false;
+        }
+        return CONFIG_SOURCE_LOCAL.equalsIgnoreCase(device.getConfigSource())
+                && Boolean.TRUE.equals(device.getTemporaryConfig())
+                && (!StringUtils.hasText(device.getSourceScope())
+                || LOCAL_SOURCE_SCOPE.equals(device.getSourceScope()))
+                || isRemoteScopedDevice(device);
+    }
+
+    private boolean isRemoteScopedDevice(DeviceInfo device) {
+        return device != null && CONFIG_SOURCE_REMOTE.equalsIgnoreCase(device.getConfigSource())
+                && Boolean.FALSE.equals(device.getTemporaryConfig()) && StringUtils.hasText(device.getSourceScope())
+                && device.getSourceScope().equals(configSyncService.getSourceScope());
+    }
+
+
     /**
      * 解析或转换业务数据。
      */
@@ -2831,6 +2903,10 @@ public class ConfigManager {
         log.info("收到配置变更通知: {}", event);
 
         String deviceId = event.getDeviceId();
+        if (configSyncService.usesSqliteRemoteCurrent()) {
+            if (StringUtils.hasText(deviceId)) refreshCommittedRemoteDevice(deviceId, event);
+            return;
+        }
         String configType = event.getConfigType();
         ConfigUpdateType updateType = ConfigUpdateType.fromValue(configType).orElse(null);
 
@@ -2854,12 +2930,12 @@ public class ConfigManager {
                     if (StringUtils.hasText(deviceId)) {
                         reloadDeviceConfig(deviceId);
                         reloadDataPoints(deviceId);
-                    } else {
+                    } else if (!isSqlitePersistenceEnabled()) {
                         loadAllConfig();
                     }
                     break;
                 case ALL:
-                    loadAllConfig();
+                    if (!isSqlitePersistenceEnabled()) loadAllConfig();
                     break;
                 default:
                     log.warn("未知的配置类型: {}", configType);
@@ -2876,6 +2952,7 @@ public class ConfigManager {
      */
     private void reloadDeviceConfig(String deviceId) {
         if (deviceId == null || isLocalTemporaryDevice(deviceId)) return;
+        if (configSyncService.usesSqliteRemoteCurrent()) return;
         try {
             DeviceInfo device = configSyncService.loadDevice(deviceId);
             if (device != null) {
@@ -2986,6 +3063,96 @@ public class ConfigManager {
         } catch (RuntimeException exception) {
             log.error("重新加载连接配置失败: {}", deviceId, exception);
         }
+    }
+
+    /** 只有已显式 START 的设备才允许同步事件刷新运行投影。 */
+    private boolean hasActiveRuntimeConfiguration(String deviceId) {
+        lock.readLock().lock();
+        try {
+            LocalRuntimeGeneration generation = localRuntimeGenerations.get(deviceId);
+            return generation != null && generation.active() && deviceContextCache.containsKey(deviceId);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    private boolean requiresLocalRecovery(String deviceId) {
+        lock.readLock().lock();
+        try {
+            return localRecoveryRequired.contains(deviceId);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** 已提交的远端快照按设备聚合发布，停止设备没有运行代次，不创建缓存。 */
+    private void refreshCommittedRemoteDevice(String deviceId, ConfigUpdateEvent sourceEvent) {
+        if (sourceEvent.getSourceRevision() == null) return;
+        List<ConfigUpdateEvent> events = new ArrayList<>();
+        lock.writeLock().lock();
+        try {
+            if (!configSyncService.isCurrentApplicationAttempt(sourceEvent)) return;
+            boolean removal = ConfigUpdateType.LOCAL_DELETE.getValue().equals(sourceEvent.getConfigType());
+            DeviceContext previous = deviceContextCache.get(deviceId);
+            if (previous != null && !isRemoteScopedDevice(previous.getDeviceInfo())) {
+                configSyncService.recordApplicationResult(sourceEvent, removal ? "CANCELLED" : "NOT_REQUIRED", 0L, 0L,
+                        "本地设备不接收远端应用事件");
+                return;
+            }
+            CurrentDevice stored = readPersistedCurrent(deviceId, CurrentDetail.START);
+            DeviceContext current = stored == null ? null : stored.context();
+            if (current != null) {
+                if (removal || stored.sourceRevision() == 0) {
+                    configSyncService.recordApplicationResult(sourceEvent, "CANCELLED", 0L, 0L,
+                            "当前配置已替代该应用事件");
+                    return;
+                }
+                if (stored.sourceRevision() != sourceEvent.getSourceRevision()) throw localConfigurationUnavailable(deviceId);
+                validateRestoredDeviceContext(deviceId, current);
+            }
+            long version = deviceConfigVersions.getOrDefault(deviceId, 0L);
+            if (previous != null && ownsActiveLocalRuntime(deviceId)
+                    && (current == null || !sameDeviceConfiguration(previous, current))) {
+                installLocalAggregates(oneLocalAggregate(deviceId, current),
+                        stored == null ? Map.of() : Map.of(deviceId, stored.deviceRevision()), oneLocalAggregate(deviceId, previous),
+                        Map.of(deviceId, version), events, ConfigUpdateType.ALL, "remote-sync");
+            } else if (current != null) {
+                if (previous != null && ownsActiveLocalRuntime(deviceId)) {
+                    localConfigurationRevisions.put(deviceId, stored.deviceRevision());
+                    localRecoveryRequired.remove(deviceId);
+                }
+                // 重启失败可能已释放旧代次；仅发布目标事件，由生命周期核对运行意图并按需安装。
+                events.add(configChangeEvent(deviceId, ConfigUpdateType.ALL, "remote-sync", version, version, false));
+            } else if (removal && sourceEvent.getExpectedApplicationIntent() != null) {
+                // 首次停止已经清除运行配置并释放版本；补偿只建立本次停止任务的版本令牌。
+                long removalVersion = nextConfigVersion();
+                registerDeletedConfigurationVersion(deviceId, removalVersion);
+                events.add(configChangeEvent(deviceId, ConfigUpdateType.LOCAL_DELETE, "remote-sync",
+                        version, removalVersion, false));
+            } else {
+                configSyncService.recordApplicationResult(sourceEvent, "NOT_REQUIRED", 0L, 0L,
+                        "设备没有待撤下的运行配置");
+            }
+            for (ConfigUpdateEvent event : events) {
+                event.setEventId(sourceEvent.getEventId());
+                event.setSourceRevision(sourceEvent.getSourceRevision());
+                event.setSourceVersion(sourceEvent.getSourceVersion());
+                event.setExpectedApplicationIntent(sourceEvent.getExpectedApplicationIntent());
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+        publishConfigurationEvents(events, true);
+    }
+
+    /** 在现有删除版本读锁内检查远端应用归属和持久配置，避免误清理已重建但尚未 START 的设备。 */
+    public boolean isCommittedRemoteRemovalCurrent(ConfigUpdateEvent event) {
+        if (!configSyncService.isCurrentApplicationAttempt(event)) return false;
+        boolean absent = configSyncService.readAuthority(remote -> {
+            if (remote == null || remote.committing()) throw localConfigurationUnavailable(event.getDeviceId());
+            return localConfigurationPersistence.readCurrentDevice(remote, event.getDeviceId(), CurrentDetail.DEVICE).isEmpty();
+        });
+        return absent && configSyncService.isCurrentApplicationAttempt(event);
     }
 
 }

@@ -16,7 +16,7 @@ public class AdsProtocolDescriptorProvider implements ProtocolDescriptorProvider
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(registry.descriptor("ADS", "Beckhoff ADS",
+        registry.registerPrimary(new ProtocolBatchPolicy(64, 128, 128, 50), registry.descriptor("ADS", "Beckhoff ADS",
                 "PLC4X-backed Beckhoff ADS / AMS collector.",
                 List.of("AMS"), AdsCollector.class, "ADS", 48898,
                 ProtocolAddressingMode.MIXED,

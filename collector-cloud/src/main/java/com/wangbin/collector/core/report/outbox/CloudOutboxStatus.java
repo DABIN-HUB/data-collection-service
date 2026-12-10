@@ -14,6 +14,9 @@ public enum CloudOutboxStatus {
     /** 已发布，等待平台业务确认。 */
     WAITING_ACK,
 
+    /** 已达到云端提交点，只允许恢复本地提交，禁止重新发布。 */
+    COMMITTING,
+
     /** 上报配置暂不可用。 */
     WAITING_CONFIG,
 

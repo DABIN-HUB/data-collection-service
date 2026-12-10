@@ -15,6 +15,7 @@ import com.wangbin.collector.common.domain.entity.DeviceConnection;
 import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.core.collector.scheduler.AdaptiveCollectionUtil;
 import com.wangbin.collector.core.config.model.DeviceContext;
+import com.wangbin.collector.core.config.model.ConfigSnapshot;
 import com.wangbin.collector.core.config.persistence.ConnectionConfiguration;
 import com.wangbin.collector.core.config.persistence.DeviceConfiguration;
 import com.wangbin.collector.core.config.persistence.PointConfiguration;
@@ -31,7 +32,9 @@ import java.time.format.ResolverStyle;
 import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
@@ -44,7 +47,7 @@ public final class ConfigurationJsonCodec {
     private static final List<String> DEVICE_FIELDS = List.of(
             "deviceId", "id", "deviceName", "deviceAlias", "productKey", "productName", "groupId", "groupName",
             "protocolType", "connectionType", "ipAddress", "port", "authConfig", "collectionInterval", "reportInterval",
-            "cloudTarget", "maxRetryCount", "createTime", "updateTime", "remark", "configSource", "temporaryConfig");
+            "cloudTarget", "maxRetryCount", "createTime", "updateTime", "remark", "configSource", "sourceScope", "temporaryConfig");
     private static final List<String> CONNECTION_FIELDS = List.of(
             "id", "connectionType", "connectionKey", "host", "port", "url", "connectTimeoutMs", "readTimeoutMs",
             "writeTimeoutMs", "retries", "extJson", "remark", "connectionId", "deviceId", "deviceName", "timeout",
@@ -140,13 +143,19 @@ public final class ConfigurationJsonCodec {
     }
 
     /** 从精度未损失的原始树提取白名单；不修改输入树或稳定身份。 */
-    public DeviceConfiguration decodeLocalDevice(JsonNode document) {
+    public DeviceConfiguration decodePersistedDevice(JsonNode document) {
         ObjectNode root = object(document);
         ObjectNode device = select(object(root.get("device")), DEVICE_FIELDS);
         String deviceId = resolveDeviceId(device);
-        if (!"local".equals(device.path("configSource").textValue())
-                || !device.path("temporaryConfig").isBoolean() || !device.path("temporaryConfig").booleanValue()) {
-            throw invalid("仅允许持久化 local 且 temporaryConfig=true 的本地设备");
+        String source = device.path("configSource").textValue();
+        String sourceScope = device.path("sourceScope").textValue();
+        boolean temporary = device.path("temporaryConfig").isBoolean()
+                && device.path("temporaryConfig").booleanValue();
+        if (!("local".equals(source) && temporary || "remote".equals(source) && !temporary)) {
+            throw invalid("持久化设备来源或临时标记不合法");
+        }
+        if ("remote".equals(source) && (sourceScope == null || !sourceScope.startsWith("remote:"))) {
+            throw invalid("远端持久化设备来源作用域不合法");
         }
         validateObjectContainer(device.get("authConfig"), false);
         if (device.hasNonNull("cloudTarget")) {
@@ -180,6 +189,18 @@ public final class ConfigurationJsonCodec {
         return new DeviceConfiguration(deviceId, writeJson(device), connection, points);
     }
 
+    /** 本地 JSON 迁移和本地导入的严格入口，不接受远端有效配置。 */
+    public DeviceConfiguration decodeLocalDevice(JsonNode document) {
+        DeviceConfiguration configuration = decodePersistedDevice(document);
+        ObjectNode device = object(readJson(configuration.deviceJson()));
+        if (!"local".equals(device.path("configSource").textValue())
+                || !device.path("temporaryConfig").isBoolean()
+                || !device.path("temporaryConfig").booleanValue()) {
+            throw invalid("仅允许持久化 local 且 temporaryConfig=true 的本地设备");
+        }
+        return configuration;
+    }
+
     /** 对完整导入数组预检设备和跨设备点位身份，全部合法后才返回不可变结果。 */
     public List<DeviceConfiguration> decodeLocalDevices(JsonNode documents) {
         if (documents == null || !documents.isArray()) throw invalid("设备集合必须为数组");
@@ -199,6 +220,17 @@ public final class ConfigurationJsonCodec {
 
     /** 运行态转配置仅按声明字段读取；alarmRule 读取底层字符串，绝不走 typed getter。 */
     public DeviceConfiguration fromRuntime(DeviceInfo device, DeviceConnection connection, List<DataPoint> points) {
+        return fromRuntime(device, connection, points, true);
+    }
+
+    /** 将已校验的本地或远端运行快照编码为持久配置；来源校验仍由持久化入口决定。 */
+    public DeviceConfiguration fromPersistedRuntime(DeviceInfo device, DeviceConnection connection,
+                                                    List<DataPoint> points) {
+        return fromRuntime(device, connection, points, false);
+    }
+
+    private DeviceConfiguration fromRuntime(DeviceInfo device, DeviceConnection connection,
+                                            List<DataPoint> points, boolean localOnly) {
         if (device == null || points == null) throw invalid("设备及点位列表不能为空");
         ObjectNode root = mapper.createObjectNode();
         root.set("device", entityFields(device, DeviceInfo.class, DEVICE_FIELDS));
@@ -209,17 +241,14 @@ public final class ConfigurationJsonCodec {
             if (point == null) throw invalid("点位不能为空");
             pointNodes.add(entityFields(point, DataPoint.class, POINT_FIELDS));
         }
-        return decodeLocalDevice(root);
+        return localOnly ? decodeLocalDevice(root) : decodePersistedDevice(root);
     }
 
     /** 设备列表仅还原基础配置 JSON，不构造连接、点位或完整聚合。 */
     public DeviceInfo toDeviceInfo(StoredDeviceSummary summary) {
         try {
             ObjectNode node = object(readJson(summary.deviceJson()));
-            if (!summary.deviceId().equals(resolveDeviceId(node))
-                    || !"local".equals(node.path("configSource").textValue())
-                    || !node.path("temporaryConfig").isBoolean()
-                    || !node.path("temporaryConfig").booleanValue()) {
+            if (!summary.deviceId().equals(resolveDeviceId(node)) || !isPersistedSource(node)) {
                 throw invalid("数据库设备基础配置身份或来源不合法");
             }
             DeviceInfo device = new DeviceInfo();
@@ -230,12 +259,23 @@ public final class ConfigurationJsonCodec {
         }
     }
 
+    /** SQLite 当前配置同时承载本地临时设备和已校验的远端设备。 */
+    private boolean isPersistedSource(ObjectNode node) {
+        String source = node.path("configSource").textValue();
+        String sourceScope = node.path("sourceScope").textValue();
+        JsonNode temporary = node.get("temporaryConfig");
+        return temporary != null && temporary.isBoolean()
+                && (("local".equals(source) && temporary.booleanValue())
+                || ("remote".equals(source) && !temporary.booleanValue()
+                && sourceScope != null && sourceScope.startsWith("remote:")));
+    }
+
     /** 白名单还原独立快照；逐字段赋值，绕过 common 中不精确的 Map 反序列化器。 */
     public DeviceContext toRuntime(DeviceConfiguration configuration) {
         String deviceId = configuration == null ? "[unknown]" : configuration.deviceId();
         ObjectNode root;
         try {
-            root = encodeLocalDevice(configuration);
+            root = encodePersistedDevice(configuration);
         } catch (IllegalArgumentException exception) {
             throw mappingFailure(deviceId, "configuration");
         }
@@ -268,6 +308,120 @@ public final class ConfigurationJsonCodec {
     public DeviceConfiguration fromRuntime(DeviceContext context) {
         if (context == null) throw invalid("设备配置快照不能为空");
         return fromRuntime(context.getDeviceInfo(), context.getConnectionConfig(), context.getDataPoints());
+    }
+
+    /** 将已完成边界校验的远端快照按配置白名单编码，附带可比较的来源修订号。 */
+    public String encodePersistedSnapshot(ConfigSnapshot snapshot, String sourceVersion, long sourceRevision) {
+        if (snapshot == null || sourceVersion == null || sourceVersion.isBlank() || sourceRevision < 1) {
+            throw invalid("远端快照元数据不合法");
+        }
+        Set<String> deviceIds = new LinkedHashSet<>(snapshot.devices().keySet());
+        if (!deviceIds.equals(new LinkedHashSet<>(snapshot.deviceIds()))) {
+            throw invalid("远端快照设备归属集合不一致");
+        }
+        ObjectNode root = mapper.createObjectNode();
+        root.put("sourceVersion", sourceVersion);
+        root.put("sourceRevision", sourceRevision);
+        ArrayNode devices = root.putArray("devices");
+        ArrayNode connections = root.putArray("connections");
+        ArrayNode points = root.putArray("points");
+        for (String deviceId : deviceIds) {
+            DeviceInfo device = snapshot.devices().get(deviceId);
+            DeviceConnection connection = snapshot.connections().get(deviceId);
+            if (device == null || connection == null || !deviceId.equals(device.getDeviceId())
+                    || !deviceIds.contains(deviceId)) {
+                throw invalid("远端快照设备、连接或身份不一致");
+            }
+            DeviceConfiguration configuration = fromPersistedRuntime(device, connection, snapshot.points(deviceId));
+            ObjectNode document = encodePersistedDevice(configuration);
+            devices.add(document.get("device"));
+            connections.add(document.get("connection"));
+            for (JsonNode point : document.get("points")) points.add(point);
+        }
+        return writeJson(root);
+    }
+
+    /** 从持久化快照读取来源修订号，缺失或非法时拒绝以未知版本继续运行。 */
+    public long persistedSnapshotRevision(String json) {
+        JsonNode root = readJson(json);
+        JsonNode revision = root.get("sourceRevision");
+        if (revision == null || !revision.isIntegralNumber() || !revision.canConvertToLong()
+                || revision.longValue() < 1) {
+            throw invalid("远端快照缺少合法来源修订号");
+        }
+        return revision.longValue();
+    }
+
+    /** 从持久化快照读取内容版本，并与表行中的联合键交叉校验。 */
+    public String persistedSnapshotVersion(String json) {
+        JsonNode root = readJson(json);
+        JsonNode version = root.get("sourceVersion");
+        if (version == null || !version.isTextual() || version.textValue().isBlank()) {
+            throw invalid("远端快照缺少合法内容版本");
+        }
+        return version.textValue();
+    }
+
+    /** 解码 SQLite 中最近接受的远端全量快照，不通过远端网络或运行态实体。 */
+    public ConfigSnapshot decodePersistedSnapshot(String json) {
+        JsonNode root = readJson(json);
+        if (!root.isObject() || root.get("devices") == null || root.get("connections") == null
+                || root.get("points") == null || !root.get("devices").isArray()
+                || !root.get("connections").isArray() || !root.get("points").isArray()) {
+            throw invalid("远端持久化快照结构不完整");
+        }
+        Map<String, DeviceInfo> devices = new java.util.LinkedHashMap<>();
+        for (JsonNode node : root.get("devices")) {
+            ObjectNode device = object(node);
+            String deviceId = resolveDeviceId(device);
+            if (devices.putIfAbsent(deviceId, restoreDevice(device, deviceId)) != null) {
+                throw invalid("远端持久化快照设备身份重复");
+            }
+        }
+        Map<String, DeviceConnection> connections = new java.util.LinkedHashMap<>();
+        for (JsonNode node : root.get("connections")) {
+            ObjectNode connection = object(node);
+            String deviceId = identity(connection.get("deviceId"));
+            if (!devices.containsKey(deviceId) || connections.putIfAbsent(deviceId,
+                    restoreConnection(connection, deviceId)) != null) {
+                throw invalid("远端持久化快照连接归属不合法");
+            }
+        }
+        if (connections.size() != devices.size()) throw invalid("远端持久化快照缺少连接");
+        Map<String, List<DataPoint>> points = new java.util.LinkedHashMap<>();
+        devices.keySet().forEach(id -> points.put(id, new ArrayList<>()));
+        Set<String> pointIds = new HashSet<>();
+        for (JsonNode node : root.get("points")) {
+            ObjectNode pointNode = object(node);
+            String deviceId = identity(pointNode.get("deviceId"));
+            if (!devices.containsKey(deviceId)) throw invalid("远端持久化快照点位归属不合法");
+            DataPoint point = restorePoint(pointNode, deviceId);
+            if (!pointIds.add(point.getPointId())) throw invalid("远端持久化快照点位身份重复");
+            points.get(deviceId).add(point);
+        }
+        points.replaceAll((id, values) -> List.copyOf(values));
+        return new ConfigSnapshot(devices, points, connections);
+    }
+
+    private DeviceInfo restoreDevice(ObjectNode node, String deviceId) {
+        DeviceInfo device = new DeviceInfo();
+        restoreFields(device, DeviceInfo.class, node, DEVICE_FIELDS, deviceId, "devices");
+        return device;
+    }
+
+    private DeviceConnection restoreConnection(ObjectNode node, String deviceId) {
+        DeviceConnection connection = new DeviceConnection();
+        restoreFields(connection, DeviceConnection.class, node, CONNECTION_FIELDS, deviceId, "connections");
+        return connection;
+    }
+
+    private DataPoint restorePoint(ObjectNode node, String deviceId) {
+        DataPoint point = new DataPoint();
+        restoreFields(point, DataPoint.class, node, POINT_FIELDS, deviceId, "points");
+        Long base = point.getBaseCollectionInterval();
+        point.setCurrentCollectionInterval(base != null && base > 0
+                ? base : AdaptiveCollectionUtil.DEFAULT_BASE_COLLECTION_INTERVAL);
+        return point;
     }
 
     /** 时间元数据和 JSON 对象键序不影响配置版本，数组次序仍有意义。 */
@@ -429,20 +583,36 @@ public final class ConfigurationJsonCodec {
     /** 输出新的 JSON 树；模型的冗余身份、状态、白名单须全部一致，不能通过此入口偷渡运行态。 */
     public ObjectNode encodeLocalDevice(DeviceConfiguration configuration) {
         ObjectNode root = document(configuration);
-        validateLocalDevice(configuration, root);
+        validatePersistedDevice(configuration, root);
+        requireLocalDevice(root);
+        return root;
+    }
+
+    /** 输出本地或远端已持久化配置，保持来源字段和设备身份不变。 */
+    public ObjectNode encodePersistedDevice(DeviceConfiguration configuration) {
+        ObjectNode root = document(configuration);
+        validatePersistedDevice(configuration, root);
         return root;
     }
 
     /** 数据库写入口必须调用：拒绝模型身份与 JSON 不一致、运行态字段或来源污染。 */
     public void validateLocalDevice(DeviceConfiguration configuration) {
         ObjectNode root = document(configuration);
-        validateLocalDevice(configuration, root);
+        validatePersistedDevice(configuration, root);
+        requireLocalDevice(root);
         // SQL提交前走同一恢复路径，不能将下次启动无法读取的配置写入权威库。
         restoreDocument(root, configuration.deviceId());
     }
 
-    private void validateLocalDevice(DeviceConfiguration configuration, ObjectNode root) {
-        DeviceConfiguration decoded = decodeLocalDevice(root);
+    /** 数据库写入校验，允许 local 和 remote 两种已知有效来源。 */
+    public void validatePersistedDevice(DeviceConfiguration configuration) {
+        ObjectNode root = document(configuration);
+        validatePersistedDevice(configuration, root);
+        restoreDocument(root, configuration.deviceId());
+    }
+
+    private void validatePersistedDevice(DeviceConfiguration configuration, ObjectNode root) {
+        DeviceConfiguration decoded = decodePersistedDevice(root);
         if (!configuration.deviceId().equals(decoded.deviceId())
                 || !root.equals(document(decoded)) || configuration.points().size() != decoded.points().size()) {
             throw invalid("配置模型与 JSON 身份或白名单不一致");
@@ -453,6 +623,15 @@ public final class ConfigurationJsonCodec {
             if (!point.pointId().equals(other.pointId()) || !Objects.equals(point.status(), other.status())) {
                 throw invalid("点位模型与 JSON 身份或配置状态不一致");
             }
+        }
+    }
+
+    private void requireLocalDevice(ObjectNode root) {
+        JsonNode device = root.get("device");
+        if (device == null || !"local".equals(device.path("configSource").textValue())
+                || !device.path("temporaryConfig").isBoolean()
+                || !device.path("temporaryConfig").booleanValue()) {
+            throw invalid("仅允许持久化 local 且 temporaryConfig=true 的本地设备");
         }
     }
 
