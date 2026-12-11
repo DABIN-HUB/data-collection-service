@@ -7,7 +7,6 @@
       id="localDevicePanel"
       ref="editorPanel"
       class="local-editor local-device-panel local-device-web-dialog"
-      :class="{ 'is-modeling-editor': activeStep === 1 || activeStep === 2 }"
       tabindex="-1"
       role="dialog"
       aria-modal="true"
@@ -50,11 +49,21 @@
         >
           <LocalDeviceEditorIcon :name="step.key" />
           <span class="local-tab-copy"><strong>{{ step.label }}</strong><small>{{ step.desc }}</small></span>
-          <span v-if="step.key === 'points'" class="local-tab-count">{{ points.length }}</span>
         </button>
       </nav>
 
-      <main ref="editorBody" class="local-editor-body">
+      <main class="local-editor-main">
+        <header class="local-editor-chapter-header">
+          <h2>{{ localEditorSteps[activeStep].label }}</h2>
+          <div class="local-editor-chapter-context">
+            <span v-if="activeStep === 0">{{ currentProtocolDisplay }}<template v-if="currentProtocolDisplay !== protocol"> ({{ protocol }})</template></span>
+            <span v-else-if="activeStep === 1">共 {{ points.length }} 个点位</span>
+            <span v-else-if="activeStep === 2">{{ alarmRuleRows.length }} 条规则 · {{ enabledAlarmRuleCount }} 条已启用</span>
+            <span v-else-if="activeStep === 3">{{ totalReportFieldCount }} 个上报属性</span>
+            <div v-else class="inline-actions table-actions local-json-actions"><button type="button" @click="formatConfigJson">格式化</button><button type="button" class="primary-soft" @click="applyConfigJson">校验并应用</button><button type="button" @click="syncJsonFromState">恢复当前配置</button></div>
+          </div>
+        </header>
+        <div ref="editorBody" class="local-editor-body">
         <el-alert v-if="error" :title="error" type="warning" :closable="false" />
 
         <section v-show="activeStep === 0" id="localEditorPane-setup" role="tabpanel" class="local-editor-pane" data-local-editor-pane="setup">
@@ -77,7 +86,7 @@
                 </div>
               </section>
               <section class="local-section-card local-connection-card">
-              <EditorSectionHeader title="协议通信参数" :subtitle="`${currentProtocolDisplay} · 按协议字段组织`"><template #actions><span class="pill">{{ connectionFields.length }} 个字段</span></template></EditorSectionHeader>
+              <EditorSectionHeader title="协议通信参数"><template #actions><span class="pill">{{ connectionFields.length }} 个字段</span></template></EditorSectionHeader>
               <div class="local-connection-body">
                 <form id="localConnectionForm" class="dynamic-form" @submit.prevent>
                   <ProtocolDynamicForm v-model="connectionModel" :protocol="protocol" :fields="connectionFields" @validate="connectionErrors = $event" />
@@ -95,7 +104,6 @@
 
         <section v-show="activeStep === 1" id="localEditorPane-points" role="tabpanel" class="local-editor-pane" data-local-editor-pane="points">
           <div class="step-grid step-grid-points">
-            <header class="modeling-heading"><h2>点位建模 <span>共 {{ points.length }} 个点位</span></h2><span>当前配置草稿 · 底部统一保存</span></header>
             <section class="local-section-card list-card point-list-card">
               <div class="inline-actions table-actions modeling-toolbar point-filter-actions">
                 <input id="localPointSearch" v-model="pointKeyword" class="compact-select" type="search" aria-label="搜索点位" placeholder="搜索点位编码 / 名称 / 地址">
@@ -133,15 +141,14 @@
               <div v-if="selectedPoint" class="point-detail-stack">
                 <nav class="point-detail-tabs" role="tablist" aria-label="点位参数分组"><button v-for="tab in pointDetailTabs" :key="tab.key" type="button" role="tab" :aria-selected="pointDetailTab === tab.key" :aria-controls="`localPointDetail-${tab.key}`" :class="{ 'is-active': pointDetailTab === tab.key }" @click="pointDetailTab = tab.key">{{ tab.label }}</button></nav>
                 <div v-show="pointDetailTab === 'base'" id="localPointDetail-base" class="modeling-fields" role="tabpanel">
-                  <PointFieldGrid layout="four-column" :fields="collectionPointFields" :shared-paths="sharedPointPaths" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
-                  <p class="modeling-note">名称、标识、地址、类型、读写及缩放系数在上方列表中编辑；未独立配置的云端属性随点位标识同步更新。</p>
+                  <PointFieldGrid layout="four-column" :fields="collectionPointFields" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
                 </div>
-                <div v-show="pointDetailTab === 'data'" id="localPointDetail-data" class="modeling-fields" role="tabpanel"><PointFieldGrid layout="four-column" :fields="dataPointFields" :shared-paths="sharedPointPaths" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></div>
-                <div v-show="pointDetailTab === 'report'" id="localPointDetail-report" class="modeling-fields" role="tabpanel"><PointFieldGrid layout="four-column" :fields="reportPointFields" :shared-paths="sharedPointPaths" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></div>
+                <div v-show="pointDetailTab === 'data'" id="localPointDetail-data" class="modeling-fields" role="tabpanel"><PointFieldGrid layout="four-column" :fields="dataPointFields" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></div>
+                <div v-show="pointDetailTab === 'report'" id="localPointDetail-report" class="modeling-fields" role="tabpanel"><PointFieldGrid layout="four-column" :fields="reportPointFields" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></div>
                 <div v-show="pointDetailTab === 'protocol'" id="localPointDetail-protocol" class="modeling-fields" role="tabpanel">
                   <h3 class="modeling-subheading">{{ protocolPointTitle }}</h3>
                   <div class="protocol-point-note"><p v-if="protocolPointNotes.addressHints.length">当前协议地址示例：<code v-for="hint in protocolPointNotes.addressHints" :key="hint">{{ hint }}</code></p><p v-for="message in protocolPointNotes.messages" :key="message">{{ message }}</p></div>
-                  <PointFieldGrid v-if="protocolPointFields.length" layout="four-column" :fields="protocolPointFields" :shared-paths="sharedPointPaths" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
+                  <PointFieldGrid v-if="protocolPointFields.length" layout="four-column" :fields="protocolPointFields" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
                   <p v-else class="field-description">当前协议没有额外的点位扩展字段。</p>
                 </div>
                 <div v-show="pointDetailTab === 'readonly'" id="localPointDetail-readonly" class="modeling-fields" role="tabpanel"><div v-if="readonlyItems.length" class="readonly-grid"><div v-for="item in readonlyItems" :key="item.label" class="readonly-card"><small>{{ item.label }}</small><strong>{{ item.value }}</strong></div></div><p v-else class="field-description">当前点位没有额外只读运行态信息。</p></div>
@@ -153,7 +160,6 @@
 
         <section v-show="activeStep === 2" id="localEditorPane-alarm" role="tabpanel" class="local-editor-pane" data-local-editor-pane="alarm">
           <div class="step-grid step-grid-alarm">
-            <header class="modeling-heading"><h2>告警规则 <span>{{ alarmRuleRows.length }} 条规则 · {{ enabledAlarmRuleCount }} 条已启用</span></h2><span>同一点位可配置多条规则</span></header>
             <section class="local-section-card list-card alarm-list-card" :class="{ 'is-empty': alarmRuleRows.length === 0 }">
               <div class="inline-actions table-actions modeling-toolbar alarm-filter-actions">
                 <select v-model="alarmPointFilter" class="compact-select alarm-point-filter" aria-label="筛选关联点位" @change="selectAlarmPointFilter"><option value="">全部点位</option><option v-for="point in points" :key="point.pointId" :value="point.pointId">{{ point.pointName || point.pointCode }}（{{ point.pointCode }}）</option></select>
@@ -162,6 +168,7 @@
                 <span class="modeling-filter-count" :title="selectedPoint?.pointCode">新增至：{{ selectedPoint?.pointName || selectedPoint?.pointCode || (points.length ? '首个点位' : '暂无点位') }}</span><button type="button" class="primary-soft" :disabled="!points.length" @click="addAlarmRuleForCurrent">＋ 新增规则</button>
               </div>
               <div v-if="alarmRuleRows.length === 0" class="empty-state alarm-empty-state">
+                <LocalDeviceEditorIcon name="alarm" />
                 <strong>暂无告警规则</strong>
                 <span>选择关联点位后新增规则，即可配置触发条件与告警级别。</span>
                 <button type="button" class="primary-soft" :disabled="!points.length" @click="addAlarmRuleForCurrent">新增规则</button>
@@ -197,6 +204,7 @@
                   <label>告警级别<el-select :model-value="String(currentAlarmRule.level || '')" clearable @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'level', $event)"><el-option v-for="level in alarmLevels" :key="level.value" :label="level.label" :value="level.value" /></el-select></label>
                   <label>单条规则启用<el-select :model-value="currentAlarmRule.enabled === undefined ? '' : String(Boolean(currentAlarmRule.enabled))" clearable @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'enabled', parseBooleanOption($event))"><el-option label="是" value="true" /><el-option label="否" value="false" /></el-select></label>
                 </div>
+                <h3 class="modeling-subheading alarm-trigger-heading">触发条件</h3>
                 <div class="form-grid alarm-rule-grid alarm-trigger-grid">
                   <label>运算符<el-select :model-value="String(currentAlarmRule.operator || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'operator', $event)"><el-option v-for="operator in alarmOperators" :key="operator" :label="operator" :value="operator" /></el-select></label>
                   <label>阈值<el-input-number :model-value="toNumber(currentAlarmRule.threshold)" controls-position="right" :step="0.0001" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'threshold', $event)" /></label>
@@ -204,7 +212,7 @@
                   <label>描述<el-input :model-value="String(currentAlarmRule.description || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'description', $event)" /></label>
                 </div>
                 <div class="alarm-condition-hint" :title="alarmTriggerHint"><span>触发预览</span><template v-for="(part, partIndex) in alarmLogicParts" :key="partIndex"><span v-if="partIndex" aria-hidden="true">›</span><strong :class="partIndex === alarmLogicParts.length - 1 ? alarmLevelClass(currentAlarmRule.level) : ''">{{ part }}</strong></template><small>仅描述条件，不执行告警</small></div>
-                <p class="modeling-note">点位告警开关与单条规则状态分别显示；修改随设备完整配置统一保存。</p>
+
               </div>
               <div v-else class="empty-state"><strong>暂无可编辑规则</strong><span>选择已有规则，或点击“新增规则”。</span></div>
             </section>
@@ -215,7 +223,7 @@
           <div class="step-grid step-grid-cloud">
             <div class="detail-stack cloud-main-column">
             <section class="local-section-card cloud-identity-card">
-              <EditorSectionHeader title="云平台上报" subtitle="云端身份只用于上报边界，不覆盖本地设备 ID；与基础连接共享配置。" />
+              <EditorSectionHeader title="云端身份" />
               <CloudTargetForm id-prefix="cloud-" :cloud-target="cloudTarget" :topic-preview="cloudTopicPreview" @update-field="updateCloudTargetField" />
             </section>
             <details class="local-section-card cloud-strategy-card supplement-collapse">
@@ -231,7 +239,7 @@
               </FieldGroup>
             </details>
               <section class="local-section-card list-card mapping-list-card">
-                <EditorSectionHeader title="云端属性映射" subtitle="本地标识保持不变，云端属性在上报边界映射。"><template #actions><span class="pill">{{ totalReportFieldCount }} 个上报属性</span></template></EditorSectionHeader>
+                <EditorSectionHeader title="云端属性映射"><template #actions><span class="pill">{{ totalReportFieldCount }} 个上报属性</span></template></EditorSectionHeader>
                 <div class="table-wrap compact mapping-table-wrap">
                   <table class="point-table editor-table cloud-point-table">
                     <thead><tr><th>序号</th><th>点位名称</th><th>本地标识</th><th>云端属性编码</th><th>上报类型</th><th>转换规则</th><th>单位</th><th>启用状态</th><th>操作</th></tr></thead>
@@ -252,7 +260,7 @@
                 </details>
             </div>
                 <section class="local-section-card payload-card">
-                  <EditorSectionHeader title="Payload 预览" subtitle="由当前配置构造；占位值不代表真实采集值。">
+                  <EditorSectionHeader title="Payload 预览">
                     <template #actions><select v-model="payloadPreviewMode" class="compact-select"><option value="property">属性上报</option><option value="event">事件上报</option><option value="full">完整配置摘要</option></select></template>
                   </EditorSectionHeader>
                   <pre class="json-preview">{{ payloadPreview }}</pre>
@@ -262,24 +270,22 @@
 
         <section v-show="activeStep === 4" id="localEditorPane-json" role="tabpanel" class="local-editor-pane" data-local-editor-pane="json">
           <div class="step-grid step-grid-json">
+            <section class="local-section-card json-editor-card">
+              <p class="json-edit-note">先编辑草稿，再校验并应用；保存不会自动应用未应用草稿。</p>
+              <div class="json-editor-toolbar"><span>完整 JSON / {{ jsonSections.find(item => item.key === jsonSection)?.label }}</span><span>UTF-8</span></div>
+              <textarea id="localPointsJson" aria-label="完整设备配置 JSON" v-model="configJson" class="point-json-textarea" spellcheck="false"></textarea>
+              <label class="change-note-label">变更说明（仅用于本次编辑备注）<textarea v-model="changeDescription" class="change-note" placeholder="可选：记录本次配置调整目的"></textarea></label>
+            </section>
             <details class="local-section-card json-sections supplement-collapse">
               <summary>配置章节<span>{{ jsonSections.find(item => item.key === jsonSection)?.label }}</span></summary>
               <button v-for="item in jsonSections" :key="item.key" type="button" class="json-nav-item" :class="{ 'is-active': jsonSection === item.key, 'is-modified': item.status === '有修改' }" @click="jsonSection = item.key"><span>{{ item.label }}</span><small>{{ item.status }}</small></button>
               <p class="json-nav-note">编辑器始终展示完整设备配置；章节仅用于标记关注范围。</p>
             </details>
-            <section class="local-section-card json-editor-card">
-              <EditorSectionHeader title="JSON 高级配置" subtitle="先编辑草稿，再校验并应用；保存不会自动应用未应用草稿。">
-                <template #actions><div class="inline-actions table-actions"><button type="button" @click="formatConfigJson">格式化</button><button type="button" class="primary-soft" @click="applyConfigJson">校验并应用</button><button type="button" @click="syncJsonFromState">恢复当前配置</button></div></template>
-              </EditorSectionHeader>
-              <div class="json-editor-toolbar"><span>完整 JSON / {{ jsonSections.find(item => item.key === jsonSection)?.label }}</span><span>UTF-8</span></div>
-              <textarea id="localPointsJson" aria-label="完整设备配置 JSON" v-model="configJson" class="point-json-textarea" spellcheck="false"></textarea>
-              <label class="change-note-label">变更说明（仅用于本次编辑备注）<textarea v-model="changeDescription" class="change-note" placeholder="可选：记录本次配置调整目的"></textarea></label>
-            </section>
             <aside class="local-section-card schema-card">
               <EditorSectionHeader title="协议字段参考" subtitle="参考来自当前协议元数据，保留完整字段与说明。" />
               <div class="schema-tabs"><button v-for="tab in schemaTabs" :key="tab.key" type="button" :class="{ 'is-active': schemaTab === tab.key }" @click="schemaTab = tab.key">{{ tab.label }}</button></div>
               <p class="schema-reference">{{ schemaTab === 'protocol' ? '协议字段类型与必填标记来自协议元数据。' : '字段参考：沿用现有界面的结构与必填说明，非完整 JSON Schema；保存仍按原规则校验。' }}</p>
-              <div class="schema-table-wrap"><table class="schema-table"><thead><tr><th>字段 / 说明</th><th>{{ schemaTab === 'protocol' ? '类型' : '所属结构' }}</th><th>必填</th></tr></thead><tbody><tr v-for="row in activeSchemaRows" :key="row.field"><td>{{ row.field }}<small>{{ row.description }}</small></td><td>{{ row.type }}</td><td>{{ row.required ? '是' : '否' }}</td></tr></tbody></table></div>
+              <div class="schema-table-wrap"><table class="schema-table"><thead><tr><th>字段 / 说明</th><th>{{ schemaTab === 'protocol' ? '类型' : '所属结构' }}</th><th>必填</th></tr></thead><tbody><tr v-for="row in activeSchemaRows" :key="row.field"><td>{{ row.field }}<small v-if="row.description">{{ row.description }}</small></td><td>{{ row.type }}</td><td>{{ row.required ? '是' : '否' }}</td></tr></tbody></table></div>
               <details class="json-validation-details supplement-collapse">
               <summary>配置校验<span>{{ jsonValidation.errors.length }} 错误 · {{ jsonValidation.warnings.length }} 警告</span></summary>
               <EditorSectionHeader title="配置校验" subtitle="已应用结构化配置的校验，不代表设备连通。" />
@@ -294,6 +300,7 @@
             </aside>
           </div>
         </section>
+        </div>
       </main>
       </div>
 
@@ -323,7 +330,7 @@ import ProtocolDynamicForm from "./LocalDeviceProtocolForm.vue";
 import CloudTargetForm from "./LocalDeviceCloudTargetForm.vue";
 import PointFieldGrid from "./LocalDevicePointFieldGrid.vue";
 import LocalDeviceEditorIcon from "./LocalDeviceEditorIcon.vue";
-import { buildConnectionPayload, buildProtocolInitialModel, extractProtocolModel, getPathValue, setPathValue, validateProtocolModel, type ConnectionPayload, type ProtocolFormModel } from "@/components/protocol/protocol-form-utils";
+import { buildConnectionPayload, buildProtocolInitialModel, displayProtocolFieldDescription, extractProtocolModel, getPathValue, setPathValue, validateProtocolModel, type ConnectionPayload, type ProtocolFormModel } from "@/components/protocol/protocol-form-utils";
 import { buildLocalDevicePayload, buildProtocolPointNotes, createLocalPointId, DEFAULT_ADAPTIVE_CONFIG, validateLocalDeviceDraft, type AdaptiveConfig, type CloudTargetConfig, type LocalDeviceBundle } from "@/features/device/utils/local-device-utils";
 import { buildReadonlyItems, createUniqueCode, alarmRules, supportsAlarmRuleEditing, parseBooleanOption, parseFieldValue, parsePointsJson, serializeAlarmRules, statusLabel, toNumber, type AlarmRule, type FieldValueType } from "@/features/point/utils/point-draft-utils";
 import { buildLocalEditorChecklist, createLocalDeviceId, resolveEditorDeviceId, buildPointModelingOverview, cloneData, cloudPointStatus, cloudTargetSummary, countReportFields, defaultPointTemplate, firstPointValue, hasValue, isOpcUaProtocol, isPlainObject, normalizeCloudTarget, normalizeInitialPoints, sanitizePointForSave } from "@/features/device/utils/local-device-editor-utils";
@@ -539,10 +546,10 @@ const matrixPointFields = computed(() => primaryPointFields.value.filter((field)
 const matrixIdentityFields = computed(() => matrixPointFields.value.filter((field) => field.path === "pointName" || field.path === "pointCode"));
 const matrixValueFields = computed(() => matrixPointFields.value.filter((field) => field.path !== "pointName" && field.path !== "pointCode"));
 const collectionPointFields = computed(() => primaryPointFields.value.filter((field) => !matrixPointFields.value.some((matrixField) => matrixField.path === field.path)));
-const sharedPointPaths = computed(() => ["cacheEnabled", "cacheDuration", ...(protocolPointFields.value.some((field) => field.path === "additionalConfig.byteOrder") ? ["additionalConfig.byteOrder"] : [])]);
+
 const reportPointFields = computed<PointEditorField[]>(() => [{ path: "additionalConfig.reportEnabled", label: "参与设备上报", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.reportField", label: "云端属性编码" }, { path: "additionalConfig.changeThreshold", label: "变化阈值", control: "number", valueType: "number", step: 0.0001 }, { path: "additionalConfig.changeMinIntervalMs", label: "变化最小间隔(ms)", control: "number", valueType: "integer", step: 1 }, { path: "additionalConfig.eventEnabled", label: "事件上报", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.eventMinIntervalMs", label: "事件最小间隔(ms)", control: "number", valueType: "integer", step: 1 }, { path: "cacheEnabled", label: "启用缓存", control: "select", valueType: "integer", options: enableOptions }, { path: "cacheDuration", label: "缓存时长(秒)", control: "number", valueType: "integer", step: 1 }]);
 const cloudReportFields = computed<PointEditorField[]>(() => [{ path: "additionalConfig.reportEnabled", label: "启用上报", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.reportField", label: "云端属性编码", description: "属性标识：reportField" }, { path: "additionalConfig.changeThreshold", label: "变化阈值", control: "number", valueType: "number", step: 0.0001 }, { path: "additionalConfig.changeMinIntervalMs", label: "最小变化间隔(ms)", control: "number", valueType: "integer", step: 1 }, { path: "additionalConfig.eventEnabled", label: "事件上报", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.eventMinIntervalMs", label: "事件最小间隔(ms)", control: "number", valueType: "integer", step: 1 }, { path: "additionalConfig.streamEnabled", label: "实时流", control: "select", valueType: "boolean", options: booleanOptions }, { path: "additionalConfig.historyEnabled", label: "历史", control: "select", valueType: "boolean", options: booleanOptions }]);
-const protocolPointFields = computed<PointEditorField[]>(() => pointFields.value.map((field) => ({ path: protocolPointFieldPath(field), label: field.label || field.name, required: field.required, control: field.type === "boolean" ? "switch" : field.options?.length ? "select" : (field.type === "number" || field.type === "integer") ? "number" : "text", valueType: field.type === "boolean" ? "boolean" : field.type === "number" ? "number" : field.type === "integer" ? "integer" : "string", options: field.options?.map((option) => ({ label: option, value: option })), description: field.description, span: protocolPointFieldSpan(field) })));
+const protocolPointFields = computed<PointEditorField[]>(() => pointFields.value.map((field) => ({ path: protocolPointFieldPath(field), label: field.label || field.name, required: field.required, control: field.type === "boolean" ? "switch" : field.options?.length ? "select" : (field.type === "number" || field.type === "integer") ? "number" : "text", valueType: field.type === "boolean" ? "boolean" : field.type === "number" ? "number" : field.type === "integer" ? "integer" : "string", options: field.options?.map((option) => ({ label: option, value: option })), description: displayProtocolFieldDescription(field.description), span: protocolPointFieldSpan(field) })));
 const protocolPointTitle = computed(() => protocol.value === "MODBUS_TCP" || protocol.value === "MODBUS_RTU" ? "协议扩展（Modbus 的 dataType 会直接影响取值长度和解码）" : "协议扩展");
 const protocolPointNotes = computed(() => buildProtocolPointNotes(protocol.value, protocolSchema.value?.pointAddressHints || [], pointFields.value.length));
 const alarmRuleRows = computed<AlarmRuleRow[]>(() => points.value.flatMap((point, pointIndex) => alarmRules(point).map((rule, ruleIndex) => ({ point, pointIndex, rule, ruleIndex }))));
@@ -574,7 +581,7 @@ const jsonSections = computed(() => [
 ]);
 const jsonValidation = computed(() => validateConfigSnapshot(buildConfigSnapshot()));
 const activeSchemaRows = computed<SchemaRow[]>(() => {
-  if (schemaTab.value === "protocol") return connectionFields.value.map((field) => ({ field: field.name, type: field.type || "string", required: Boolean(field.required), description: field.description || field.label || "ProtocolDescriptor 字段" }));
+  if (schemaTab.value === "protocol") return connectionFields.value.map((field) => ({ field: field.name, type: field.type || "string", required: Boolean(field.required), description: displayProtocolFieldDescription(field.description || field.label || "ProtocolDescriptor 字段") }));
   if (schemaTab.value === "point") return ["pointName", "pointCode", "dataType", "address", "readWrite", "scalingFactor", "offset", "unit", "precision", "collectionMode", "cacheEnabled", "cacheDuration", "priority", "remark"].map((field) => ({ field, type: "DataPoint", required: ["pointName", "pointCode", "address"].includes(field), description: "来自 DataPoint 类型" }));
   if (schemaTab.value === "report") return ["cloudTarget.enabled", "cloudTarget.productKey", "cloudTarget.deviceName", "additionalConfig.reportField", "additionalConfig.reportEnabled", "additionalConfig.changeThreshold", "additionalConfig.changeMinIntervalMs", "additionalConfig.eventMinIntervalMs"].map((field) => ({ field, type: "上报配置", required: false, description: "设备身份或点位属性映射" }));
   if (schemaTab.value === "alarm") return ["alarmEnabled", "alarmRule", "ruleId", "ruleName", "operator", "threshold", "duration", "level", "enabled", "description"].map((field) => ({ field, type: "告警配置", required: false, description: "点位告警触发条件" }));

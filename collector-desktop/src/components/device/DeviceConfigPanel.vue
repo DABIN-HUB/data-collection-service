@@ -3,7 +3,7 @@
     <template v-if="device">
       <div class="workbench-config-rail">
         <section class="local-section-card run-control-card" aria-label="设备运行状态">
-          <div class="runtime-heading"><h3>运行状态</h3><span>设备当前运行态</span></div>
+          <div class="runtime-heading"><h3>运行状态</h3></div>
           <dl class="control-status-row">
             <div class="state-pill"><dt>生命周期</dt><dd :class="statusToneClass(runtimeView.lifecycle)"><i></i>{{ runtimeView.lifecycle }}</dd></div>
             <div class="state-pill"><dt>传输 / 协议</dt><dd>{{ runtimeView.transportProtocol }}</dd></div>
@@ -25,8 +25,10 @@
           <summary>
             <span>协议连接配置</span>
             <button v-if="protocolSchema" type="button" class="protocol-name-badge" title="查看协议说明与能力" @click.stop.prevent="protocolDetailsVisible = true">{{ protocolSchema.title || protocolSchema.protocol }}</button>
-            <span v-if="protocolSchema" class="protocol-field-count">{{ protocolFields.length }} 个连接字段</span>
-            <small :class="protocolValidationTone">{{ protocolValidationText }}</small>
+            <span class="protocol-summary-state">
+              <span v-if="protocolSchema" class="protocol-field-count">{{ protocolFields.length }} 个连接字段</span>
+              <small :class="protocolValidationTone">{{ protocolValidationText }}</small>
+            </span>
           </summary>
           <el-alert v-if="protocolError" :title="protocolError" type="warning" :closable="false" />
           <WorkbenchProtocolForm
@@ -74,11 +76,6 @@
         <el-alert v-if="workbenchRowsError" :title="workbenchRowsError" type="warning" :closable="false" />
 
         <template v-if="activeTab === 'points'">
-          <div class="point-data-meta-row">
-            <span>{{ pointRowsMetaSummary }}</span>
-            <span>当前设备：{{ device.normalizedId }}</span>
-            <span v-if="selectedWorkbenchPoint" class="selected-point-label">已选择 {{ selectedWorkbenchPoint.pointName || selectedWorkbenchPoint.pointCode }}</span>
-          </div>
           <div class="point-content point-data-grid">
             <div class="point-data-table-column table-area">
               <div class="table-scroll">
@@ -95,7 +92,7 @@
                 </el-table>
               </div>
               <div class="industrial-pagination-row">
-                <span>{{ pointRowsSummary }}</span>
+                <span :title="pointRowsSummary">{{ pointRowsMetaSummary }}</span>
                 <el-pagination
                   v-model:current-page="currentPage"
                   v-model:page-size="pageSize"
@@ -106,25 +103,22 @@
                   small
                 />
               </div>
+              <div class="point-data-meta-row">
+                <span>当前设备：{{ device.normalizedId }}</span>
+                <span v-if="selectedWorkbenchPoint" class="selected-point-label">已选择 {{ selectedWorkbenchPoint.pointName || selectedWorkbenchPoint.pointCode }}</span>
+              </div>
               <div class="point-table-scroll-hint">窄窗口可横向滚动；点位编码和操作列固定，完整字段可在详情查看。</div>
             </div>
             <aside class="compact-point-detail">
               <div class="compact-detail-head">
                 <div class="compact-detail-title">
                   <h3>点位详情</h3>
-                  <p v-if="selectedWorkbenchPoint">{{ selectedWorkbenchPoint.pointName || selectedWorkbenchPoint.pointCode || '未命名点位' }} <code>/ {{ selectedWorkbenchPoint.pointCode || selectedWorkbenchPoint.pointId || '-' }}</code></p>
-                </div>
-                <div class="compact-detail-actions">
-                  <button type="button" @click="pointEditVisible = !pointEditVisible">{{ pointEditVisible ? '收起' : '完整编辑' }}</button>
-                  <template v-if="selectedWorkbenchPoint">
-                    <button type="button" @click="openPointRealtime(selectedWorkbenchPoint)">查看实时</button>
-                    <button type="button" @click="$emit('open-history', { deviceId: device.normalizedId, pointRef: String(selectedWorkbenchPoint.pointId || selectedWorkbenchPoint.pointCode || selectedWorkbenchPoint.address || ''), pointName: selectedWorkbenchPoint.pointName, pointLabel: selectedWorkbenchPoint.pointCode || selectedWorkbenchPoint.pointName })">查看历史</button>
-                  </template>
+                  <p v-if="selectedWorkbenchPoint"><span>{{ selectedWorkbenchPoint.pointName || selectedWorkbenchPoint.pointCode || '未命名点位' }}</span><code>{{ selectedWorkbenchPoint.pointCode || selectedWorkbenchPoint.pointId || '-' }}</code></p>
                 </div>
               </div>
               <template v-if="selectedWorkbenchPoint">
                 <dl class="compact-detail-fields">
-                  <div><dt>当前值 <span class="quality-dot" :class="qualityToneClass(selectedWorkbenchPoint)"><i></i>{{ qualityText(selectedWorkbenchPoint) }}</span></dt><dd class="point-detail-value">{{ displayPointValue(selectedWorkbenchPoint) }}<small v-if="selectedWorkbenchPoint.unit">{{ selectedWorkbenchPoint.unit }}</small></dd></div>
+                  <div class="point-detail-metric"><dt>当前值</dt><dd class="point-detail-value"><span>{{ displayPointValue(selectedWorkbenchPoint) }}<small v-if="selectedWorkbenchPoint.unit">{{ selectedWorkbenchPoint.unit }}</small></span><span class="quality-dot" :class="qualityToneClass(selectedWorkbenchPoint)"><i></i>{{ qualityText(selectedWorkbenchPoint) }}</span></dd></div>
                   <div><dt>地址</dt><dd>{{ selectedWorkbenchPoint.address || '-' }}</dd></div>
                   <div><dt>数据类型</dt><dd>{{ selectedWorkbenchPoint.dataType || '-' }}</dd></div>
                   <div><dt>读写权限</dt><dd>{{ selectedWorkbenchPoint.readWrite || '-' }}</dd></div>
@@ -132,6 +126,13 @@
                 </dl>
               </template>
               <el-empty v-else description="点击表格行查看点位详情" />
+              <div class="compact-detail-actions">
+                <button type="button" @click="pointEditVisible = !pointEditVisible">{{ pointEditVisible ? '收起' : '完整编辑' }}</button>
+                <template v-if="selectedWorkbenchPoint">
+                  <button type="button" @click="openPointRealtime(selectedWorkbenchPoint)">查看实时</button>
+                  <button type="button" @click="$emit('open-history', { deviceId: device.normalizedId, pointRef: String(selectedWorkbenchPoint.pointId || selectedWorkbenchPoint.pointCode || selectedWorkbenchPoint.address || ''), pointName: selectedWorkbenchPoint.pointName, pointLabel: selectedWorkbenchPoint.pointCode || selectedWorkbenchPoint.pointName })">查看历史</button>
+                </template>
+              </div>
             </aside>
           </div>
           <PointEditor v-if="pointEditVisible" class="embedded-point-editor" :device-id="device.normalizedId" :protocol="protocolSchema" :protocol-code="protocolKey" @open-history="$emit('open-history', $event)" @open-realtime="$emit('open-realtime', $event)" />
@@ -160,7 +161,7 @@
           <dl class="protocol-field-descriptions">
             <template v-for="field in protocolFields" :key="field.name">
               <dt>{{ field.label || field.name }}</dt>
-              <dd>{{ field.description || '未提供额外字段说明。' }}<span v-if="field.requiredWhen">条件：{{ field.requiredWhen }}</span></dd>
+              <dd>{{ displayProtocolFieldDescription(field.description || '未提供额外字段说明。') }}<span v-if="field.requiredWhen">条件：{{ field.requiredWhen }}</span></dd>
             </template>
           </dl>
         </template>
@@ -189,7 +190,7 @@ import WorkbenchProtocolForm from "@/features/protocol/components/WorkbenchProto
 import RealtimeDataPanel from "@/components/realtime/RealtimeDataPanel.vue";
 import { useDeviceStore } from "@/stores/device.store";
 import { normalizeDeviceStatusDetail, runtimePresentation, type DeviceStatusDetail } from "@/features/diagnostic/utils/device-runtime-utils";
-import { buildConnectionPayload, extractProtocolModel, validateProtocolModel, type ConnectionPayload, type ProtocolFormModel } from "@/components/protocol/protocol-form-utils";
+import { buildConnectionPayload, displayProtocolFieldDescription, extractProtocolModel, validateProtocolModel, type ConnectionPayload, type ProtocolFormModel } from "@/components/protocol/protocol-form-utils";
 import {
   buildDeviceProtocolRequestContext,
   buildDeviceRequestContext,
@@ -721,67 +722,72 @@ onBeforeUnmount(() => {
   display: flex;
   min-width: 0;
   min-height: 0;
+  flex-shrink: 0;
   flex-direction: column;
-  gap: 17px;
+  gap: 14px;
 }
 
 .workbench-config-rail {
   display: grid;
   min-width: 0;
-  gap: 12px;
+  flex-shrink: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
   align-content: start;
 }
 
 .local-section-card {
   min-width: 0;
   color: var(--console-text-secondary);
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-lg);
   background: var(--console-panel);
 }
 
 .run-control-card {
-  display: flex;
-  min-height: 84px;
-  padding: 18px 19px;
-  align-items: center;
-  gap: 28px;
-  flex-wrap: wrap;
+  display: grid;
+  padding: 16px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "heading actions" "facts actions" "note note";
+  align-items: start;
+  gap: 10px 16px;
 }
 
 .runtime-heading {
-  padding-right: 25px;
-  flex: 0 0 auto;
-  border-right: 1px solid var(--console-border-soft);
+  grid-area: heading;
 }
 
 .runtime-heading h3 {
-  margin: 0 0 3px;
-  font-size: 13px;
+  margin: 0;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-section);
   font-weight: 600;
 }
 
-.runtime-heading span,
 .state-pill dt {
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .control-status-row {
-  display: flex;
+  display: grid;
+  grid-area: facts;
   min-width: 0;
   margin: 0;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: 16px 32px;
-  flex-wrap: wrap;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px 16px;
 }
 
 .state-pill {
   display: grid;
   min-width: 0;
-  gap: 3px;
-  flex: 0 1 auto;
+  gap: 4px;
+  align-content: start;
+  padding-right: 12px;
+}
+
+.state-pill:not(:last-child) {
+  border-right: 1px solid var(--console-border-soft);
 }
 
 .state-pill dd {
@@ -790,7 +796,7 @@ onBeforeUnmount(() => {
   margin: 0;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -806,11 +812,13 @@ onBeforeUnmount(() => {
 
 .runtime-note {
   display: flex;
-  margin: -3px 2px 2px;
+  min-width: 0;
+  grid-area: note;
+  margin: 0;
   gap: 6px 20px;
   color: var(--console-text-muted);
-  font-size: 11px;
-  line-height: 1.7;
+  font-size: var(--app-font-size-secondary);
+  line-height: 1.5;
   flex-wrap: wrap;
   overflow-wrap: anywhere;
 }
@@ -825,7 +833,9 @@ onBeforeUnmount(() => {
 }
 
 .run-control-actions {
-  margin-left: auto;
+  grid-area: actions;
+  align-self: center;
+  justify-content: flex-end;
 }
 
 .run-control-actions :deep(.el-button + .el-button),
@@ -837,16 +847,16 @@ onBeforeUnmount(() => {
   min-height: 0;
   padding: 0;
   overflow: hidden;
-  border-color: var(--console-border-soft);
-  border-radius: 6px;
+  border-radius: var(--console-radius-panel);
 }
 
 .protocol-config-collapse > summary {
   display: flex;
-  min-height: 51px;
-  padding: 13px 18px;
+  min-height: 54px;
+  padding: 9px 16px;
   align-items: center;
-  gap: 12px;
+  gap: 8px 12px;
+  flex-wrap: wrap;
   cursor: pointer;
   list-style: none;
 }
@@ -857,27 +867,47 @@ onBeforeUnmount(() => {
 
 .protocol-config-collapse > summary::after {
   color: var(--console-text-muted);
-  content: "展开";
-  font-size: 11px;
+  content: "展开查看 / 编辑 ▾";
+  font-size: var(--app-font-size-secondary);
 }
 
 .protocol-config-collapse[open] > summary {
   border-bottom: 1px solid var(--console-border-soft);
+  background: var(--console-bg-soft);
 }
 
 .protocol-config-collapse[open] > summary::after {
-  content: "收起";
+  content: "收起 ▴";
 }
 
 .protocol-config-collapse > summary > span:first-child {
   color: var(--console-text-primary);
-  font-size: 14px;
+  font-size: var(--app-font-size-section);
   font-weight: 600;
 }
 
+.protocol-config-collapse > summary > span:first-child::before {
+  margin-right: 8px;
+  color: var(--console-text-muted);
+  content: "▸";
+  font-size: var(--app-font-size-secondary);
+}
+
+.protocol-config-collapse[open] > summary > span:first-child::before {
+  content: "▾";
+}
+
+.protocol-summary-state {
+  display: flex;
+  min-width: 0;
+  margin-left: auto;
+  gap: 8px 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
 .protocol-config-collapse > summary small {
-  font-size: 11px;
-  text-align: right;
+  font-size: var(--app-font-size-secondary);
 }
 
 .protocol-config-collapse[open] > .el-alert {
@@ -885,26 +915,27 @@ onBeforeUnmount(() => {
 }
 
 .device-config-workbench-pane .protocol-config-collapse button.protocol-name-badge {
-  height: 23px;
-  min-height: 23px;
-  padding: 1px 8px;
-  color: var(--console-text-muted);
-  border: 1px solid var(--console-border-soft);
-  border-radius: 4px;
-  background: var(--console-bg-soft);
-  font-size: 11px;
+  min-width: 0;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 2px 0;
+  color: var(--console-info-text);
+  border: 0;
+  background: transparent;
+  font-size: var(--app-font-size-secondary);
   font-weight: 400;
+  overflow-wrap: anywhere;
 }
 
 .device-config-workbench-pane .protocol-config-collapse button.protocol-name-badge:hover {
   color: var(--console-primary);
-  background: var(--app-color-info-soft);
+  background: transparent;
+  text-decoration: underline;
 }
 
 .protocol-field-count {
-  margin-left: auto;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .protocol-capability-strip {
@@ -949,7 +980,7 @@ onBeforeUnmount(() => {
 
 .schema-actions {
   display: flex;
-  padding: 12px 18px;
+  padding: 12px 16px;
   align-items: center;
   justify-content: space-between;
   gap: 18px;
@@ -962,13 +993,13 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 5px;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
 }
 
 .device-config-workbench-pane .protocol-config-collapse .schema-toolbar :deep(.el-button) {
   padding: 5px 12px;
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
 }
 
 .device-config-workbench-pane .protocol-config-collapse .schema-toolbar :deep(.el-button:not(.el-button--primary, :disabled)) {
@@ -979,6 +1010,8 @@ onBeforeUnmount(() => {
   display: flex;
   min-width: 0;
   min-height: 0;
+  padding: 0 16px 14px;
+  flex-shrink: 0;
   flex-direction: column;
   overflow: hidden;
 }
@@ -986,37 +1019,46 @@ onBeforeUnmount(() => {
 .device-data-topline {
   display: flex;
   min-width: 0;
-  min-height: 54px;
-  padding: 0 18px;
+  min-height: 50px;
+  padding: 10px 0 0;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 8px 16px;
   border-bottom: 1px solid var(--console-border-soft);
   flex-wrap: wrap;
 }
 
 .device-inner-tabbar {
-  display: inline-flex;
-  min-height: 54px;
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
   align-items: center;
-  gap: 24px;
+  gap: 8px;
+  overflow-x: auto;
 }
 
-.device-inner-tab {
+.device-config-workbench-pane button.device-inner-tab {
   position: relative;
-  min-height: 54px;
-  padding: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  flex-shrink: 0;
   color: var(--console-text-muted);
   border: 0;
   border-radius: 0;
   background: transparent;
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
+  white-space: nowrap;
 }
 
-.device-inner-tab:hover,
-.device-inner-tab.is-active {
-  color: var(--console-text-secondary);
+.device-config-workbench-pane button.device-inner-tab:hover:not(:disabled),
+.device-config-workbench-pane button.device-inner-tab.is-active {
+  color: var(--console-info-text);
   background: transparent;
+}
+
+.device-config-workbench-pane button.device-inner-tab.is-active {
+  font-weight: 600;
 }
 
 .device-inner-tab.is-active::after {
@@ -1025,27 +1067,23 @@ onBeforeUnmount(() => {
   bottom: 0;
   left: 0;
   height: 2px;
-  background: var(--console-primary-hover);
+  background: var(--console-primary);
   content: "";
 }
 
 .tab-count {
-  margin-left: 5px;
-  padding: 1px 5px;
+  margin-left: 3px;
   color: var(--console-info-text);
-  border-radius: var(--console-radius-sm);
-  background: var(--app-color-info-soft);
-  font-size: 10px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .point-data-meta-row {
   display: flex;
-  min-height: 42px;
-  padding: 10px 18px;
+  padding: 4px 0;
   align-items: center;
-  gap: 8px 18px;
+  gap: 4px 12px;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.5;
   flex-wrap: wrap;
   overflow-wrap: anywhere;
@@ -1060,7 +1098,9 @@ onBeforeUnmount(() => {
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-columns: minmax(0, 1fr) 257px;
+  padding-top: 12px;
+  grid-template-columns: minmax(0, 1fr) 248px;
+  gap: 16px;
   align-items: stretch;
 }
 
@@ -1073,17 +1113,22 @@ onBeforeUnmount(() => {
 }
 
 .table-scroll {
+  min-width: 0;
   min-height: 0;
-  flex: 1 1 auto;
   overflow: auto;
 }
 
 .industrial-point-table {
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
+  font-variant-numeric: tabular-nums;
 }
 
 .industrial-point-table :deep(.el-table__cell) {
-  padding: 10px 0;
+  padding: 8px 0;
+}
+
+.industrial-point-table :deep(.cell) {
+  overflow-wrap: anywhere;
 }
 
 .industrial-point-table :deep(.el-table__row) {
@@ -1094,66 +1139,68 @@ onBeforeUnmount(() => {
   --el-table-tr-bg-color: var(--app-color-info-soft);
 }
 
+.industrial-point-table :deep(.el-table__row.is-selected-point > .el-table__cell) {
+  background: var(--app-color-info-soft);
+}
+
 .industrial-point-table :deep(.is-selected-point td:first-child) {
-  box-shadow: inset 3px 0 var(--console-primary-hover);
+  box-shadow: inset 3px 0 var(--console-primary);
 }
 
 .quality-dot {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
+  white-space: nowrap;
 }
 
-.table-link-button {
+.device-config-workbench-pane button.table-link-button,
+.device-config-workbench-pane .compact-detail-actions button {
   min-height: 24px;
   padding: 0;
   color: var(--console-info-text);
   border: 0;
+  border-radius: var(--console-radius-sm);
   background: transparent;
+  font-size: var(--app-font-size-body);
+}
+
+.device-config-workbench-pane button.table-link-button:hover:not(:disabled),
+.device-config-workbench-pane .compact-detail-actions button:hover:not(:disabled) {
+  color: var(--console-primary-hover);
+  background: transparent;
+  text-decoration: underline;
 }
 
 .industrial-pagination-row {
   display: flex;
   min-height: 44px;
-  padding: 10px 18px;
+  padding: 10px 0 0;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   color: var(--console-text-muted);
-  border-top: 1px solid var(--console-border-soft);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   flex-wrap: wrap;
 }
 
 .compact-point-detail {
+  display: flex;
   min-width: 0;
   min-height: 0;
-  padding: 18px;
+  padding: 0 0 0 16px;
+  flex-direction: column;
+  gap: 12px;
   color: var(--console-text-secondary);
   border-left: 1px solid var(--console-border-soft);
-  background: var(--console-bg-soft);
-}
-
-.compact-detail-head,
-.compact-detail-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.compact-detail-head {
-  margin-bottom: 12px;
-  align-items: flex-start;
 }
 
 .compact-detail-head h3 {
   margin: 0;
-  color: var(--console-text-muted);
-  font-size: 12px;
-  font-weight: 400;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-section);
+  font-weight: 600;
 }
 
 .compact-detail-title {
@@ -1161,73 +1208,98 @@ onBeforeUnmount(() => {
 }
 
 .compact-detail-title p {
+  display: flex;
   margin: 4px 0 0;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 8px;
   color: var(--console-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   line-height: 1.5;
+  flex-wrap: wrap;
   overflow-wrap: anywhere;
 }
 
 .compact-detail-title code {
   color: var(--console-text-muted);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 11px;
-}
-
-.compact-detail-head button {
-  min-height: 24px;
-  padding: 0;
-  color: var(--console-info-text);
-  border: 0;
-  background: transparent;
+  font-size: var(--app-font-size-secondary);
 }
 
 .compact-detail-fields {
   display: grid;
   margin: 0;
-  padding: 12px;
-  grid-template-columns: minmax(180px, 1.3fr) repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  border: 1px solid var(--console-border-soft);
-  border-radius: var(--console-radius-md);
-  background: var(--console-panel);
-  font-size: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: var(--app-font-size-body);
   line-height: 1.5;
 }
 
 .compact-detail-fields > div {
+  display: grid;
   min-width: 0;
+  padding: 7px 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 8px;
+  border-bottom: 1px solid var(--console-border-soft);
 }
 
 .compact-detail-fields dt {
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .compact-detail-fields dd {
-  margin: 7px 0 0;
+  min-width: 0;
+  margin: 0;
   color: var(--console-text-secondary);
+  text-align: right;
   overflow-wrap: anywhere;
 }
 
-.point-detail-value {
-  color: var(--console-text-primary) !important;
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 20px;
+.compact-detail-fields > .point-detail-metric {
+  padding: 0 0 4px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  border-bottom: 0;
+}
+
+.compact-detail-fields .point-detail-value {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-metric);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.point-detail-value > span {
+  min-width: 0;
+}
+
+.point-detail-value .quality-dot {
+  padding: 3px 7px;
+  border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+  border-radius: var(--console-radius-sm);
+  background: color-mix(in srgb, currentColor 10%, transparent);
   font-weight: 500;
-  line-height: 1.4;
 }
 
 .point-detail-value small {
-  margin-left: 8px;
-  color: var(--console-text-muted);
-  font-family: var(--app-font-family);
-  font-size: 12px;
-  font-weight: 400;
+  margin-left: 4px;
+  font-size: var(--app-font-size-section);
 }
 
 .compact-detail-actions {
-  justify-content: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
 }
 
 .industrial-pagination-row :deep(.el-pagination) {
@@ -1236,11 +1308,9 @@ onBeforeUnmount(() => {
 }
 
 .point-table-scroll-hint {
-  padding: 6px 14px;
+  padding: 4px 0;
   color: var(--console-text-muted);
-  border-top: 1px solid var(--console-border-soft);
-  background: var(--console-bg-soft);
-  font-size: 10px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.5;
 }
 
@@ -1250,7 +1320,7 @@ onBeforeUnmount(() => {
 
 .embedded-point-editor {
   max-height: 420px;
-  margin: 0 18px 18px;
+  margin-top: 14px;
   padding-top: 14px;
   overflow: auto;
   border-top: 1px solid var(--console-border-soft);
@@ -1262,62 +1332,84 @@ onBeforeUnmount(() => {
   outline-offset: 3px;
 }
 
-@media (max-width: 900px) {
+.device-config-workbench-pane button.device-inner-tab:focus-visible,
+.protocol-config-collapse > summary:focus-visible {
+  outline-offset: -3px;
+}
+
+@media (max-width: 1380px) {
   .point-data-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .compact-point-detail {
-    padding-top: 18px;
+    padding: 14px 0 0;
     border-top: 1px solid var(--console-border-soft);
     border-left: 0;
   }
 
   .compact-detail-fields {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 20px;
   }
 
+  .compact-detail-fields > .point-detail-metric {
+    grid-column: 1 / -1;
+  }
 }
 
-@media (max-width: 760px) {
-  .control-status-row {
-    display: grid;
+@media (max-width: 1240px) {
+  .run-control-card {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "heading" "facts" "actions" "note";
   }
 
   .run-control-actions {
-    margin-left: 0;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 720px), (min-width: 901px) and (max-width: 980px) {
+  .control-status-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .device-data-topline {
-    padding-bottom: 12px;
-  }
-
-  .device-inner-tabbar {
-    gap: 18px;
-    overflow-x: auto;
-  }
-
-  .protocol-config-collapse > summary {
-    flex-wrap: wrap;
-  }
-
-  .protocol-config-collapse > summary small {
-    margin-left: 0;
-  }
-
-  .runtime-heading {
-    padding-right: 0;
+  .state-pill:nth-child(2n) {
     border-right: 0;
   }
 
-  .device-data-topline,
-  .device-inner-tabbar {
-    max-width: 100%;
+  .device-data-topline {
+    padding-bottom: 10px;
   }
 
-  .device-inner-tab {
-    flex-shrink: 0;
+  .protocol-summary-state {
+    margin-left: 0;
+  }
+
+  .selected-point-label {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .control-status-row,
+  .compact-detail-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .state-pill:not(:last-child) {
+    border-right: 0;
+    border-bottom: 1px solid var(--console-border-soft);
+    padding-bottom: 8px;
+  }
+
+  .run-control-card,
+  .protocol-config-collapse > summary {
+    padding-inline: 12px;
+  }
+
+  .device-data-panel {
+    padding-inline: 12px;
   }
 }
 </style>

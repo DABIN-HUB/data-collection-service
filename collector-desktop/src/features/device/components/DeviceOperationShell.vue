@@ -1,54 +1,54 @@
 <template>
   <section id="deviceOperationPanel" class="local-editor local-device-panel local-device-web-dialog device-operation-panel config-workspace">
     <nav class="config-breadcrumb" aria-label="当前位置">
-      <button type="button" @click="backToDeviceList">设备管理</button><span aria-hidden="true">/</span><span>{{ activeTab === 'config' ? '设备配置' : '设备工作台' }}</span>
+      <button type="button" @click="backToDeviceList">设备管理</button><span aria-hidden="true">/</span><span>设备工作台</span>
     </nav>
     <div class="local-editor-title">
-      <div>
-        <h3>{{ selectedDeviceName }}</h3>
-        <p>{{ selectedDeviceId || "从设备管理列表选择设备" }} · {{ selectedDeviceProtocol }} · {{ deviceAddress(deviceStore.selectedDevice) }}</p>
+      <div class="operation-device-identity">
+        <div class="operation-device-name">
+          <h3>{{ selectedDeviceName }}</h3>
+          <span v-if="selectedStatusPresentation" class="operation-status-chip" :class="selectedStatusPresentation.statusTone"><i aria-hidden="true"></i>{{ selectedStatusPresentation.statusLabel }}</span>
+        </div>
+        <dl class="config-overview-fields" aria-label="当前设备配置上下文">
+          <div><dt>设备 ID</dt><dd>{{ selectedDeviceId || '-' }}</dd></div>
+          <div><dt>协议</dt><dd>{{ selectedDeviceProtocol }}</dd></div>
+          <div><dt>地址</dt><dd>{{ deviceAddress(deviceStore.selectedDevice) }}</dd></div>
+          <div><dt>配置来源</dt><dd>{{ deviceStore.selectedDevice?.configSource || '-' }}</dd></div>
+          <div><dt>设备分组</dt><dd>{{ deviceStore.selectedDevice?.displayGroup || '未分组' }}</dd></div>
+          <div><dt>采集周期</dt><dd>{{ deviceStore.selectedDevice?.collectionInterval == null ? '-' : `${deviceStore.selectedDevice.collectionInterval} ms` }}</dd></div>
+        </dl>
       </div>
-      <div class="local-editor-title-actions">
+      <div class="config-overview-actions">
+        <button type="button" :disabled="!selectedDeviceId || deviceConfigOperatingId === `refresh:${selectedDeviceId}`" @click="operateDeviceConfig(selectedDeviceId, 'refresh')">刷新配置</button>
+        <button type="button" :disabled="!selectedDeviceId" @click="openSelectedDeviceRuntimeStatus">运行状态</button>
+        <button type="button" :disabled="!selectedDeviceId" @click="openSelectedDeviceAlarmHistory">告警历史</button>
+        <button type="button" class="danger" :disabled="!selectedDeviceId || deviceConfigOperatingId === `clear:${selectedDeviceId}`" @click="operateDeviceConfig(selectedDeviceId, 'clear')">清理缓存</button>
         <button type="button" @click="backToDeviceList">返回列表</button>
       </div>
     </div>
 
-    <div class="local-editor-tabs" role="tablist" aria-label="设备操作工作台分区">
-      <button type="button" class="local-editor-tab" :class="{ 'is-active': activeTab === 'config' }" @click="openWorkbenchTab('config')">
+    <nav class="local-editor-tabs" aria-label="设备操作工作台分区">
+      <button type="button" class="local-editor-tab" :class="{ 'is-active': activeTab === 'config' }" :aria-current="activeTab === 'config' ? 'page' : undefined" @click="openWorkbenchTab('config')">
         <strong>设备配置工作台</strong>
       </button>
-      <button type="button" class="local-editor-tab" :class="{ 'is-active': activeTab === 'control' }" @click="openWorkbenchTab('control')">
+      <button type="button" class="local-editor-tab" :class="{ 'is-active': activeTab === 'control' }" :aria-current="activeTab === 'control' ? 'page' : undefined" @click="openWorkbenchTab('control')">
         <strong>批量和协议命令</strong>
       </button>
-      <button type="button" class="local-editor-tab" :class="{ 'is-active': activeTab === 'shadow' }" @click="openWorkbenchTab('shadow')">
+      <button type="button" class="local-editor-tab" :class="{ 'is-active': activeTab === 'shadow' }" :aria-current="activeTab === 'shadow' ? 'page' : undefined" @click="openWorkbenchTab('shadow')">
         <strong>设备影子</strong>
       </button>
-    </div>
+    </nav>
 
     <div class="local-editor-layout">
       <div class="local-editor-body device-operation-body">
-        <div class="config-overview" aria-label="当前设备配置上下文">
-          <dl class="config-overview-fields">
-            <div><dt>设备分组</dt><dd>{{ deviceStore.selectedDevice?.displayGroup || '未分组' }}</dd></div>
-            <div><dt>配置来源</dt><dd>{{ deviceStore.selectedDevice?.configSource || 'local' }}</dd></div>
-            <div><dt>采集周期</dt><dd>{{ deviceStore.selectedDevice?.collectionInterval ?? '-' }} ms</dd></div>
-          </dl>
-          <div class="config-overview-actions">
-            <button type="button" :disabled="!selectedDeviceId || deviceConfigOperatingId === `refresh:${selectedDeviceId}`" @click="operateDeviceConfig(selectedDeviceId, 'refresh')">刷新配置</button>
-            <button type="button" :disabled="!selectedDeviceId" @click="openSelectedDeviceRuntimeStatus">运行状态</button>
-            <button type="button" :disabled="!selectedDeviceId" @click="openSelectedDeviceAlarmHistory">告警历史</button>
-            <button type="button" class="danger" :disabled="!selectedDeviceId || deviceConfigOperatingId === `clear:${selectedDeviceId}`" @click="operateDeviceConfig(selectedDeviceId, 'clear')">清理缓存</button>
-          </div>
-        </div>
-        <section v-if="activeTab !== 'config'" class="operation-runtime" aria-label="设备运行状态">
-          <div class="operation-runtime-heading"><strong>设备运行状态</strong><small>当前设备运行快照</small></div>
+        <details v-if="activeTab !== 'config'" class="operation-runtime" aria-label="设备运行状态">
+          <summary class="operation-runtime-heading"><strong>运行快照</strong><span class="runtime-preview-text" :class="previewChecklistClass">实时点位：{{ previewStatusText }}</span></summary>
           <dl>
-            <div><dt>生命周期</dt><dd>{{ selectedRuntimeSnapshot?.phase || selectedOperationStatus }}</dd></div>
-            <div><dt>传输连接</dt><dd>{{ selectedConnectionText }}</dd></div>
-            <div><dt>协议就绪</dt><dd>{{ selectedRuntimeSnapshot?.ready === true ? '就绪' : selectedRuntimeSnapshot?.ready === false ? '未就绪' : '未知' }}</dd></div>
-            <div><dt>实时点位</dt><dd :class="previewChecklistClass">{{ previewStatusText }}</dd></div>
+            <div><dt>生命周期</dt><dd>{{ selectedStatusPresentation?.lifecycle || '未知' }}</dd></div>
+            <div><dt>传输连接</dt><dd>{{ deviceStore.selectedDevice?.runtimeStale ? '未知' : selectedConnectionText }}</dd></div>
+            <div><dt>协议就绪</dt><dd>{{ deviceStore.selectedDevice?.runtimeStale ? '未知' : selectedRuntimeSnapshot?.ready === true ? '就绪' : selectedRuntimeSnapshot?.ready === false ? '未就绪' : '未知' }}</dd></div>
           </dl>
-        </section>
+        </details>
         <slot :device-id="selectedDeviceId" :device="deviceStore.selectedDevice" :realtime-preview-rows="realtimePreviewRows" />
       </div>
     </div>
@@ -63,6 +63,7 @@ import { useRoute, useRouter } from "vue-router";
 import { clearDeviceConfig, refreshDeviceConfig } from "@/api/config.api";
 import { getDeviceRealtimeData } from "@/api/data.api";
 import { DEVICE_CONFIG_ACTIONS, buildDeviceConfigActionMessage, normalizeDeviceConfigActionResult, type DeviceConfigActionType } from "@/features/device/utils/device-config-actions-utils";
+import { deviceListPresentation } from "@/features/device/utils/device-list-presentation";
 import { buildDeviceRequestContext, isSameDeviceRequestContext } from "@/features/device/utils/device-request-lifecycle";
 import { normalizeRealtimeRows } from "@/features/realtime/utils/realtime-utils";
 import { buildContextualReadStatus, hasLastGoodForContext, shouldClearLastGoodForRequest } from "@/features/request/utils/context-last-good";
@@ -93,6 +94,10 @@ const activeTab = computed(() => props.activeTab);
 const selectedDeviceId = computed(() => deviceStore.selectedDevice?.normalizedId || deviceStore.selectedDeviceId || queryDeviceId());
 const selectedDeviceName = computed(() => deviceStore.selectedDevice?.displayName || selectedDeviceId.value || "请选择设备");
 const selectedDeviceProtocol = computed(() => deviceStore.selectedDevice?.displayProtocol || String(deviceStore.selectedDevice?.protocolType || deviceStore.selectedDevice?.connectionType || "-"));
+const selectedStatusPresentation = computed(() => {
+  const device = deviceStore.selectedDevice;
+  return device ? deviceListPresentation(device, device.runtimeStale ? "STALE" : String(device.status || "UNKNOWN").toUpperCase()) : null;
+});
 const selectedRuntimeSnapshot = computed<DeviceRuntimeSnapshot | undefined>(() => {
   const deviceId = selectedDeviceId.value;
   return deviceStore.selectedDevice?.runtime || (deviceId ? deviceStore.runtimeMap[deviceId] : undefined);
@@ -114,19 +119,14 @@ const previewStatusText = computed(() => {
   if (previewStatusMessage.value) {
     return previewStatusMessage.value;
   }
+  if (!hasLastGoodForContext(lastSuccessfulPreviewContext.value, currentPreviewRequestContext(), isSameDeviceRequestContext)) return "未知";
   return realtimePreviewRows.value.length > 0 ? `${realtimePreviewRows.value.length} 个` : "0 个";
 });
 const previewChecklistClass = computed(() => {
-  if (previewError.value && !hasLastGoodForContext(lastSuccessfulPreviewContext.value, currentPreviewRequestContext(), isSameDeviceRequestContext)) {
-    return "is-error";
-  }
-  return realtimePreviewRows.value.length > 0 || hasLastGoodForContext(lastSuccessfulPreviewContext.value, currentPreviewRequestContext(), isSameDeviceRequestContext) ? "is-ok" : "is-warn";
+  const hasLastGood = hasLastGoodForContext(lastSuccessfulPreviewContext.value, currentPreviewRequestContext(), isSameDeviceRequestContext);
+  if (previewError.value) return hasLastGood ? "is-warn" : "is-error";
+  return hasLastGood && !previewLoading.value ? "is-ok" : "is-warn";
 });
-const selectedOperationStatus = computed(() => {
-  const runtime = selectedRuntimeSnapshot.value;
-  return String(runtime?.phase || deviceStore.selectedDevice?.status || deviceStore.selectedDevice?.["runtimeStatus"] || "未知");
-});
-
 onMounted(async () => {
   await appStore.initialize();
   applyRouteDevice();
@@ -302,25 +302,27 @@ function deviceAddress(device: DeviceInfo | DeviceViewModel | null): string {
   min-width: 0;
   min-height: 0;
   height: 100%;
-  padding: 23px 30px 24px;
+  padding: 15px 20px 22px;
   flex-direction: column;
   overflow: auto;
   color: var(--console-text-secondary);
   background: var(--console-bg);
+  font-variant-numeric: tabular-nums;
 }
 
 .config-breadcrumb {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 10px;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .config-workspace .config-breadcrumb button {
   min-height: 24px;
   padding: 0;
-  color: var(--console-text-muted);
+  color: var(--console-info-text);
   border: 0;
   background: transparent;
   font: inherit;
@@ -329,72 +331,92 @@ function deviceAddress(device: DeviceInfo | DeviceViewModel | null): string {
 .config-workspace .local-editor-title {
   display: flex;
   min-width: 0;
-  padding: 12px 0 20px;
+  padding: 10px 0 13px;
   flex-shrink: 0;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
+  flex-wrap: wrap;
+  gap: 10px 16px;
 }
 
-.local-editor-title > div:first-child {
+.operation-device-identity {
   min-width: 0;
+  flex: 1 1 600px;
+}
+
+.operation-device-name {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
 }
 
 .local-editor-title h3 {
   margin: 0;
   color: var(--console-text-primary);
-  font-size: 26px;
+  font-size: var(--app-font-size-title);
   font-weight: 600;
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
-.local-editor-title p {
-  margin: 7px 0 0;
+.operation-status-chip {
+  display: inline-flex;
+  min-height: 26px;
+  padding: 1px 8px;
+  align-items: center;
+  gap: 7px;
   color: var(--console-text-muted);
-  font-size: 12px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+  border-radius: var(--console-radius-md);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: var(--app-font-size-secondary);
 }
 
-.local-editor-title-actions {
-  display: flex;
-  flex-shrink: 0;
-  gap: 8px;
+.operation-status-chip i {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
 }
 
-.config-workspace .local-editor-title-actions button {
-  min-height: 35px;
-  padding: 0 13px;
-  color: var(--console-text-secondary);
-  border: 1px solid var(--console-input-border);
-  border-radius: 6px;
-  background: var(--console-panel);
-  font: inherit;
-  font-size: 12px;
+.operation-status-chip.is-online {
+  color: var(--console-success-text);
+}
+
+.operation-status-chip.is-wait {
+  color: var(--console-warning-text);
+}
+
+.operation-status-chip.is-error {
+  color: var(--console-danger-text);
 }
 
 .config-workspace .local-editor-tabs {
   display: flex;
   min-width: 0;
-  min-height: 43px;
+  min-height: 44px;
+  margin-bottom: 14px;
   flex-shrink: 0;
-  gap: 28px;
+  gap: 20px;
   overflow-x: auto;
   border-bottom: 1px solid var(--console-border-soft);
 }
 
 .config-workspace button.local-editor-tab {
   position: relative;
-  min-height: 43px;
-  padding: 0 0 12px;
+  min-height: 44px;
+  padding: 0 13px;
   flex: 0 0 auto;
   color: var(--console-text-muted);
   border: 0;
+  border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   font: inherit;
-  font-size: 12px;
+  font-size: 15px;
   white-space: nowrap;
 }
 
@@ -403,7 +425,7 @@ function deviceAddress(device: DeviceInfo | DeviceViewModel | null): string {
 }
 
 .config-workspace button.local-editor-tab.is-active {
-  color: var(--console-primary);
+  color: var(--console-info-text);
   border-bottom: 2px solid var(--console-primary);
 }
 
@@ -421,9 +443,9 @@ function deviceAddress(device: DeviceInfo | DeviceViewModel | null): string {
 .device-operation-body {
   min-width: 0;
   min-height: 0;
+  flex: none;
 }
 
-.config-overview,
 .config-overview-fields,
 .config-overview-fields > div,
 .config-overview-actions {
@@ -433,52 +455,53 @@ function deviceAddress(device: DeviceInfo | DeviceViewModel | null): string {
   flex-wrap: wrap;
 }
 
-.config-overview {
-  min-height: 58px;
-  padding: 12px 0 16px;
-  justify-content: space-between;
-  gap: 12px;
-}
-
 .config-overview-fields {
-  margin: 0;
-  gap: 12px 24px;
-  font-size: 11px;
+  margin: 7px 0 0;
+  gap: 4px 16px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .config-overview-fields > div {
-  gap: 9px;
+  gap: 6px;
 }
 
 .config-overview-fields dt {
+  flex: none;
   color: var(--console-text-muted);
 }
 
 .config-overview-fields dd {
+  min-width: 0;
   margin: 0;
   overflow-wrap: anywhere;
 }
 
 .config-overview-actions {
+  flex: 0 1 auto;
+  justify-content: flex-end;
   gap: 8px;
 }
 
 .config-workspace .config-overview-actions button {
-  min-height: 30px;
-  padding: 0 4px;
-  color: var(--console-primary);
-  border: 0;
-  background: transparent;
+  min-height: var(--app-control-height);
+  padding: 0 12px;
+  color: var(--console-text-primary);
+  border: 1px solid var(--console-input-border);
+  border-radius: var(--console-radius-md);
+  background: var(--console-input-bg);
   font: inherit;
-  font-size: 11px;
+  font-size: var(--app-font-size-body);
 }
 
 .config-workspace .config-overview-actions button.danger {
   color: var(--console-danger-text);
+  border-color: color-mix(in srgb, var(--console-danger-text) 44%, transparent);
+  background: transparent;
 }
 
 .config-workspace .config-overview-actions button:hover:not(:disabled) {
-  background: var(--app-color-info-soft);
+  border-color: var(--console-input-border-hover);
+  background: var(--console-bg-soft);
 }
 
 .config-workspace button:disabled {
@@ -492,43 +515,47 @@ function deviceAddress(device: DeviceInfo | DeviceViewModel | null): string {
 }
 
 .operation-runtime {
-  display: flex;
   min-width: 0;
-  margin-bottom: 17px;
-  padding: 18px 19px;
-  align-items: center;
-  gap: 28px;
-  border: 1px solid var(--console-border-soft);
-  border-radius: 8px;
+  margin-bottom: 14px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--console-radius-panel);
   background: var(--console-panel);
 }
 
 .operation-runtime-heading {
-  display: grid;
-  padding-right: 24px;
-  gap: 4px;
-  border-right: 1px solid var(--console-border-soft);
-  font-size: 13px;
+  min-height: 36px;
+  padding: 7px 0;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-body);
+  cursor: pointer;
 }
 
-.operation-runtime-heading small,
+.runtime-preview-text {
+  margin-left: 12px;
+  overflow-wrap: anywhere;
+}
+
+.runtime-preview-text,
 .operation-runtime dt {
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .operation-runtime dl {
-  display: flex;
+  display: grid;
   min-width: 0;
   margin: 0;
+  padding: 12px 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px 32px;
-  flex-wrap: wrap;
+  border-top: 1px solid var(--console-border-soft);
 }
 
 .operation-runtime dd {
   max-width: 350px;
   margin: 6px 0 0;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   overflow-wrap: anywhere;
 }
 
@@ -546,13 +573,17 @@ function deviceAddress(device: DeviceInfo | DeviceViewModel | null): string {
 
 @media (max-width: 1280px) {
   .device-operation-panel.config-workspace {
-    padding: 22px 24px;
+    padding: 15px 20px 20px;
+  }
+
+  .config-overview-actions {
+    justify-content: flex-start;
   }
 }
 
 @media (max-width: 760px) {
   .device-operation-panel.config-workspace {
-    padding: 20px 14px;
+    padding: 12px 14px 20px;
   }
 
   .config-workspace .local-editor-title {
@@ -560,24 +591,17 @@ function deviceAddress(device: DeviceInfo | DeviceViewModel | null): string {
     flex-wrap: wrap;
   }
 
-  .local-editor-title h3 {
-    font-size: 23px;
-  }
-
   .config-workspace .local-editor-tabs {
-    gap: 20px;
+    gap: 6px;
   }
 
-  .operation-runtime {
-    padding: 15px;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: 15px;
+  .operation-device-identity {
+    flex-basis: 100%;
   }
 
-  .operation-runtime-heading {
-    padding-right: 0;
-    border-right: 0;
+  .operation-runtime dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 16px;
   }
 }
 </style>

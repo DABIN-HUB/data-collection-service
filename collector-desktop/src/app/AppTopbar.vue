@@ -20,6 +20,7 @@
       <span class="node-item node-health is-unknown"><i></i>{{ systemStatusText }}</span>
       <span class="node-divider node-clock"></span>
       <span class="node-item node-clock"><span>本机时间: <strong>{{ liveClock }}</strong></span></span>
+      <ThemeToggle />
     </div>
   </header>
 </template>
@@ -29,6 +30,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 
 import { navigationGroups } from "@/app/navigation";
+import ThemeToggle from "@/app/ThemeToggle.vue";
 import { useAppStore } from "@/stores/app.store";
 
 defineProps<{ navigationOpen: boolean }>();
@@ -62,13 +64,13 @@ function tickClock() {
   display: flex;
   flex: 0 0 auto;
   min-height: var(--app-topbar-height);
-  padding: 0 28px;
+  padding: 0 22px;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
   border-bottom: 1px solid var(--app-color-border);
   background: var(--app-color-panel);
-  box-shadow: 0 1px 3px rgb(16 42 53 / 5%);
+  box-shadow: none;
 }
 
 .app-topbar .node-status-bar {
@@ -76,7 +78,7 @@ function tickClock() {
   align-items: center;
   gap: var(--app-space-3);
   color: var(--app-color-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .app-topbar .node-item {
@@ -105,14 +107,18 @@ function tickClock() {
 }
 
 .app-topbar__page {
+  min-width: 0;
+  overflow: hidden;
   color: var(--console-text-primary);
-  font-size: 13px;
+  font-size: var(--app-font-size-title);
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .app-topbar__group {
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .app-topbar__separator {
@@ -169,5 +175,15 @@ function tickClock() {
   .app-topbar .node-divider {
     display: none;
   }
+
+  .app-topbar--device-list .app-topbar__group,
+  .app-topbar--device-list .app-topbar__separator {
+    display: none;
+  }
+
+  .app-topbar .node-status-bar {
+    gap: var(--app-space-2);
+  }
 }
+
 </style>

@@ -4,7 +4,6 @@
       <div class="device-title-block">
         <div class="device-title-line">
           <h1>设备管理</h1>
-          <span class="device-count" aria-live="polite">{{ deviceInventoryLabel }}</span>
         </div>
       </div>
       <div class="device-heading-actions">
@@ -19,12 +18,16 @@
     </header>
 
     <div class="device-summary" aria-label="设备汇总">
-      <div v-for="item in deviceSummaryItems" :key="item.label" class="device-summary-item">
+      <div v-for="item in devicePrimarySummaryItems" :key="item.label" class="device-summary-item" :class="item.tone">
         <span>{{ item.label }}</span><strong>{{ item.value }}</strong>
       </div>
     </div>
 
     <div class="device-toolbar">
+      <div class="device-list-heading">
+        <h2>设备清单</h2>
+        <span class="device-unknown-count">未知 / 过期：{{ deviceUnknownSummary }}</span>
+      </div>
       <div class="device-filters">
         <label class="device-search">
           <DeviceListIcon name="search" />
@@ -59,7 +62,7 @@
       <DeviceListIcon name="alert" /><span>{{ deviceErrorMessage }}</span>
     </div>
     <div class="device-register" :class="`device-view-${deviceView}`" :role="deviceView === 'table' ? 'table' : undefined" aria-label="设备清单">
-      <div class="device-register-body" :role="deviceView === 'table' ? 'rowgroup' : undefined" @scroll="closeDeviceMenu">
+      <div ref="deviceListBody" class="device-register-body" :role="deviceView === 'table' ? 'rowgroup' : undefined" @scroll="closeDeviceMenu">
         <div v-if="deviceView === 'table'" class="device-register-head" role="row">
           <span role="columnheader">设备身份 / 来源</span><span role="columnheader">连接与采集</span><span role="columnheader">运行阶段 / 通信状态</span><span role="columnheader">采集健康 / 有效样本</span><span role="columnheader">操作</span>
         </div>
@@ -77,10 +80,10 @@
           <p v-if="!deviceStore.error && hasDeviceFilters">请调整上方关键词、协议或状态筛选。</p>
         </div>
         <article
-          v-for="device in filteredDevices"
+          v-for="device in visibleDevices"
           :key="device.normalizedId"
           class="device-row"
-          :class="[{ 'is-selected': deviceStore.selectedDeviceId === device.normalizedId }, statusBadgeClass(device), devicePresentation(device).healthTone]"
+          :class="{ 'is-selected': deviceStore.selectedDeviceId === device.normalizedId }"
           :role="deviceView === 'table' ? 'row' : undefined"
           :data-device-id="device.normalizedId"
           :aria-label="`选择设备 ${device.displayName || device.normalizedId}`"
@@ -90,49 +93,45 @@
           @keydown.enter.self.prevent="selectDevice(device.normalizedId)"
           @keydown.space.self.prevent="selectDevice(device.normalizedId)"
         >
-          <div class="device-cell device-identity" :role="deviceView === 'table' ? 'cell' : undefined">
-            <span class="device-equipment" aria-hidden="true"><DeviceListIcon name="box" /></span>
-            <span class="device-cell-label">设备身份 / 来源</span>
-            <h2 :title="device.displayName || device.normalizedId"><template v-for="(segment, index) in (device.displayName || device.normalizedId).split(/(?<=_)/)" :key="index">{{ segment }}<wbr /></template></h2>
-            <span class="device-id device-mono" :title="device.normalizedId">{{ device.normalizedId }}</span>
-            <span class="device-source" :class="{ 'is-local': isLocalDevice(device) }"><DeviceListIcon :name="isLocalDevice(device) ? 'local' : 'cloud'" />{{ isLocalDevice(device) ? '本地临时' : '远端同步' }}</span>
-          </div>
-          <div class="device-cell device-connection" :role="deviceView === 'table' ? 'cell' : undefined">
-            <span class="device-cell-label">连接与采集</span>
-            <strong class="device-protocol-name">{{ device.displayProtocol || '-' }}</strong>
-            <details class="device-connection-details" :open="deviceView === 'table'">
-              <summary>连接与来源</summary>
-            <span class="device-address device-mono" :title="deviceAddress(device)">{{ deviceAddress(device) }}</span>
-            <div class="device-config-source">配置来源 <span>{{ isLocalDevice(device) ? '本地临时' : '远端同步' }}</span></div>
-            </details>
-            <div class="device-configured-points">配置点位 <span class="device-mono">{{ typeof device.pointCount === 'number' && Number.isFinite(device.pointCount) && device.pointCount >= 0 ? device.pointCount : Array.isArray(device.points) ? device.points.length : '未知' }}</span></div>
-            <div class="device-interval">采集周期 <span class="device-mono">{{ device.collectionInterval ?? '-' }}</span> ms</div>
-          </div>
-          <div class="device-cell device-lifecycle" :role="deviceView === 'table' ? 'cell' : undefined">
-            <span class="device-cell-label">运行阶段 / 通信状态</span>
-            <span class="device-phase" :class="[statusBadgeClass(device), devicePresentation(device).phaseTone]"><i class="device-dot"></i>{{ devicePresentation(device).lifecycle }}</span>
-            <div class="device-transport"><span>{{ devicePresentation(device).transportText }}</span><span>{{ devicePresentation(device).protocolText }}</span></div>
-          </div>
-          <div class="device-cell device-quality" :role="deviceView === 'table' ? 'cell' : undefined">
-            <span class="device-cell-label">采集健康 / 有效样本</span>
-            <span class="device-health" :class="devicePresentation(device).healthTone"><i class="device-dot"></i>{{ devicePresentation(device).health }}</span>
-            <details class="device-sample-details" :open="deviceView === 'table'">
-              <summary>样本计数与时点</summary>
-            <div class="device-counts">
-              <span>有效 <b class="device-mono">{{ devicePresentation(device).good }}/{{ devicePresentation(device).total }}</b></span>
-              <span>失败 <b class="device-mono">{{ devicePresentation(device).failed }}</b></span>
-              <span>过期 <b class="device-mono">{{ devicePresentation(device).stale }}</b></span>
-              <span>等待 <b class="device-mono">{{ devicePresentation(device).waiting }}</b></span>
+          <template v-if="deviceView === 'cards'">
+            <header class="device-card-heading">
+              <h2 :title="device.displayName || device.normalizedId">{{ device.displayName || device.normalizedId }}</h2>
+              <span class="device-phase" :class="devicePresentation(device).statusTone"><i class="device-dot"></i>{{ devicePresentation(device).statusLabel }}</span>
+            </header>
+            <dl class="device-card-facts">
+              <div><dt>设备 ID</dt><dd>{{ device.normalizedId }}</dd></div>
+              <div><dt>协议</dt><dd>{{ device.displayProtocol || '-' }}</dd></div>
+              <div><dt>地址</dt><dd>{{ deviceAddress(device) }}</dd></div>
+              <div><dt>采集健康</dt><dd><span class="device-health" :class="devicePresentation(device).healthTone"><i class="device-dot"></i>{{ devicePresentation(device).health }}</span></dd></div>
+            </dl>
+          </template>
+          <template v-else>
+            <div class="device-cell device-identity" role="cell">
+              <h2 :title="device.displayName || device.normalizedId">{{ device.displayName || device.normalizedId }}</h2>
+              <span class="device-id device-mono" :title="device.normalizedId">{{ device.normalizedId }}</span>
+              <span class="device-source">{{ isLocalDevice(device) ? '本地临时' : '远端同步' }}</span>
             </div>
-            <div class="device-last-valid">最近有效 <span class="device-mono">{{ devicePresentation(device).lastValid }}</span></div>
-            </details>
-          </div>
+            <div class="device-cell device-connection" role="cell">
+              <strong class="device-protocol-name">{{ device.displayProtocol || '-' }}</strong>
+              <span class="device-address device-mono" :title="deviceAddress(device)">{{ deviceAddress(device) }}</span>
+              <span class="device-collection-meta">{{ typeof device.pointCount === 'number' && Number.isFinite(device.pointCount) && device.pointCount >= 0 ? device.pointCount : Array.isArray(device.points) ? device.points.length : '未知' }} 点位 / {{ device.collectionInterval == null ? '-' : `${device.collectionInterval} ms` }}</span>
+            </div>
+            <div class="device-cell device-lifecycle" role="cell">
+              <span class="device-phase" :class="devicePresentation(device).statusTone"><i class="device-dot"></i>{{ devicePresentation(device).statusLabel }}</span>
+              <span class="device-transport">{{ devicePresentation(device).transportText }} · {{ devicePresentation(device).protocolText }}</span>
+            </div>
+            <div class="device-cell device-quality" role="cell">
+              <span class="device-health" :class="devicePresentation(device).healthTone"><i class="device-dot"></i>{{ devicePresentation(device).health }}</span>
+              <span class="device-last-valid">最近有效：{{ devicePresentation(device).lastValid }}</span>
+            </div>
+          </template>
           <div class="device-cell device-actions" :role="deviceView === 'table' ? 'cell' : undefined">
-            <button type="button" class="device-button subtle-primary" @click.stop="openDeviceOperation(device, 'config')">配置</button>
-            <button type="button" class="device-button" @click.stop="editDevice(device)">编辑</button>
+            <button v-if="deviceView === 'cards'" type="button" class="device-button" @click.stop="editDevice(device)">编辑</button>
+            <button type="button" class="device-button" :class="{ primary: deviceView === 'cards' }" @click.stop="openDeviceOperation(device, 'config')">配置</button>
+            <button v-if="deviceView === 'table'" type="button" class="device-button" @click.stop="editDevice(device)">编辑</button>
             <ElPopover :visible="activeMenuDeviceId === device.normalizedId" placement="bottom-end" :width="262" :offset="7" :show-arrow="false" :popper-style="deviceMenuPopoverStyle" :persistent="false" :hide-after="0">
               <template #reference>
-                <button type="button" class="device-button device-more" :aria-label="`${device.displayName || device.normalizedId}更多操作`" aria-haspopup="menu" :aria-expanded="activeMenuDeviceId === device.normalizedId" @click.stop="toggleDeviceMenu(device.normalizedId)"><DeviceListIcon name="more" /></button>
+                <button type="button" class="device-button device-more" :aria-label="`${device.displayName || device.normalizedId}更多操作`" aria-haspopup="menu" :aria-expanded="activeMenuDeviceId === device.normalizedId" @click.stop="toggleDeviceMenu(device.normalizedId)"><DeviceListIcon v-if="deviceView === 'cards'" name="more" /><template v-else>更多</template></button>
               </template>
               <div class="device-action-menu" role="menu" :aria-label="`${device.displayName || device.normalizedId}操作`" @click.capture="closeDeviceMenu">
                 <div class="device-menu-title">{{ device.displayName || device.normalizedId }}</div>
@@ -162,15 +161,24 @@
               </div>
             </ElPopover>
           </div>
-          <div v-if="device.runtimeError || devicePresentation(device).reason || (device.runtimeStale && device.runtime)" class="device-row-notice" :class="device.runtimeStale ? 'is-stale' : statusBadgeClass(device)">
-            <DeviceListIcon name="alert" /><span>{{ device.runtimeError || devicePresentation(device).reason }}<template v-if="device.runtimeStale && device.runtime"> 点位计数与最近有效时间来自旧快照，不表示当前健康。</template></span>
+          <div v-if="device.runtimeError || devicePresentation(device).noticeReason || (device.runtimeStale && device.runtime)" class="device-row-notice" :class="device.runtimeStale ? 'is-stale' : statusBadgeClass(device)">
+            <DeviceListIcon name="alert" /><span>{{ device.runtimeError || devicePresentation(device).noticeReason }}<template v-if="device.runtimeStale && device.runtime"> {{ deviceView === 'table' ? '最近有效时间来自旧快照，不表示当前健康。' : '运行快照已过期，当前采集健康未知。' }}</template></span>
           </div>
           <div v-if="deviceStore.deviceErrors[device.normalizedId]" class="device-row-notice is-error" role="alert"><DeviceListIcon name="alert" /><span>{{ deviceStore.deviceErrors[device.normalizedId] }}</span></div>
           <div v-if="deviceStore.isDeviceOperating(device.normalizedId)" class="device-row-notice is-busy" role="status"><DeviceListIcon name="info" /><span>设备操作进行中；启动、停止及配置缓存操作暂不可重复提交。</span></div>
         </article>
       </div>
       <footer class="device-register-footer">
-        <span>{{ deviceResultLabel }}</span>
+        <span aria-live="polite">{{ deviceResultLabel }}</span>
+        <div class="device-pagination" aria-label="设备列表分页">
+          <select v-model.number="devicePageSize" aria-label="每页设备数" :disabled="!hasLoadedDeviceList">
+            <option :value="20">每页 20 台</option>
+            <option :value="50">每页 50 台</option>
+          </select>
+          <button type="button" class="device-button" :disabled="devicePage <= 1 || !hasLoadedDeviceList" @click="devicePage--">上一页</button>
+          <span class="device-page-number" aria-live="polite">{{ hasLoadedDeviceList ? `${devicePage} / ${devicePageCount}` : '—' }}</span>
+          <button type="button" class="device-button" :disabled="devicePage >= devicePageCount || !hasLoadedDeviceList" @click="devicePage++">下一页</button>
+        </div>
         <details class="device-list-help">
           <summary><DeviceListIcon name="info" />操作与状态说明</summary>
           <div class="device-list-help-content">
@@ -214,6 +222,9 @@ const router = useRouter();
 
 const deviceKeyword = ref("");
 const deviceView = ref<"cards" | "table">("cards");
+const devicePage = ref(1);
+const devicePageSize = ref(20);
+const deviceListBody = ref<HTMLElement | null>(null);
 const protocolFilter = ref("");
 const statusFilter = ref("");
 const localEditorVisible = ref(false);
@@ -238,6 +249,13 @@ const filteredDevices = computed(() => {
       .toLowerCase();
     return (!keyword || text.includes(keyword)) && (!protocolFilter.value || protocol === protocolFilter.value) && (!statusFilter.value || status === statusFilter.value);
   });
+});
+
+// 先按原条件筛选完整清单，再对展示集合分页；不改变设备选择和汇总口径。
+const devicePageCount = computed(() => Math.max(1, Math.ceil(filteredDevices.value.length / devicePageSize.value)));
+const visibleDevices = computed(() => {
+  const start = (Math.min(devicePage.value, devicePageCount.value) - 1) * devicePageSize.value;
+  return filteredDevices.value.slice(start, start + devicePageSize.value);
 });
 
 const deviceListEmptyText = computed(() => buildDeviceListEmptyText({
@@ -282,6 +300,8 @@ function applyRouteDeviceContext() {
   }
   if (deviceStore.devices.some((device) => device.normalizedId === deviceId)) {
     deviceStore.selectDevice(deviceId);
+    const index = filteredDevices.value.findIndex((device) => device.normalizedId === deviceId);
+    if (index >= 0) devicePage.value = Math.floor(index / devicePageSize.value) + 1;
   }
 }
 
@@ -537,9 +557,9 @@ const deviceConfirmationStyle = {
   width: "500px",
   maxWidth: "calc(100vw - 40px)",
   padding: "0",
-  "--app-overlay-bg": "#1a273a",
-  "--app-overlay-border": "#506786",
-  "--app-overlay-shadow": "0 20px 70px #02091699",
+  "--app-overlay-bg": "var(--app-confirmation-bg)",
+  "--app-overlay-border": "var(--app-confirmation-border)",
+  "--app-overlay-shadow": "var(--app-confirmation-shadow)",
   fontFamily: "var(--app-font-family)"
 };
 const activeMenuDeviceId = ref("");
@@ -547,7 +567,7 @@ const hasDeviceFilters = computed(() => Boolean(deviceKeyword.value.trim() || pr
 const hasLoadedDeviceList = computed(() => deviceStore.lastUpdatedAt > 0 || deviceStore.devices.length > 0);
 const deviceSummaryItems = computed(() => {
   if (!hasLoadedDeviceList.value) {
-    return ["全部设备", "在线", "采集告警", "离线", "未知", "配置点位"].map((label) => ({ label, value: "—" }));
+    return ["设备总数", "在线", "采集异常", "离线", "未知", "配置点位"].map((label) => ({ label, value: "—", tone: "" }));
   }
   const statusCount = (status: string) => deviceStore.devices.filter((device) => deviceFilterStatus(device) === status).length;
   const unknownCount = deviceStore.devices.filter((device) => ["UNKNOWN", "STALE"].includes(deviceFilterStatus(device))).length;
@@ -560,25 +580,23 @@ const deviceSummaryItems = computed(() => {
     ? pointCounts.reduce((total, count) => total + (count || 0), 0)
     : "—";
   return [
-    { label: "全部设备", value: deviceStore.devices.length },
-    { label: "在线", value: statusCount("ONLINE") },
-    { label: "采集告警", value: statusCount("ERROR") },
-    { label: "离线", value: statusCount("OFFLINE") },
-    { label: "未知", value: unknownCount },
-    { label: "配置点位", value: totalPoints }
+    { label: "设备总数", value: deviceStore.devices.length, tone: "" },
+    { label: "在线", value: statusCount("ONLINE"), tone: "" },
+    { label: "采集异常", value: statusCount("ERROR"), tone: "is-error" },
+    { label: "离线", value: statusCount("OFFLINE"), tone: "" },
+    { label: "未知", value: unknownCount, tone: "" },
+    { label: "配置点位", value: totalPoints, tone: "" }
   ];
 });
-const deviceInventoryLabel = computed(() => {
-  if (!hasLoadedDeviceList.value) return deviceStore.error ? "数量未知" : deviceStore.loading ? "加载中" : "数量未知";
-  return `${filteredDevices.value.length} 台设备`;
-});
+const devicePrimarySummaryItems = computed(() => deviceSummaryItems.value.filter((item) => item.label !== "未知"));
+const deviceUnknownSummary = computed(() => deviceSummaryItems.value.find((item) => item.label === "未知")?.value ?? "—");
 const deviceResultLabel = computed(() => {
   if (!hasLoadedDeviceList.value) return deviceStore.error ? "设备列表暂不可用" : deviceStore.loading ? "正在获取设备列表" : "设备列表尚未加载";
   const retained = deviceStore.loading || deviceStore.error ? "（显示上次数据）" : "";
-  return `显示 ${filteredDevices.value.length} 台设备${retained}`;
+  return `共 ${filteredDevices.value.length} 台，本页 ${visibleDevices.value.length} 台${retained}`;
 });
 const deviceEmptyTitle = computed(() => deviceStore.error ? "设备配置暂不可用" : hasDeviceFilters.value ? "没有符合筛选条件的设备" : "当前没有设备配置");
-const devicePresentations = computed(() => new Map(filteredDevices.value.map((device) => [device.normalizedId, deviceListPresentation(device)])));
+const devicePresentations = computed(() => new Map(filteredDevices.value.map((device) => [device.normalizedId, deviceListPresentation(device, deviceFilterStatus(device))])));
 const deviceMenuPopoverStyle = {
   padding: "5px",
   borderRadius: "8px",
@@ -586,7 +604,7 @@ const deviceMenuPopoverStyle = {
 };
 
 function devicePresentation(device: DeviceViewModel) {
-  return devicePresentations.value.get(device.normalizedId) || deviceListPresentation(device);
+  return devicePresentations.value.get(device.normalizedId) || deviceListPresentation(device, deviceFilterStatus(device));
 }
 
 function closeDeviceMenu() { activeMenuDeviceId.value = ""; }
@@ -601,7 +619,22 @@ function dismissDeviceMenuKey(event: KeyboardEvent) {
   trigger?.focus();
 }
 
-watch([deviceKeyword, protocolFilter, statusFilter], closeDeviceMenu);
+function resetDeviceListScroll() {
+  if (deviceListBody.value) deviceListBody.value.scrollTop = 0;
+}
+
+watch([deviceKeyword, protocolFilter, statusFilter, devicePageSize], () => {
+  devicePage.value = 1;
+  closeDeviceMenu();
+  resetDeviceListScroll();
+});
+watch(devicePageCount, (count) => {
+  if (devicePage.value > count) devicePage.value = count;
+});
+watch([devicePage, deviceView], () => {
+  closeDeviceMenu();
+  resetDeviceListScroll();
+});
 watch(() => route.fullPath, closeDeviceMenu);
 onMounted(() => {
   document.addEventListener("pointerdown", dismissDeviceMenuOutside);

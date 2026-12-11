@@ -83,7 +83,7 @@ function saveToken() {
   min-width: var(--app-sidebar-width);
   height: 100%;
   min-height: 0;
-  padding: 24px 14px 18px;
+  padding: 0 10px 14px;
   flex-direction: column;
   justify-content: space-between;
   gap: 16px;
@@ -103,12 +103,12 @@ function saveToken() {
 
 .brand {
   display: flex;
-  min-height: 42px;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 14px;
-  padding: 0 12px 25px;
-  border-bottom: 1px solid rgb(255 255 255 / 11%);
+  min-height: var(--app-topbar-height);
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--app-color-border);
 }
 
 .brand-mark {
@@ -116,10 +116,11 @@ function saveToken() {
   width: 30px;
   height: 30px;
   place-items: center;
-  color: #9ee0d9;
-  border: 1px solid #457882;
+  color: var(--app-color-primary-hover);
+  border: 1px solid var(--app-color-border-active);
   border-radius: 5px;
-  background: #173c49;
+  background: var(--app-color-info-soft);
+  flex-shrink: 0;
 }
 
 .brand-mark img {
@@ -143,27 +144,27 @@ function saveToken() {
   align-items: center;
   gap: 10px;
   color: var(--console-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .workspace-label small {
   display: block;
   margin-top: 2px;
-  color: #9eb2bf;
-  font-size: 10px;
+  color: var(--app-color-text-muted);
+  font-size: var(--app-font-size-secondary);
 }
 
 .node-square {
   width: 8px;
   height: 8px;
   flex: 0 0 auto;
-  border: 2px solid #b2cbd2;
+  border: 2px solid var(--app-color-text-muted);
 }
 
 .section-nav {
   display: block;
   min-height: 0;
-  padding-top: 18px;
+  padding-top: 12px;
   flex: 1 1 auto;
   overflow: auto;
 }
@@ -176,7 +177,7 @@ function saveToken() {
 }
 
 .nav-group + .nav-group {
-  margin-top: 18px;
+  margin-top: 12px;
 }
 
 .nav-group-title {
@@ -184,43 +185,35 @@ function saveToken() {
   padding: 0 13px;
   margin-bottom: 3px;
   color: var(--console-text-dim);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   font-weight: 500;
 }
 
 .section-nav a {
   position: relative;
   display: flex;
-  min-height: 39px;
+  min-height: 44px;
   padding: 0 12px;
   align-items: center;
   gap: 11px;
   color: var(--console-text-muted);
   border: 1px solid transparent;
-  border-radius: 3px;
+  border-radius: var(--app-radius-md);
+  font-size: 15px;
   text-decoration: none;
 }
 
 .section-nav a:hover {
   color: var(--console-text-primary);
   border-color: transparent;
-  background: rgb(255 255 255 / 8%);
+  background: var(--app-color-panel-soft);
 }
 
 .section-nav a.is-active {
-  color: var(--console-text-primary);
-  border-color: #365c65;
-  background: #1e4551;
+  color: var(--app-color-primary-hover);
+  border-color: var(--app-color-border-active);
+  background: var(--app-color-info-soft);
   font-weight: 600;
-}
-
-.section-nav a.is-active::before {
-  position: absolute;
-  inset: 0 auto 0 -1px;
-  width: 2px;
-  border-radius: 0;
-  background: #82d0c7;
-  content: "";
 }
 
 .nav-glyph {
@@ -259,7 +252,7 @@ function saveToken() {
   border: 0;
   border-radius: var(--console-radius-lg);
   background: transparent;
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .system-status i {
@@ -277,13 +270,13 @@ function saveToken() {
 .system-status small {
   margin-left: 5px;
   color: var(--console-text-dim);
-  font-size: 9px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .sidebar-connection {
   padding: 5px 10px;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   text-decoration: none;
 }
 
@@ -293,12 +286,12 @@ function saveToken() {
 
 .sidebar-token-drawer {
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .sidebar-token-drawer summary {
   display: flex;
-  min-height: 32px;
+  min-height: var(--app-control-height);
   padding: 0 10px;
   align-items: center;
   border: 1px solid var(--console-border-soft);
@@ -330,7 +323,7 @@ function saveToken() {
 
 .top-token-panel label {
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .top-token-panel input {

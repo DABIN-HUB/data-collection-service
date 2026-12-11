@@ -55,17 +55,22 @@ function formatTime(value: number | string): string {
 .operation-source {
   display: flex;
   min-width: 0;
-  padding: 10px 15px;
+  padding: 8px 12px;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
   color: var(--console-text-muted);
-  border: 1px solid var(--console-border);
-  border-radius: var(--console-radius-md);
-  background: var(--console-bg-soft);
-  font-size: 11px;
+  border: 1px solid var(--console-border-soft);
+  border-radius: var(--console-radius-panel);
+  background: var(--console-panel);
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+.operation-source--ready,
+.operation-source--empty {
+  border: 0;
 }
 
 .operation-source__identity,
@@ -84,10 +89,16 @@ function formatTime(value: number | string): string {
 
 .operation-source__badge {
   display: inline-flex;
+  min-height: 26px;
+  padding: 1px 8px;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   color: var(--ops-state-unknown);
-  font-weight: 600;
+  border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+  border-radius: var(--app-radius-sm);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .operation-source__badge i {
@@ -101,17 +112,6 @@ function formatTime(value: number | string): string {
 .operation-source--ready .operation-source__badge,
 .operation-source--empty .operation-source__badge {
   color: var(--ops-state-ready);
-}
-
-.operation-source--ready,
-.operation-source--empty {
-  border-color: #d2e2df;
-  background: var(--app-color-info-soft);
-}
-
-.operation-source--error {
-  border-color: #ecd4d4;
-  background: var(--app-color-error-soft);
 }
 
 .operation-source--pending .operation-source__badge,
@@ -132,7 +132,8 @@ function formatTime(value: number | string): string {
 }
 
 .operation-source__name {
-  color: var(--console-text-secondary);
+  color: var(--console-text-primary);
+  font-weight: 500;
 }
 
 .operation-source__detail {
@@ -149,7 +150,7 @@ function formatTime(value: number | string): string {
 }
 
 .operation-source__more > summary {
-  color: var(--console-text-secondary);
+  color: var(--console-info-text);
   cursor: pointer;
 }
 

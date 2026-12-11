@@ -85,7 +85,7 @@ function apply() {
 .batch-form-note {
   margin: 0 0 16px;
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
 }
 .batch-form {

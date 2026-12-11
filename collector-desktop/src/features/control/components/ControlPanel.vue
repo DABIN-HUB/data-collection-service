@@ -2,7 +2,7 @@
   <div class="control-workbench">
     <section class="control-risk" aria-label="设备控制风险" role="note">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 5v6m0 3v1" /></svg>
-      <div>
+      <div class="control-risk-copy">
         <strong>写入与命令会影响真实设备，不等于查询</strong>
         <p v-if="activeMode === 'single'">写入会改变设备值。写入成功与读回成功分别展示。</p>
         <p v-else-if="activeMode === 'batch'">批量写入可能部分成功，请以各字段的返回结果为准。</p>
@@ -12,7 +12,7 @@
     <div class="control-grid">
       <div class="control-main-column">
       <section class="operation-panel">
-        <header class="operation-head"><h3>命令编辑</h3><span class="muted">单点 · 批量 · 协议命令</span></header>
+        <header class="operation-head"><h3>命令编辑</h3><span class="muted operation-target">目标：<code :title="deviceId">{{ deviceId || '未选择设备' }}</code></span></header>
         <nav class="operation-tabs" aria-label="控制操作类型">
           <button v-for="mode in operationModes" :key="mode.key" type="button" :class="{ active: activeMode === mode.key }" :aria-pressed="activeMode === mode.key" @click="activeMode = mode.key">{{ mode.label }}</button>
         </nav>
@@ -36,44 +36,55 @@
         </div>
 
         <div v-show="activeMode === 'batch'" class="mode-pane">
-          <div class="mode-heading">
-            <div><h3>批量写点位</h3><p>填写点位引用和目标值，提交前逐项核对。</p></div>
-            <button type="button" class="secondary compact" @click="fillBatchTemplate">套用模板</button>
+          <div class="batch-editor-grid">
+            <div class="editor-column">
+              <div class="editor-head">
+                <label for="control-batch-json">写入内容 · JSON</label>
+                <div class="editor-actions">
+                  <button type="button" class="text-button" @click="fillBatchTemplate">套用模板</button>
+                  <button type="button" class="text-button" @click="formatJsonDraft('batch')">格式化</button>
+                </div>
+              </div>
+              <textarea id="control-batch-json" v-model="batchPayload" class="json-editor" spellcheck="false"></textarea>
+              <p class="json-validation" :class="batchPreview.error ? 'tone-warning' : 'tone-success'">{{ batchPreview.error || 'JSON 格式有效' }}</p>
+            </div>
+            <div class="editor-column">
+              <div class="editor-head"><h4>提交预览</h4><span class="muted">{{ batchPreview.rows.length }} 个条目</span></div>
+              <div class="preview-table">
+                <table>
+                  <colgroup><col class="reference-column" /><col /><col class="preview-status-column" /></colgroup>
+                  <thead><tr><th>点位引用</th><th>写入值</th><th>状态</th></tr></thead>
+                  <tbody>
+                    <tr v-for="row in visiblePreviewRows" :key="row.pointRef"><td><code class="cell-value" :title="row.pointRef">{{ row.pointRef }}</code></td><td><code class="cell-value" :title="displayValue(row.value)">{{ displayValue(row.value) }}</code></td><td class="muted">待提交</td></tr>
+                    <tr v-if="!visiblePreviewRows.length"><td colspan="3" class="table-empty">{{ batchPreview.error ? '请检查写入内容' : '尚无写入条目' }}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <p class="preview-note muted">只读预览 · 非执行结果</p>
+              <div v-if="previewPageCount > 1" class="page-controls">
+                <span>第 {{ currentPreviewPage }} / {{ previewPageCount }} 页</span>
+                <button type="button" class="secondary compact" :disabled="currentPreviewPage <= 1" @click="previewPage = currentPreviewPage - 1">上一页</button>
+                <button type="button" class="secondary compact" :disabled="currentPreviewPage >= previewPageCount" @click="previewPage = currentPreviewPage + 1">下一页</button>
+              </div>
+            </div>
           </div>
-
-          <div class="editor-head"><label for="control-batch-json">写入内容 · JSON</label><button type="button" class="text-button" @click="formatJsonDraft('batch')">格式化</button></div>
-          <textarea id="control-batch-json" v-model="batchPayload" class="json-editor" spellcheck="false"></textarea>
-          <div class="preview-table">
-            <table>
-              <colgroup><col class="reference-column" /><col /><col class="preview-status-column" /></colgroup>
-              <thead><tr><th>点位引用</th><th>写入值</th><th>状态</th></tr></thead>
-              <tbody>
-                <tr v-for="row in visiblePreviewRows" :key="row.pointRef"><td><code class="cell-value" :title="row.pointRef">{{ row.pointRef }}</code></td><td><code class="cell-value" :title="displayValue(row.value)">{{ displayValue(row.value) }}</code></td><td class="muted">待提交</td></tr>
-                <tr v-if="!visiblePreviewRows.length"><td colspan="3" class="table-empty">{{ batchPreview.error ? '请检查写入内容' : '尚无写入条目' }}</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <div class="code-hint"><span>{{ batchPreview.rows.length }} 个条目 · 只读预览</span><span :class="batchPreview.error ? 'tone-warning' : 'tone-success'">{{ batchPreview.error || 'JSON 格式有效' }}</span></div>
-          <div v-if="previewPageCount > 1" class="page-controls">
-            <span>第 {{ currentPreviewPage }} / {{ previewPageCount }} 页</span>
-            <button type="button" class="secondary compact" :disabled="currentPreviewPage <= 1" @click="previewPage = currentPreviewPage - 1">上一页</button>
-            <button type="button" class="secondary compact" :disabled="currentPreviewPage >= previewPageCount" @click="previewPage = currentPreviewPage + 1">下一页</button>
-          </div>
+          <p class="preview-note muted">提交前逐项核对点位引用和目标值。</p>
         </div>
 
         <div v-show="activeMode === 'command'" class="mode-pane">
-          <div class="mode-heading">
-            <div><h3>执行协议命令</h3><p>填写命令名称和参数。</p></div>
-            <button type="button" class="secondary compact" @click="fillCommandTemplate">套用模板</button>
+          <div class="editor-head">
+            <label for="control-command-json">命令与参数 · JSON</label>
+            <div class="editor-actions">
+              <button type="button" class="text-button" @click="fillCommandTemplate">套用模板</button>
+              <button type="button" class="text-button" @click="formatJsonDraft('command')">格式化</button>
+            </div>
           </div>
-
-          <div class="editor-head"><label for="control-command-json">命令与参数 · JSON</label><button type="button" class="text-button" @click="formatJsonDraft('command')">格式化</button></div>
           <textarea id="control-command-json" v-model="commandPayload" class="json-editor command-editor" spellcheck="false"></textarea>
           <div class="code-hint"><span>使用实际协议要求的 command 和 params</span><span :class="commandJsonError ? 'tone-warning' : 'muted'">{{ commandJsonError || '提交前核对命令能力' }}</span></div>
         </div>
 
         <footer class="operation-footer">
-          <p :class="{ 'tone-warning': !canControl }">{{ canControl ? '执行前需确认目标和内容。' : '当前运行态不允许写入或执行命令。' }}</p>
+          <p :class="{ 'tone-warning': !canControl }">{{ canControl ? '提交前人工确认目标和内容。' : '当前运行态不允许写入或执行命令。' }}</p>
           <button v-if="activeMode === 'single'" type="button" class="primary" :disabled="!deviceId || !canControl || singleWriting" :title="singleWritingText" @click="writeSingle">{{ singleWritingText }}</button>
           <button v-else-if="activeMode === 'batch'" type="button" class="primary" :disabled="!deviceId || !canControl || batchWriting" :title="batchWritingText" @click="writeBatch">{{ batchWritingText }}</button>
           <button v-else type="button" class="primary" :disabled="!deviceId || !canControl || commandExecuting" :title="commandWritingText" @click="executeCommand">{{ commandWritingText }}</button>
@@ -81,8 +92,7 @@
       </section>
 
       <section class="control-history-panel" aria-labelledby="control-history-title">
-        <header class="operation-head"><h3 id="control-history-title">最近完成记录</h3><span class="muted">当前面板</span></header>
-        <p class="control-history-note">仅保留最近一条已完成操作；不是设备历史查询，结果归属实际提交目标。</p>
+        <header class="operation-head"><h3 id="control-history-title">最近完成记录</h3><span class="muted">仅当前面板最近一条</span></header>
         <div class="control-history-scroll">
           <table class="control-history-table">
             <thead><tr><th scope="col">完成时间</th><th scope="col">操作</th><th scope="col">提交目标</th><th scope="col">返回状态</th></tr></thead>
@@ -171,11 +181,11 @@
           <div v-else class="result-empty">
             <svg class="empty-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v5h5M8 12h8m-8 4h8" /></svg>
             <strong>{{ pendingTargets.length ? '等待设备返回' : '尚未提交控制操作' }}</strong>
-            <p>提交后查看实际返回内容。<br />请求完成不等于写入成功。</p>
+            <p>请求完成不等于写入成功。</p>
             <dl class="idle-context">
-              <div><dt>当前设备</dt><dd><code :title="deviceId">{{ deviceId || '未选择设备' }}</code></dd></div>
-              <div><dt>当前操作</dt><dd>{{ activeMode === 'single' ? '单点写入' : activeMode === 'batch' ? '批量写点位' : '协议命令' }}</dd></div>
-              <div><dt>执行结果</dt><dd>未知 / 无实际返回</dd></div>
+              <div><dt>写入结果</dt><dd>-</dd></div>
+              <div><dt>读回验证</dt><dd>-</dd></div>
+              <div><dt>返回状态</dt><dd>未知 / 无实际返回</dd></div>
             </dl>
           </div>
         </div>
@@ -560,14 +570,14 @@ watch(() => props.deviceId, () => {
   min-width: 0;
   container-type: inline-size;
   color: var(--console-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 .control-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(280px, 0.46fr);
+  grid-template-columns: minmax(0, 1.9fr) minmax(280px, 1fr);
   align-items: start;
-  gap: 16px;
+  gap: 14px;
 }
 
 .control-main-column,
@@ -575,15 +585,13 @@ watch(() => props.deviceId, () => {
   display: grid;
   min-width: 0;
   align-content: start;
-  gap: 16px;
+  gap: 14px;
 }
 
-.control-history-note,
 .control-conditions-note {
-  margin: 0;
-  padding: 12px 16px;
+  margin: 10px 0 0;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
@@ -597,21 +605,22 @@ watch(() => props.deviceId, () => {
   width: 100%;
   min-width: 550px;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 .control-history-table th,
 .control-history-table td {
-  padding: 10px 14px;
-  border-top: 1px solid var(--console-border-soft);
+  height: var(--app-table-row-height);
+  padding: 8px 13px;
+  border-bottom: 1px solid var(--console-border-soft);
   text-align: left;
 }
 
 .control-history-table th {
-  color: var(--console-text-muted);
+  height: var(--app-table-header-height);
+  color: var(--console-text-primary);
   background: var(--console-bg-soft);
-  font-size: 11px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .control-history-table code {
@@ -623,8 +632,9 @@ watch(() => props.deviceId, () => {
 }
 
 .control-history-table .control-history-empty {
-  height: 82px;
+  height: 64px;
   color: var(--console-text-muted);
+  text-align: center;
   white-space: normal;
 }
 
@@ -635,15 +645,23 @@ watch(() => props.deviceId, () => {
 .control-conditions-list {
   display: grid;
   margin: 0;
-  padding: 14px 16px 0;
-  gap: 10px;
+  font-size: var(--app-font-size-secondary);
 }
 
-.control-conditions-list > div {
+.control-conditions-list > div,
+.idle-context > div {
   display: grid;
   min-width: 0;
-  grid-template-columns: 76px minmax(0, 1fr);
+  min-height: var(--app-control-height);
+  padding: 7px 0;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
   gap: 12px;
+}
+
+.control-conditions-list > div + div,
+.idle-context > div + div {
+  border-top: 1px solid var(--console-border-soft);
 }
 
 .control-conditions-list dt {
@@ -653,26 +671,29 @@ watch(() => props.deviceId, () => {
 .control-conditions-list dd {
   min-width: 0;
   margin: 0;
+  color: var(--console-text-primary);
   overflow-wrap: anywhere;
+  text-align: right;
 }
 
 .control-risk {
   display: flex;
-  margin-bottom: 18px;
-  padding: 14px 16px;
-  align-items: flex-start;
+  min-height: 42px;
+  margin-bottom: 14px;
+  padding: 9px 14px;
+  align-items: center;
   gap: 12px;
   color: var(--console-warning-text);
-  border: 1px solid color-mix(in srgb, var(--console-warning) 42%, var(--console-border-soft));
-  border-radius: var(--console-radius-md);
-  background: color-mix(in srgb, var(--console-warning) 9%, var(--console-panel));
+  border: 1px solid var(--console-border-soft);
+  border-left: 3px solid var(--console-warning);
+  border-radius: var(--console-radius-panel);
+  background: var(--app-color-warning-soft);
   line-height: 1.6;
 }
 
 .control-risk svg {
-  width: 20px;
-  height: 20px;
-  margin-top: 1px;
+  width: 18px;
+  height: 18px;
   flex-shrink: 0;
   fill: none;
   stroke: currentColor;
@@ -681,14 +702,24 @@ watch(() => props.deviceId, () => {
   stroke-width: 1.5;
 }
 
+.control-risk-copy {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+
 .control-risk strong {
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   font-weight: 600;
 }
 
 .control-risk p {
-  margin: 3px 0 0;
-  font-size: 11px;
+  margin: 0;
+  color: var(--console-text-secondary);
+  font-size: var(--app-font-size-secondary);
 }
 
 .operation-panel,
@@ -696,67 +727,71 @@ watch(() => props.deviceId, () => {
 .control-conditions-panel,
 .control-history-panel {
   min-width: 0;
+  padding: 16px;
   overflow: hidden;
-  border: 1px solid var(--console-border-soft);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--console-radius-panel);
   background: var(--console-panel);
 }
 
 .operation-tabs {
   display: flex;
-  min-height: 46px;
-  padding: 0 20px;
-  align-items: center;
-  gap: 24px;
+  min-height: 40px;
+  align-items: stretch;
+  gap: 6px;
+  overflow-x: auto;
   border-bottom: 1px solid var(--console-border-soft);
 }
 
 .control-workbench .operation-tabs button {
-  position: relative;
-  height: 46px;
-  padding: 0;
+  min-height: var(--app-control-height);
+  padding: 0 12px;
   flex-shrink: 0;
   color: var(--console-text-muted);
   border: 0;
+  border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
 }
 
 .control-workbench .operation-tabs button.active {
-  color: var(--console-primary);
+  color: var(--console-info-text);
+  border-bottom-color: var(--console-primary);
   font-weight: 600;
 }
 
-.control-workbench .operation-tabs button.active::after {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 2px;
-  background: var(--console-primary-hover);
-  content: "";
-}
-
-.control-workbench .operation-tabs button:hover:not(:disabled) {
+.control-workbench .operation-tabs button:hover:not(:disabled, .active) {
   color: var(--console-text-primary);
-  background: transparent;
+  background: var(--console-input-bg-hover);
 }
 
 
 .control-badge {
   display: inline-flex;
-  padding: 3px 7px;
+  min-height: 26px;
+  padding: 1px 8px;
   flex-shrink: 0;
+  align-items: center;
   color: var(--console-info-text);
-  border: 1px solid var(--console-border-soft);
+  border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
   border-radius: var(--console-radius-sm);
-  background: var(--console-bg-soft);
-  font-size: 11px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: var(--app-font-size-secondary);
   line-height: 1.4;
 }
 
+.control-badge::before {
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+
 .mode-pane {
-  padding: 16px 20px;
+  padding: 16px 0;
   box-sizing: border-box;
 }
 
@@ -780,14 +815,14 @@ watch(() => props.deviceId, () => {
 .field-results-head h4 {
   margin: 0;
   color: var(--console-text-primary);
-  font-size: 14px;
+  font-size: var(--app-font-size-section);
   font-weight: 600;
 }
 
 .mode-heading p {
   margin: 5px 0 0;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 
@@ -803,7 +838,7 @@ watch(() => props.deviceId, () => {
   min-width: 0;
   flex-direction: column;
   gap: 8px;
-  color: var(--console-text-muted);
+  color: var(--console-text-secondary);
 }
 
 .wide-field {
@@ -814,12 +849,12 @@ watch(() => props.deviceId, () => {
 .control-workbench .single-form select {
   width: 100%;
   min-width: 0;
-  height: 36px;
+  height: var(--app-control-height);
   padding: 7px 11px;
   box-sizing: border-box;
   color: var(--console-input-text);
   border: 1px solid var(--console-input-border);
-  border-radius: var(--console-radius-sm);
+  border-radius: var(--app-radius-md);
   background: var(--console-input-bg);
   font: inherit;
 }
@@ -829,38 +864,58 @@ watch(() => props.deviceId, () => {
   padding-top: 12px;
   color: var(--console-text-muted);
   border-top: 1px solid var(--console-border-soft);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
 }
 
-.editor-head {
+.batch-editor-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+
+.editor-column {
+  min-width: 0;
+}
+
+.editor-head,
+.editor-actions {
   display: flex;
-  min-height: 34px;
-  padding: 0 12px;
+  min-height: var(--app-control-height);
   align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.editor-head {
+  margin-bottom: 8px;
   justify-content: space-between;
-  color: var(--console-text-muted);
-  border: 1px solid var(--console-code-border);
-  border-bottom: 0;
-  border-radius: var(--console-radius-sm) var(--console-radius-sm) 0 0;
-  background: var(--console-bg-soft);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
+}
+
+.editor-head label,
+.editor-head h4 {
+  margin: 0;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-body);
+  font-weight: 600;
 }
 
 .control-workbench textarea.json-editor {
   display: block;
   width: 100%;
   min-height: 140px;
-  height: 160px;
+  height: 168px;
   padding: 9px 12px;
   box-sizing: border-box;
   color: var(--console-code-text);
   border: 1px solid var(--console-input-border);
-  border-radius: 0 0 var(--console-radius-sm) var(--console-radius-sm);
-  background: var(--console-code-bg);
+  border-radius: var(--app-radius-md);
+  background: var(--console-input-bg);
   font-family: var(--app-font-family);
-  font-size: 12px;
-  line-height: 1.9;
+  font-size: var(--app-font-size-body);
+  line-height: 1.7;
   overflow: auto;
   resize: vertical;
   tab-size: 2;
@@ -871,10 +926,9 @@ watch(() => props.deviceId, () => {
 }
 
 .preview-table {
-  max-height: 194px;
-  margin-top: 14px;
+  max-height: 216px;
   overflow: auto;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-sm);
 }
 
@@ -886,30 +940,29 @@ watch(() => props.deviceId, () => {
 }
 
 .reference-column {
-  width: 42%;
+  width: 50%;
 }
 
 .preview-status-column {
-  width: 72px;
+  width: 80px;
 }
 
 .preview-table th,
 .preview-table td {
-  height: 36px;
+  height: var(--app-table-row-height);
   padding: 0 12px;
-  border-top: 1px solid var(--console-border-soft);
+  border-bottom: 1px solid var(--console-border-soft);
 }
 
 .preview-table th {
   position: sticky;
   top: 0;
   z-index: 1;
-  height: 32px;
-  color: var(--console-text-muted);
+  height: var(--app-table-header-height);
+  color: var(--console-text-primary);
   border-top: 0;
   background: var(--console-bg-soft);
-  font-size: 11px;
-  font-weight: 400;
+  font-weight: 600;
 }
 
 .cell-value {
@@ -924,6 +977,14 @@ watch(() => props.deviceId, () => {
   text-align: center;
 }
 
+.json-validation,
+.preview-note {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+  font-size: var(--app-font-size-secondary);
+  line-height: 1.6;
+}
+
 .code-hint,
 .page-controls {
   display: flex;
@@ -932,7 +993,7 @@ watch(() => props.deviceId, () => {
   justify-content: space-between;
   gap: 8px;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
 }
 
@@ -944,6 +1005,7 @@ watch(() => props.deviceId, () => {
 
 .page-controls {
   justify-content: flex-end;
+  flex-wrap: wrap;
 }
 
 .page-controls > span {
@@ -952,8 +1014,8 @@ watch(() => props.deviceId, () => {
 
 .operation-footer {
   display: flex;
-  min-height: 60px;
-  padding: 13px 20px;
+  min-height: 48px;
+  padding: 12px 0 0;
   box-sizing: border-box;
   align-items: center;
   justify-content: space-between;
@@ -964,8 +1026,12 @@ watch(() => props.deviceId, () => {
 .operation-footer p {
   margin: 0;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
+}
+
+.operation-footer p.tone-warning {
+  color: var(--console-warning-text);
 }
 
 .control-workbench :where(button) {
@@ -976,12 +1042,12 @@ watch(() => props.deviceId, () => {
 
 .control-workbench button.secondary,
 .control-workbench button.primary {
-  height: 34px;
+  height: var(--app-control-height);
   padding: 0 13px;
   flex-shrink: 0;
   color: var(--console-input-text);
   border: 1px solid var(--console-input-border);
-  border-radius: var(--console-radius-sm);
+  border-radius: var(--app-radius-md);
   background: var(--console-input-bg);
   white-space: nowrap;
 }
@@ -991,9 +1057,9 @@ watch(() => props.deviceId, () => {
 }
 
 .control-workbench button.compact {
-  height: 29px;
+  height: var(--app-control-height);
   padding: 0 10px;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .control-workbench button.primary {
@@ -1001,22 +1067,22 @@ watch(() => props.deviceId, () => {
   overflow: hidden;
   color: var(--app-color-error);
   border-color: color-mix(in srgb, var(--app-color-error) 38%, var(--console-border-soft));
-  background: var(--console-panel);
+  background: var(--app-color-error-soft);
   text-overflow: ellipsis;
 }
 
 .control-workbench button.primary:hover:not(:disabled) {
   border-color: var(--app-color-error);
-  background: var(--app-color-error-soft);
+  background: color-mix(in srgb, var(--app-color-error) 18%, var(--console-panel));
 }
 
 .control-workbench button.text-button {
-  height: 30px;
+  height: var(--app-control-height);
   padding: 0 2px;
   color: var(--console-info-text);
   border: 0;
   background: transparent;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .control-workbench button.text-button:hover:not(:disabled) {
@@ -1034,16 +1100,25 @@ watch(() => props.deviceId, () => {
   outline-offset: 2px;
 }
 
+.control-workbench .operation-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
 .operation-head,
 .result-head {
-  min-height: 48px;
-  padding: 0 18px;
+  min-height: 26px;
+  margin-bottom: 12px;
   box-sizing: border-box;
-  border-bottom: 1px solid var(--console-border-soft);
+  flex-wrap: wrap;
+  font-size: var(--app-font-size-secondary);
+}
+
+.operation-target {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .result-body {
-  padding: 18px;
   box-sizing: border-box;
 }
 
@@ -1056,18 +1131,9 @@ watch(() => props.deviceId, () => {
 .idle-context {
   display: grid;
   width: 100%;
-  margin: 3px 0 0;
-  padding-top: 12px;
-  gap: 9px;
-  border-top: 1px solid var(--console-border-soft);
-  font-size: 11px;
-}
-
-.idle-context > div {
-  display: flex;
-  min-width: 0;
-  justify-content: space-between;
-  gap: 12px;
+  margin: 8px 0 0;
+  font-size: var(--app-font-size-secondary);
+  text-align: left;
 }
 
 .result-target,
@@ -1076,7 +1142,7 @@ watch(() => props.deviceId, () => {
   display: grid;
   margin: 0;
   gap: 10px;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .result-target {
@@ -1108,7 +1174,7 @@ watch(() => props.deviceId, () => {
 }
 
 .result-panel dd code {
-  font-size: 11px;
+  font-size: inherit;
 }
 
 .result-summary {
@@ -1122,15 +1188,15 @@ watch(() => props.deviceId, () => {
 }
 
 .result-summary strong {
-  font-size: 13px;
-  font-weight: 500;
+  font-size: var(--app-font-size-body);
+  font-weight: 600;
 }
 
 .result-summary p,
 .result-empty p {
   margin: 0;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.8;
 }
 
@@ -1142,25 +1208,22 @@ watch(() => props.deviceId, () => {
 
 .result-empty {
   display: flex;
+  padding-top: 8px;
   flex-direction: column;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: 12px;
-  text-align: left;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
 }
 
 .result-empty strong {
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   font-weight: 500;
 }
 
 .empty-icon {
-  width: 40px;
-  height: 40px;
-  padding: 9px;
+  width: 32px;
+  height: 32px;
   color: var(--console-text-muted);
-  border: 1px solid var(--console-border-soft);
-  border-radius: var(--console-radius-lg);
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
@@ -1175,7 +1238,7 @@ watch(() => props.deviceId, () => {
   border: 1px solid var(--console-border-soft);
   border-radius: var(--console-radius-sm);
   background: var(--console-bg-soft);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
 }
 
@@ -1190,7 +1253,7 @@ watch(() => props.deviceId, () => {
 .pending-notice p {
   margin: 6px 0 0;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .result-error,
@@ -1198,7 +1261,7 @@ watch(() => props.deviceId, () => {
   margin: 0 0 14px;
   overflow-wrap: anywhere;
   color: var(--console-danger-text);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
 }
 
@@ -1213,17 +1276,17 @@ watch(() => props.deviceId, () => {
 .field-results-head {
   margin-bottom: 9px;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .field-results-head h4 {
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 .field-results-list {
   max-height: 280px;
   overflow: auto;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-sm);
 }
 
@@ -1255,12 +1318,12 @@ watch(() => props.deviceId, () => {
   flex: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .field-result summary span {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .field-meta {
@@ -1274,14 +1337,14 @@ watch(() => props.deviceId, () => {
 .field-results-list > p {
   margin: 0;
   padding: 12px;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
 }
 
 .raw-result {
   margin-top: 16px;
   overflow: hidden;
-  border: 1px solid var(--console-code-border);
+  border: 0;
   border-radius: var(--console-radius-sm);
   background: var(--console-code-bg);
 }
@@ -1290,7 +1353,7 @@ watch(() => props.deviceId, () => {
   padding: 9px 11px;
   color: var(--console-text-muted);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .raw-json {
@@ -1300,7 +1363,7 @@ watch(() => props.deviceId, () => {
   overflow: auto;
   color: var(--console-code-text);
   font-family: var(--app-font-family);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.8;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -1311,7 +1374,7 @@ watch(() => props.deviceId, () => {
   padding: 0 11px 12px;
   overflow-wrap: anywhere;
   color: var(--console-code-text);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
 }
 
@@ -1319,7 +1382,7 @@ watch(() => props.deviceId, () => {
   margin: 0;
   padding: 13px 1px;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
 }
 
@@ -1340,22 +1403,34 @@ watch(() => props.deviceId, () => {
   color: var(--console-danger-text);
 }
 
-@container (max-width: 780px) {
+@container (max-width: 1000px) {
   .control-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 680px) {
+  .batch-editor-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @container (max-width: 480px) {
   .operation-tabs {
-    padding: 0 14px;
-    gap: 17px;
+    gap: 4px;
+  }
+
+  .operation-panel,
+  .result-panel,
+  .control-conditions-panel,
+  .control-history-panel {
+    padding: 12px;
   }
 
 
   .mode-pane {
     min-height: 0;
-    padding: 15px 14px;
+    padding: 15px 0;
   }
 
   .single-form {
@@ -1363,7 +1438,6 @@ watch(() => props.deviceId, () => {
   }
 
   .operation-footer {
-    padding: 13px 14px;
     flex-wrap: wrap;
   }
 

@@ -37,7 +37,7 @@ export interface HistoryTrendSummaryCard {
   detail: string;
 }
 
-const SERIES_COLORS = ["#38bdf8", "#f97316", "#22c55e", "#a855f7", "#f43f5e", "#eab308"];
+const SERIES_COLORS = Array.from({ length: 6 }, (_, index) => `var(--app-chart-series-${index + 1})`);
 
 export function buildHistoryTrendSeries(seriesInputs: HistoryTrendSeriesInput[]): HistoryTrendSeriesSummary[] {
   const rows = seriesInputs.map((item) => {

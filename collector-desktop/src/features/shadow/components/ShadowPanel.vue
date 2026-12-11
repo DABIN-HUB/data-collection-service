@@ -1,33 +1,104 @@
 <template>
   <div class="shadow-workbench">
     <p v-if="!shadowCapabilityAvailable" class="capability-warning" role="status">当前后端未提供设备影子能力</p>
-    <section class="shadow-metrics" aria-label="当前影子快照摘要">
-      <div class="shadow-metric">
-        <span class="metric-label">当前影子版本</span>
-        <div><strong>{{ currentShadowVersion ?? "—" }}</strong><span :class="{ 'is-warning': shadowError }">{{ summaryStatus }}</span></div>
-      </div>
-      <div v-for="metric in summaryMetrics" :key="metric.label" class="shadow-metric">
-        <span class="metric-label">{{ metric.label }}</span>
-        <div><strong>{{ metric.count ?? "—" }}</strong><span>{{ metric.count === null ? summaryStatus : "个字段" }}</span></div>
+    <section class="shadow-panel snapshot-panel" aria-labelledby="shadow-snapshot-title">
+      <header class="panel-head">
+        <h3 id="shadow-snapshot-title">当前影子快照</h3>
+        <div class="inline-actions snapshot-actions">
+          <span class="section-status" :class="{ 'is-warning': shadowError }" role="status">{{ shadowStatusText }}</span>
+          <button type="button" class="primary" :disabled="!deviceId || !shadowCapabilityAvailable || loadingShadow || loadingDelta || loadingHistory" @click="loadShadowBundle">读取全部</button>
+          <button type="button" :disabled="!deviceId || !shadowCapabilityAvailable || loadingShadow" @click="loadShadow">读取影子</button>
+          <button type="button" :disabled="!deviceId" @click="downloadShadowPackage">导出快照</button>
+        </div>
+      </header>
+      <div class="shadow-metrics" aria-label="当前影子快照摘要">
+        <div class="shadow-metric">
+          <span class="metric-label">当前影子版本</span>
+          <div><strong>{{ currentShadowVersion ?? "—" }}</strong><span :class="{ 'is-warning': shadowError }">{{ summaryStatus }}</span></div>
+        </div>
+        <div v-for="metric in summaryMetrics" :key="metric.label" class="shadow-metric">
+          <span class="metric-label">{{ metric.label }}</span>
+          <div><strong :class="{ 'has-fields': metric.count !== null && metric.count > 0 }">{{ metric.count ?? "—" }}</strong><span>{{ metric.count === null ? summaryStatus : "个字段" }}</span></div>
+        </div>
       </div>
     </section>
 
     <div class="shadow-grid">
-      <div class="shadow-desired-column">
-      <section class="shadow-panel saved-desired-panel" aria-labelledby="shadow-saved-desired-title">
-        <header class="panel-head"><h3 id="shadow-saved-desired-title">已保存 desired</h3><span class="draft-tag">当前快照</span></header>
-        <div class="saved-desired-body">
-          <div class="version-line"><span>当前影子版本</span><strong>{{ currentShadowVersion ?? "未读取" }}</strong></div>
-          <p class="section-status" :class="{ 'is-warning': shadowError }">{{ summaryStatus }} · 此区域不包含编辑草稿</p>
-          <pre class="raw-json saved-desired-json" tabindex="0" aria-label="当前影子快照中已保存的 desired 完整内容">{{ currentDocument ? Object.hasOwn(currentDocument.state, 'desired') ? JSON.stringify(currentDocument.state.desired, null, 2) : '当前快照未返回 desired' : '尚未成功读取已保存 desired' }}</pre>
-        </div>
-      </section>
+      <div class="shadow-snapshot-column">
+        <section class="shadow-panel state-panel">
+          <header class="panel-head">
+            <h3>同快照字段对照</h3>
+            <span v-if="currentDocument" class="draft-tag">版本 {{ currentShadowVersion }}</span>
+          </header>
+          <div class="state-toolbar">
+            <div class="view-switcher" aria-label="影子显示方式">
+              <button type="button" :class="{ active: stateView === 'table' }" :aria-pressed="stateView === 'table'" @click="stateView = 'table'">字段对照</button>
+              <button type="button" :class="{ active: stateView === 'json' }" :aria-pressed="stateView === 'json'" @click="stateView = 'json'">原始 JSON</button>
+            </div>
+            <span class="section-status">未设置 ≠ 0 / null / false</span>
+          </div>
+          <template v-if="stateView === 'table'">
+            <p v-if="visibleFields.length === 0" class="narrow-table-empty">{{ fieldEmptyText }}</p>
+            <div class="table-scroll">
+              <table class="shadow-table">
+                <thead><tr><th scope="col">字段</th><th scope="col">当前 reported</th><th scope="col">已保存 desired</th><th scope="col">差异 delta</th></tr></thead>
+                <tbody>
+                  <tr v-if="visibleFields.length === 0"><td colspan="4" class="empty-state">{{ fieldEmptyText }}</td></tr>
+                  <tr v-for="row in visibleFields" :key="row.key" :class="{ changed: row.delta.present, selected: selectedField === row.key }">
+                    <td><button type="button" class="field-link" :title="row.key" :aria-label="`查看字段 ${row.key} 的完整值`" @click="selectedField = selectedField === row.key ? null : row.key"><code>{{ row.key }}</code></button></td>
+                    <td :class="{ 'is-missing': !row.reported.present }"><code class="cell-value" :title="row.reported.text">{{ row.reported.text }}</code></td>
+                    <td :class="{ 'is-missing': !row.desired.present }"><code class="cell-value" :title="row.desired.text">{{ row.desired.text }}</code></td>
+                    <td :class="{ 'is-missing': !row.delta.present, 'is-warning': row.delta.present }"><code class="cell-value" :title="row.delta.text">{{ row.delta.text }}</code></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div v-if="fieldKeys.length > fieldPageSize" class="pagination" aria-label="字段本地分页">
+              <span>{{ fieldKeys.length }} 个字段 · 每页 {{ fieldPageSize }} 项</span>
+              <div class="inline-actions"><button type="button" :disabled="fieldPage <= 1" @click="fieldPage--">上一页</button><span>{{ fieldPage }} / {{ fieldPageCount }}</span><button type="button" :disabled="fieldPage >= fieldPageCount" @click="fieldPage++">下一页</button></div>
+            </div>
+            <section v-if="selectedField !== null" class="field-detail" aria-label="字段完整值">
+              <header><strong><code>{{ selectedField }}</code></strong><button type="button" class="text-button" @click="selectedField = null">关闭详情</button></header>
+              <div v-for="value in selectedFieldValues" :key="value.kind"><span>{{ value.kind }}</span><pre :class="{ 'is-missing': !value.present }">{{ value.text }}</pre></div>
+            </section>
+          </template>
+          <pre v-else class="raw-json current-json" tabindex="0">{{ shadowText }}</pre>
+        </section>
+
+        <details class="shadow-panel saved-desired-panel" aria-labelledby="shadow-saved-desired-title">
+          <summary class="panel-head disclosure-head">
+            <div class="disclosure-heading">
+              <span class="disclosure-arrow" aria-hidden="true">▸</span>
+              <h3 id="shadow-saved-desired-title">已保存期望状态</h3>
+              <span class="section-status">desired · {{ currentDocument ? `版本 ${currentShadowVersion}` : '未读取' }}</span>
+            </div>
+            <span class="disclosure-link">查看完整 JSON</span>
+          </summary>
+          <div class="saved-desired-body">
+            <p class="section-status" :class="{ 'is-warning': shadowError }">{{ summaryStatus }} · 此区域不包含编辑草稿</p>
+            <pre class="raw-json saved-desired-json" tabindex="0" aria-label="当前影子快照中已保存的 desired 完整内容">{{ currentDocument ? Object.hasOwn(currentDocument.state, 'desired') ? JSON.stringify(currentDocument.state.desired, null, 2) : '当前快照未返回 desired' : '尚未成功读取已保存 desired' }}</pre>
+          </div>
+        </details>
+
+        <section class="shadow-panel independent-delta-panel" aria-labelledby="shadow-independent-delta-title">
+          <header class="panel-head disclosure-head">
+            <div class="disclosure-heading">
+              <h3 id="shadow-independent-delta-title"><button type="button" class="raw-toggle" :aria-expanded="deltaRawOpen" :aria-label="`独立读取差异，${deltaRawOpen ? '收起' : '查看'} delta 原始 JSON`" @click="deltaRawOpen = !deltaRawOpen"><span class="disclosure-arrow" aria-hidden="true">▸</span>独立读取差异</button></h3>
+              <span class="section-status" :class="{ 'is-warning': shadowDeltaError }" role="status">{{ shadowDeltaStatusText }}</span>
+            </div>
+            <button type="button" :disabled="!deviceId || !shadowCapabilityAvailable || loadingDelta" @click="loadShadowDelta">读取 delta</button>
+          </header>
+          <div v-if="deltaDocument || deltaRawOpen" class="delta-section">
+            <p class="section-status" :class="{ 'is-warning': deltaDocument && currentDocument && deltaDocument.version !== currentShadowVersion }">{{ deltaVersionStatus }}</p>
+            <pre v-if="deltaRawOpen" class="raw-json" tabindex="0">{{ shadowDeltaText }}</pre>
+          </div>
+        </section>
+      </div>
 
       <aside class="shadow-panel desired-panel">
-        <header class="panel-head"><h3>独立编辑草稿</h3><span class="draft-tag">草稿</span></header>
+        <header class="panel-head"><h3>期望状态编辑</h3><span class="draft-tag">独立草稿</span></header>
         <div class="desired-body">
-          <div class="version-line"><span>当前影子版本</span><strong>{{ currentShadowVersion ?? "未读取" }}</strong></div>
-          <div class="editor-head"><label for="shadow-desired-draft">期望状态 · JSON</label><button type="button" class="text-button" :disabled="savingDesired" @click="formatDesired">格式化</button></div>
+          <div class="editor-head"><label for="shadow-desired-draft">期望状态 · JSON <span class="section-status">· 当前版本 {{ currentShadowVersion ?? "未读取" }}</span></label><button type="button" class="text-button" :disabled="savingDesired" @click="formatDesired">格式化</button></div>
           <textarea id="shadow-desired-draft" v-model="desiredPayload" spellcheck="false" aria-describedby="shadow-draft-help" :readonly="savingDesired"></textarea>
           <p class="draft-version">{{ draftVersionText }}</p>
           <p id="shadow-draft-help" class="desired-help">保存期望状态不代表设备已执行，也不代表云端已确认。版本冲突时保留草稿，重新读取并核对后再提交。</p>
@@ -39,68 +110,6 @@
           <button type="button" class="primary" :disabled="!deviceId || !shadowCapabilityAvailable || savingDesired || currentShadowVersion === null" @click="saveDesired">保存期望状态</button>
         </footer>
       </aside>
-      </div>
-
-      <div class="shadow-snapshot-column">
-      <section class="shadow-panel state-panel">
-        <header class="panel-head">
-          <h3>同快照字段对照</h3>
-          <div class="inline-actions">
-            <button type="button" :disabled="!deviceId || !shadowCapabilityAvailable || loadingShadow || loadingDelta || loadingHistory" @click="loadShadowBundle">读取全部</button>
-            <button type="button" :disabled="!deviceId || !shadowCapabilityAvailable || loadingShadow" @click="loadShadow">读取影子</button>
-            <button type="button" :disabled="!deviceId" @click="downloadShadowPackage">导出快照</button>
-          </div>
-        </header>
-        <div class="state-toolbar">
-          <span class="section-status" :class="{ 'is-warning': shadowError }" role="status">{{ shadowStatusText }}</span>
-          <div class="view-switcher" aria-label="影子显示方式">
-            <button type="button" :class="{ active: stateView === 'table' }" :aria-pressed="stateView === 'table'" @click="stateView = 'table'">字段对照</button>
-            <button type="button" :class="{ active: stateView === 'json' }" :aria-pressed="stateView === 'json'" @click="stateView = 'json'">原始 JSON</button>
-          </div>
-        </div>
-        <template v-if="stateView === 'table'">
-          <p v-if="visibleFields.length === 0" class="narrow-table-empty">{{ fieldEmptyText }}</p>
-          <div class="table-scroll">
-            <table class="shadow-table">
-              <thead><tr><th scope="col">字段</th><th scope="col">当前 · reported</th><th scope="col">已保存 · desired</th><th scope="col">差异 · delta</th></tr></thead>
-              <tbody>
-                <tr v-if="visibleFields.length === 0"><td colspan="4" class="empty-state">{{ fieldEmptyText }}</td></tr>
-                <tr v-for="row in visibleFields" :key="row.key" :class="{ changed: row.delta.present, selected: selectedField === row.key }">
-                  <td><button type="button" class="field-link" :title="row.key" :aria-label="`查看字段 ${row.key} 的完整值`" @click="selectedField = selectedField === row.key ? null : row.key"><code>{{ row.key }}</code></button></td>
-                  <td :class="{ 'is-missing': !row.reported.present }"><code class="cell-value" :title="row.reported.text">{{ row.reported.text }}</code></td>
-                  <td :class="{ 'is-missing': !row.desired.present }"><code class="cell-value" :title="row.desired.text">{{ row.desired.text }}</code></td>
-                  <td :class="{ 'is-missing': !row.delta.present, 'is-warning': row.delta.present }"><code class="cell-value" :title="row.delta.text">{{ row.delta.text }}</code></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div v-if="fieldKeys.length > fieldPageSize" class="pagination" aria-label="字段本地分页">
-            <span>{{ fieldKeys.length }} 个字段 · 每页 {{ fieldPageSize }} 项</span>
-            <div class="inline-actions"><button type="button" :disabled="fieldPage <= 1" @click="fieldPage--">上一页</button><span>{{ fieldPage }} / {{ fieldPageCount }}</span><button type="button" :disabled="fieldPage >= fieldPageCount" @click="fieldPage++">下一页</button></div>
-          </div>
-          <section v-if="selectedField !== null" class="field-detail" aria-label="字段完整值">
-            <header><strong><code>{{ selectedField }}</code></strong><button type="button" class="text-button" @click="selectedField = null">关闭详情</button></header>
-            <div v-for="value in selectedFieldValues" :key="value.kind"><span>{{ value.kind }}</span><pre :class="{ 'is-missing': !value.present }">{{ value.text }}</pre></div>
-          </section>
-        </template>
-        <pre v-else class="raw-json current-json">{{ shadowText }}</pre>
-        <div class="state-caption"><span>对照表仅使用当前影子 state 的同一快照；未设置不等于 0、null 或 false。</span><span v-if="currentDocument">版本 {{ currentShadowVersion }}</span></div>
-      </section>
-
-      <section class="shadow-panel independent-delta-panel" aria-labelledby="shadow-independent-delta-title">
-        <header class="panel-head"><h3 id="shadow-independent-delta-title">独立读取差异</h3><span class="draft-tag">独立来源</span></header>
-        <div class="delta-section">
-          <div class="delta-head">
-            <button type="button" class="raw-toggle" :aria-expanded="deltaRawOpen" @click="deltaRawOpen = !deltaRawOpen">{{ deltaRawOpen ? "收起" : "查看" }}独立 delta 原始 JSON</button>
-            <button type="button" :disabled="!deviceId || !shadowCapabilityAvailable || loadingDelta" @click="loadShadowDelta">读取 delta</button>
-          </div>
-          <p class="section-status" :class="{ 'is-warning': shadowDeltaError }" role="status">{{ shadowDeltaStatusText }}</p>
-          <p class="section-status" :class="{ 'is-warning': deltaDocument && currentDocument && deltaDocument.version !== currentShadowVersion }">{{ deltaVersionStatus }}</p>
-          <pre v-if="deltaRawOpen" class="raw-json">{{ shadowDeltaText }}</pre>
-        </div>
-      </section>
-
-      </div>
     </div>
 
     <section class="shadow-panel history-panel">
@@ -108,7 +117,7 @@
         <div class="history-heading"><h3>影子历史</h3><span>{{ shadowHistoryLastSuccessAt === null ? "未读取" : `已读取 ${shadowHistoryRows.length} 条` }}</span></div>
         <div class="inline-actions history-controls"><label for="shadow-history-limit">读取条数</label><input id="shadow-history-limit" v-model.number="shadowHistoryLimit" type="number" min="1" max="200" /><button type="button" :disabled="!deviceId || !shadowCapabilityAvailable || loadingHistory" @click="loadShadowHistory">读取历史</button></div>
       </header>
-      <p class="history-status section-status" :class="{ 'is-warning': shadowHistoryError }" role="status">{{ shadowHistoryStatusText }}</p>
+      <p v-if="loadingHistory || shadowHistoryError || shadowHistoryLastSuccessAt !== null" class="history-status section-status" :class="{ 'is-warning': shadowHistoryError }" role="status">{{ shadowHistoryStatusText }}</p>
       <p v-if="visibleHistory.length === 0" class="narrow-table-empty">{{ shadowHistoryEmptyText }}</p>
       <div class="table-scroll">
         <table class="history-table">
@@ -576,61 +585,65 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   color: var(--console-text-secondary);
   container-type: inline-size;
 }
 .shadow-metrics {
   display: grid;
-  padding: 4px 0 2px;
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .shadow-metric {
   display: grid;
   min-width: 0;
-  padding: 0 24px;
-  gap: 6px;
+  padding: 0 18px;
+  gap: 5px;
   border-left: 1px solid var(--console-border-soft);
 }
 .shadow-metric:first-child {
   padding-left: 0;
   border-left: 0;
 }
+.shadow-metric:last-child strong.has-fields {
+  color: var(--console-warning-text);
+}
 .metric-label {
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 .shadow-metric > div {
   display: flex;
   align-items: baseline;
   gap: 9px;
+  flex-wrap: wrap;
 }
 .shadow-metric strong {
-  color: var(--console-text-secondary);
-  font-size: 23px;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-metric);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 .shadow-metric > div > span {
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 .shadow-grid {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 0.72fr);
-  gap: 16px;
+  grid-template-columns: minmax(0, 1.65fr) minmax(330px, 1fr);
+  gap: 14px;
   align-items: start;
 }
-.shadow-desired-column,
 .shadow-snapshot-column {
   display: grid;
   min-width: 0;
-  gap: 16px;
+  gap: 14px;
   align-content: start;
 }
 .saved-desired-body {
-  padding: 14px 16px;
+  padding: 0 16px 14px;
 }
 .saved-desired-panel .saved-desired-json {
   min-height: 96px;
@@ -640,52 +653,50 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
 }
 .shadow-panel {
   min-width: 0;
+  padding: 14px 16px;
   overflow: hidden;
-  border: 1px solid var(--console-border-soft);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--console-radius-panel);
   background: var(--console-panel);
 }
 .panel-head {
   display: flex;
-  min-height: 46px;
-  padding: 11px 16px;
+  min-height: 26px;
+  margin-bottom: 8px;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
-  border-bottom: 1px solid var(--console-border-soft);
 }
 .panel-head h3 {
   margin: 0;
-  color: var(--console-text-secondary);
-  font-size: 14px;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-section);
   font-weight: 600;
   white-space: nowrap;
-}
-.state-panel .panel-head,
-.state-panel .state-toolbar,
-.state-panel .panel-head .inline-actions,
-.independent-delta-panel .delta-head {
-  flex-wrap: wrap;
-}
-.independent-delta-panel button.raw-toggle {
-  white-space: normal;
-  text-align: left;
 }
 .inline-actions {
   display: flex;
   min-width: 0;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
+.snapshot-actions {
+  justify-content: flex-end;
+}
+.snapshot-actions .section-status {
+  min-width: 0;
+}
 .shadow-workbench button:not(.el-button) {
-  min-height: 32px;
+  min-height: var(--app-control-height);
   padding: 0 11px;
   color: var(--console-text-secondary);
   border: 1px solid var(--console-input-border);
-  border-radius: var(--console-radius-sm);
-  background: transparent;
+  border-radius: var(--app-radius-md);
+  background: var(--console-input-bg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   line-height: 1.4;
   white-space: nowrap;
   cursor: pointer;
@@ -697,22 +708,24 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   opacity: 0.45;
   cursor: not-allowed;
 }
-.shadow-workbench :is(button, textarea, input, summary):focus-visible {
+.shadow-workbench :is(button, textarea, input, summary, pre):focus-visible {
   outline: 2px solid var(--console-input-border-focus);
   outline-offset: 2px;
 }
 .state-toolbar {
   display: flex;
-  min-height: 51px;
-  padding: 10px 18px;
+  min-height: 36px;
+  margin-bottom: 12px;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
+  border-bottom: 1px solid var(--console-border-soft);
 }
 .section-status {
   margin: 0;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
@@ -721,16 +734,19 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   flex-shrink: 0;
   gap: 4px;
 }
-.view-switcher button {
-  min-height: 29px;
-  padding: 0 9px;
+.shadow-workbench .view-switcher button {
+  min-height: var(--app-control-height);
+  padding: 0 12px;
   color: var(--console-text-muted);
-  border-color: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
 }
-.view-switcher button.active {
+.shadow-workbench .view-switcher button.active {
   color: var(--console-info-text);
-  border-color: var(--console-border);
-  background: var(--console-input-bg);
+  border-bottom-color: var(--console-primary);
+  font-weight: 600;
 }
 .table-scroll {
   overflow: auto;
@@ -747,7 +763,7 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 .shadow-table {
   min-width: 550px;
@@ -757,43 +773,42 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   position: sticky;
   top: 0;
   z-index: 1;
-  height: 40px;
-  padding: 8px 18px;
-  color: var(--console-text-muted);
+  height: var(--app-table-header-height);
+  padding: 8px 13px;
+  color: var(--console-text-primary);
   border-bottom: 1px solid var(--console-border-soft);
   background: var(--console-bg-soft);
-  font-size: 11px;
-  font-weight: 400;
+  font-size: var(--app-font-size-body);
+  font-weight: 600;
   text-align: left;
   white-space: nowrap;
 }
 .shadow-table td,
 .history-table td {
-  height: 53px;
-  padding: 9px 18px;
+  height: var(--app-table-row-height);
+  padding: 8px 13px;
   border-bottom: 1px solid var(--console-border-soft);
-  vertical-align: top;
+  vertical-align: middle;
 }
 .shadow-table th:first-child {
-  width: 29%;
+  width: 25%;
 }
 .shadow-table .changed {
   background: color-mix(in srgb, var(--console-warning) 5%, transparent);
 }
 .shadow-table .selected {
-  background: var(--console-input-bg);
+  background: var(--app-color-info-soft);
 }
 .shadow-workbench code,
 .shadow-workbench pre,
-.shadow-workbench textarea,
-.version-line strong {
-  font-family: var(--app-font-family);
+.shadow-workbench textarea {
+  font-family: Consolas, var(--app-font-family), monospace;
 }
 .cell-value,
 .field-link code {
   display: block;
   overflow: hidden;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -804,7 +819,7 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   min-height: 0;
   padding: 0;
   overflow: hidden;
-  color: inherit;
+  color: var(--console-info-text);
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -820,27 +835,43 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
 .shadow-workbench .is-warning {
   color: var(--console-warning-text);
 }
-.state-caption {
-  display: flex;
-  padding: 13px 18px;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--console-text-muted);
-  font-size: 11px;
-  line-height: 1.6;
+.saved-desired-panel,
+.independent-delta-panel {
+  padding: 0;
 }
-.state-caption > span:last-child {
-  flex-shrink: 0;
+.disclosure-head {
+  min-height: 54px;
+  margin: 0;
+  padding: 9px 16px;
+}
+.disclosure-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.disclosure-arrow {
+  display: inline-block;
+  color: var(--console-text-muted);
+  font-size: var(--app-font-size-secondary);
+}
+.saved-desired-panel[open] .disclosure-arrow,
+.raw-toggle[aria-expanded="true"] .disclosure-arrow {
+  transform: rotate(90deg);
+}
+.saved-desired-panel > summary {
+  cursor: pointer;
+}
+.saved-desired-panel > summary:focus-visible {
+  outline-offset: -3px;
+}
+.disclosure-link {
+  color: var(--console-info-text);
+  font-size: var(--app-font-size-body);
 }
 .delta-section {
-  padding: 11px 18px 14px;
-}
-.delta-head {
-  display: flex;
-  margin-bottom: 6px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  padding: 0 16px 14px;
 }
 .shadow-workbench button.raw-toggle,
 .shadow-workbench button.text-button {
@@ -855,28 +886,36 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   color: var(--console-text-primary);
   background: transparent;
 }
+.shadow-workbench button.raw-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-section);
+  font-weight: 600;
+}
 .raw-json {
   max-height: 330px;
   margin: 10px 0 0;
   padding: 14px;
   overflow: auto;
   color: var(--console-code-text);
-  border: 1px solid var(--console-code-border);
+  border: 0;
   border-radius: var(--console-radius-sm);
   background: var(--console-code-bg);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
   tab-size: 2;
   white-space: pre;
 }
 .current-json {
   min-height: 200px;
-  margin: 0 18px;
+  margin: 0;
 }
 .field-detail {
-  margin: 0 18px 12px;
+  margin: 12px 0 0;
   padding: 12px;
-  border: 1px solid var(--console-code-border);
+  border: 0;
   border-radius: var(--console-radius-sm);
   background: var(--console-code-bg);
 }
@@ -889,44 +928,30 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
 }
 .field-detail strong {
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   overflow-wrap: anywhere;
 }
 .field-detail > div > span {
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 .field-detail pre {
   max-height: 240px;
   margin: 4px 0 12px;
   overflow: auto;
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
 }
 .draft-tag {
-  padding: 3px 8px;
-  color: var(--console-info-text);
-  border: 1px solid var(--console-border);
-  border-radius: var(--console-radius-sm);
-  background: var(--console-input-bg);
-  font-size: 11px;
-}
-.desired-body {
-  padding: 16px 18px 18px;
-}
-.version-line {
-  display: flex;
-  margin-bottom: 17px;
+  display: inline-flex;
+  min-height: 26px;
+  padding: 1px 8px;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: 12px;
-}
-.version-line span {
   color: var(--console-text-muted);
-}
-.version-line strong {
-  font-weight: 400;
+  border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+  border-radius: var(--console-radius-sm);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: var(--app-font-size-secondary);
 }
 .editor-head {
   display: flex;
@@ -934,21 +959,25 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
+}
+.editor-head label {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .shadow-workbench .desired-body textarea {
   display: block;
   width: 100%;
-  min-height: 230px;
+  min-height: 176px;
   padding: 12px;
   box-sizing: border-box;
   color: var(--console-code-text);
   border: 1px solid var(--console-input-border);
-  border-radius: var(--console-radius-sm);
+  border-radius: var(--app-radius-md);
   background: var(--console-input-bg);
-  font-family: var(--app-font-family);
-  font-size: 12px;
-  line-height: 1.8;
+  font-family: Consolas, var(--app-font-family), monospace;
+  font-size: var(--app-font-size-body);
+  line-height: 1.7;
   tab-size: 2;
   resize: vertical;
 }
@@ -960,9 +989,16 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
 .write-notice {
   margin: 10px 0 0;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
   overflow-wrap: anywhere;
+}
+.desired-help {
+  padding: 8px 10px;
+  color: var(--console-text-secondary);
+  border-left: 3px solid var(--console-warning);
+  border-radius: var(--app-radius-md);
+  background: var(--app-color-warning-soft);
 }
 .desired-body > .section-status {
   margin-top: 10px;
@@ -972,30 +1008,27 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
 }
 .desired-footer {
   display: flex;
-  padding: 14px 18px;
+  margin-top: 16px;
+  padding-top: 12px;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   border-top: 1px solid var(--console-border-soft);
 }
 .shadow-workbench button.clear-button {
-  padding: 0;
   color: var(--console-danger-text);
-  border: 0;
-  background: transparent;
-}
-.shadow-workbench button.clear-button:hover:not(:disabled),
-.shadow-workbench button.clear-button:disabled {
-  border: 0;
+  border-color: color-mix(in srgb, var(--console-danger) 55%, transparent);
   background: transparent;
 }
 .shadow-workbench button.clear-button:hover:not(:disabled) {
-  color: var(--console-danger-text);
+  background: var(--app-color-danger-soft);
 }
 .shadow-workbench button.primary {
-  color: #fff;
+  color: var(--app-color-on-accent);
   border-color: var(--console-primary);
   background: var(--console-primary);
+  font-weight: 600;
 }
 .shadow-workbench button.primary:hover:not(:disabled) {
   background: var(--console-primary-hover);
@@ -1003,40 +1036,41 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
 .history-heading {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .history-heading span,
 .history-controls label {
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   white-space: nowrap;
 }
 .shadow-workbench .history-controls input {
-  width: 66px;
-  min-height: 32px;
+  width: 84px;
+  min-height: var(--app-control-height);
   padding: 5px 8px;
   box-sizing: border-box;
   color: var(--console-input-text);
   border: 1px solid var(--console-input-border);
-  border-radius: var(--console-radius-sm);
+  border-radius: var(--app-radius-md);
   background: var(--console-input-bg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 .history-status {
-  padding: 8px 18px;
+  margin-bottom: 8px;
 }
 .history-table {
   min-width: 650px;
 }
 .history-table th:nth-child(1) {
-  width: 80px;
+  width: 22%;
 }
 .history-table th:nth-child(2) {
-  width: 130px;
+  width: 22%;
 }
 .history-table th:nth-child(3) {
-  width: 185px;
+  width: 22%;
 }
 .history-detail {
   min-width: 0;
@@ -1063,22 +1097,23 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
 }
 .pagination {
   display: flex;
-  padding: 10px 18px;
+  padding: 10px 0 0;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 .shadow-workbench .pagination button {
-  min-height: 28px;
+  min-height: var(--app-control-height);
   padding: 0 8px;
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 .shadow-table .empty-state,
 .history-table .empty-state {
   display: table-cell;
-  height: 130px;
+  min-height: 0;
+  height: var(--app-table-row-height);
   color: var(--console-text-muted);
   text-align: center;
   vertical-align: middle;
@@ -1086,7 +1121,7 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
 .operation-note {
   margin: -5px 0 0;
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
 }
 .capability-warning {
@@ -1094,31 +1129,23 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   padding: 10px 14px;
   color: var(--console-warning-text);
   border: 1px solid var(--console-border-soft);
-  border-radius: var(--console-radius-sm);
+  border-left: 3px solid var(--console-warning);
+  border-radius: var(--console-radius-panel);
   background: var(--console-panel);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 .narrow-table-empty {
   display: none;
   margin: 0;
-  padding: 28px 18px;
+  padding: 12px 0;
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   line-height: 1.7;
 }
 
 @container (max-width: 1050px) {
-  .shadow-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(300px, 0.72fr);
-    gap: 12px;
-  }
   .shadow-metric {
-    padding-right: 14px;
-    padding-left: 14px;
-  }
-  .panel-head,
-  .state-toolbar {
     padding-right: 14px;
     padding-left: 14px;
   }
@@ -1131,16 +1158,13 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   }
 }
 
-@container (max-width: 900px) {
+@container (max-width: 950px) {
   .shadow-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .shadow-workbench .desired-body textarea {
-    min-height: 190px;
-  }
 }
 
-@container (max-width: 600px) {
+@container (max-width: 690px) {
   .narrow-table-empty {
     display: block;
   }
@@ -1148,16 +1172,21 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
   .history-table .empty-state {
     display: none;
   }
-  .shadow-metric > div {
-    flex-wrap: wrap;
-  }
+}
+
+@container (max-width: 600px) {
   .shadow-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 18px 0;
+    gap: 0;
   }
   .shadow-metric:nth-child(3) {
     padding-left: 0;
     border-left: 0;
+  }
+  .shadow-metric:nth-child(n + 3) {
+    padding-top: 10px;
+    margin-top: 10px;
+    border-top: 1px solid var(--console-border-soft);
   }
   .panel-head,
   .state-toolbar {
@@ -1169,9 +1198,8 @@ function normalizeShadowErrorMessage(error: unknown, fallback: string): string {
     max-width: 100%;
     flex-wrap: wrap;
   }
-  .state-caption {
-    flex-direction: column;
-    gap: 4px;
+  .snapshot-actions {
+    justify-content: flex-start;
   }
   .pagination {
     flex-wrap: wrap;

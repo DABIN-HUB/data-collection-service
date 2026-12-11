@@ -578,10 +578,10 @@ function currentAlarmAcknowledgementRefreshContext() {
 <style scoped>
 .exact-page.alarm-view {
   display: block;
-  padding: 27px 30px 24px;
+  padding: 18px 20px 24px;
   overflow: auto;
   color: var(--console-text-primary);
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   line-height: 1.55;
   scrollbar-gutter: stable;
 }
@@ -596,7 +596,7 @@ function currentAlarmAcknowledgementRefreshContext() {
 }
 
 .alarm-view .section-heading h1 {
-  font-size: 26px;
+  font-size: var(--app-font-size-title);
   font-weight: 650;
   line-height: 1.35;
 }
@@ -611,15 +611,15 @@ function currentAlarmAcknowledgementRefreshContext() {
 
 .alarm-view .exact-page-body {
   min-height: auto;
-  gap: 17px;
+  gap: 14px;
   overflow: visible;
 }
 .alarm-view .exact-page-body > * { flex-shrink: 0; }
 
 .alarm-view .exact-toolbar {
-  padding: 17px 19px;
+  padding: 10px 14px;
   overflow: visible;
-  border-radius: 8px;
+  border-radius: var(--app-radius-md);
   box-shadow: var(--app-surface-shadow);
 }
 
@@ -642,7 +642,7 @@ function currentAlarmAcknowledgementRefreshContext() {
 
 .alarm-view .alarm-filter-field > span {
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
 }
 .alarm-view .alarm-keyword-field { width: 250px; }
 .alarm-view .alarm-limit-field { width: 105px; }
@@ -653,19 +653,19 @@ function currentAlarmAcknowledgementRefreshContext() {
 }
 
 .alarm-view .alarm-summary-cards {
-  display: flex;
+  display: grid;
   padding: 2px 0 4px;
-  flex-wrap: wrap;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px 28px;
 }
 
 .alarm-view .alarm-summary-cards .exact-diagnostic-card {
-  display: inline-flex;
+  display: grid;
   min-width: 0;
   min-height: 0;
   padding: 0;
-  align-items: baseline;
-  gap: 9px;
+  align-content: start;
+  gap: 6px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -679,9 +679,10 @@ function currentAlarmAcknowledgementRefreshContext() {
 
 .alarm-view .alarm-summary-cards strong {
   color: var(--console-text-primary);
-  font-size: 22px;
+  font-size: var(--app-font-size-metric);
   font-weight: 550;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .alarm-view .alarm-summary-cards > div:nth-child(2) strong,
@@ -692,14 +693,14 @@ function currentAlarmAcknowledgementRefreshContext() {
 .alarm-view .alarm-ack-table {
   padding: 0;
   overflow: hidden;
-  border-radius: 8px;
+  border-radius: var(--app-radius-md);
   box-shadow: var(--app-surface-shadow);
 }
 
 .alarm-view .alarm-records-head {
   display: flex;
-  min-height: 55px;
-  padding: 15px 19px;
+  min-height: 46px;
+  padding: 10px 14px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -708,7 +709,7 @@ function currentAlarmAcknowledgementRefreshContext() {
 
 .alarm-view .alarm-records-head h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--app-font-size-section);
   font-weight: 600;
 }
 .alarm-view .alarm-records-head span {
@@ -733,10 +734,10 @@ function currentAlarmAcknowledgementRefreshContext() {
 
 .alarm-view .alarm-ack-table th,
 .alarm-view .alarm-ack-table td {
-  height: 53px;
-  padding: 12px 16px;
+  height: var(--app-table-row-height);
+  padding: 8px 12px;
   border-bottom: 1px solid var(--console-border-soft);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   vertical-align: middle;
   white-space: nowrap;
 }
@@ -745,9 +746,9 @@ function currentAlarmAcknowledgementRefreshContext() {
   position: sticky;
   z-index: 1;
   top: 0;
-  height: 40px;
+  height: var(--app-table-header-height);
   color: var(--console-text-secondary);
-  background: var(--console-panel-muted);
+  background: var(--app-color-bg-soft);
   font-weight: 600;
 }
 
@@ -770,7 +771,7 @@ function currentAlarmAcknowledgementRefreshContext() {
 
 .alarm-view .alarm-ack-table th:last-child {
   z-index: 2;
-  background: var(--console-panel-soft);
+  background: var(--app-color-bg-soft);
 }
 .alarm-view .alarm-ack-table tbody tr:hover td { background: var(--console-input-bg-hover); }
 .alarm-view .alarm-ack-table tbody tr:last-child td { border-bottom: 0; }
@@ -816,7 +817,7 @@ function currentAlarmAcknowledgementRefreshContext() {
   place-items: center;
   padding: 24px;
   overflow: auto;
-  background: rgba(29, 48, 61, 0.46);
+  background: var(--app-overlay-mask);
 }
 
 .alarm-view .alarm-ack-dialog {
@@ -850,7 +851,7 @@ function currentAlarmAcknowledgementRefreshContext() {
 .alarm-view .alarm-ack-target {
   margin: 0 0 14px;
   padding: 10px 12px;
-  border: 1px solid var(--console-border);
+  border: 0;
   border-radius: 6px;
   color: var(--console-text-secondary);
   background: var(--console-panel-soft);
@@ -919,20 +920,20 @@ function currentAlarmAcknowledgementRefreshContext() {
   min-width: 0;
   grid-template-columns: minmax(0, 1fr) minmax(290px, 0.43fr);
   align-items: start;
-  gap: 18px;
+  gap: 14px;
 }
 .alarm-primary,
 .alarm-aside {
   display: grid;
   min-width: 0;
   align-content: start;
-  gap: 18px;
+  gap: 14px;
 }
 .alarm-context-panel {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--console-border);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--app-radius-md);
   background: var(--console-panel);
   box-shadow: var(--app-surface-shadow);
 }
@@ -999,7 +1000,7 @@ function currentAlarmAcknowledgementRefreshContext() {
 }
 
 @media (max-width: 1280px) {
-  .exact-page.alarm-view { padding: 24px; }
+  .exact-page.alarm-view { padding: 18px 20px 24px; }
 }
 
 @media (max-width: 1000px) {
@@ -1008,7 +1009,7 @@ function currentAlarmAcknowledgementRefreshContext() {
 
 @media (max-width: 600px) {
   .exact-page.alarm-view { padding: 20px 14px; }
-  .alarm-view .section-heading h1 { font-size: 22px; }
+  .alarm-view .section-heading h1 { font-size: var(--app-font-size-title); }
   .alarm-view .heading-title-line {
     align-items: flex-start;
     flex-direction: column;

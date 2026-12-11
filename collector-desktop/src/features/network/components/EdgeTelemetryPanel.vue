@@ -233,7 +233,7 @@ watch(() => [form.gatewayId, form.protocol, form.configVersion, form.deviceId, f
 
 .edge-mode-row button.is-active,
 .edge-action-row button.primary {
-  color: #fff;
+  color: var(--app-color-on-accent);
   border-color: var(--exact-blue);
   background: var(--app-color-primary);
 }
@@ -250,7 +250,7 @@ watch(() => [form.gatewayId, form.protocol, form.configVersion, form.deviceId, f
   margin-bottom: 8px;
   padding: 10px;
   color: var(--exact-dim);
-  border: 1px solid var(--app-color-border-active);
+  border: 1px solid transparent;
   border-radius: 8px;
   background: var(--app-color-info-soft);
   font-size: 12px;

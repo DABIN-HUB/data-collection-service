@@ -112,7 +112,7 @@ void props;
 .batch-form-note {
   margin: 0 0 16px;
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
 }
 .batch-edit-body,
@@ -124,7 +124,7 @@ void props;
 .batch-field-list {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 12px;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-md);
   background: var(--console-bg-soft);
 }

@@ -137,6 +137,7 @@ import { computed, ref, useId, watch } from "vue";
 import {
   buildProtocolInitialModel,
   displayGroupName,
+  displayProtocolFieldDescription,
   groupProtocolFields,
   validateProtocolModel,
   type ProtocolFieldGroup,
@@ -204,7 +205,7 @@ function isNumeric(field: ProtocolFieldConfig): boolean {
 function fieldExplanation(field: ProtocolFieldConfig): string {
   return [
     field.label || field.name,
-    field.description,
+    displayProtocolFieldDescription(field.description),
     field.required ? "必填" : "",
     field.requiredWhen ? `条件要求：${field.requiredWhen}` : ""
   ].filter(Boolean).join("\n");
@@ -222,7 +223,7 @@ function advancedGroupNote(group: ProtocolFieldGroup): string {
   if (group.fields.some((field) => field.name === "plc4xConnectionString")) {
     return "高级参数按需调整；未配置显式连接串时使用基础连接与路由参数。";
   }
-  return [...new Set(group.fields.map((field) => field.description).filter(Boolean))].join("；");
+  return [...new Set(group.fields.map((field) => displayProtocolFieldDescription(field.description)).filter(Boolean))].join("；");
 }
 
 function recordGroupState(name: string, event: Event): void {
@@ -343,8 +344,8 @@ watch(() => [props.fields, props.modelValue, props.protocol] as const, ([fields,
 
 .workbench-protocol-form .protocol-group-title {
   margin: 0;
-  color: var(--console-text-secondary);
-  font-size: 13px;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-section);
   font-weight: 600;
 }
 
@@ -404,7 +405,7 @@ watch(() => [props.fields, props.modelValue, props.protocol] as const, ([fields,
   min-height: 20px;
   margin-bottom: 6px;
   color: var(--console-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   font-weight: 400;
   line-height: 1.65;
   overflow-wrap: anywhere;
@@ -436,15 +437,15 @@ watch(() => [props.fields, props.modelValue, props.protocol] as const, ([fields,
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  height: 35px;
-  min-height: 35px;
+  height: var(--app-control-height);
+  min-height: var(--app-control-height);
   padding: 7px 9px;
   color: var(--console-input-text);
   border: 1px solid var(--console-input-border);
-  border-radius: 4px;
+  border-radius: var(--console-radius-md);
   outline: none;
   background: var(--console-input-bg);
-  font: 12px/1.65 var(--app-font-family);
+  font: var(--app-font-size-secondary)/1.65 var(--app-font-family);
 }
 
 .workbench-protocol-form textarea.protocol-textarea {
@@ -487,8 +488,8 @@ watch(() => [props.fields, props.modelValue, props.protocol] as const, ([fields,
 .workbench-protocol-form .protocol-switch-control {
   display: flex;
   box-sizing: border-box;
-  height: 35px;
-  min-height: 35px;
+  height: var(--app-control-height);
+  min-height: var(--app-control-height);
   padding: 5px 0;
   align-items: center;
   gap: 9px;
@@ -506,13 +507,13 @@ watch(() => [props.fields, props.modelValue, props.protocol] as const, ([fields,
   flex: none;
   border: 0;
   border-radius: 10px;
-  background: var(--console-panel-soft);
+  background: var(--console-input-border);
   cursor: pointer;
 }
 
 .workbench-protocol-form button.protocol-switch:hover:not(:disabled) {
   border: 0;
-  background: var(--console-panel-soft);
+  background: var(--console-border-active);
 }
 
 .workbench-protocol-form button.protocol-switch[aria-checked="true"],
@@ -526,11 +527,12 @@ watch(() => [props.fields, props.modelValue, props.protocol] as const, ([fields,
   height: 12px;
   margin-left: 3px;
   border-radius: 50%;
-  background: var(--console-panel);
+  background: var(--console-text-primary);
 }
 
 .workbench-protocol-form button.protocol-switch[aria-checked="true"] .protocol-switch-thumb {
   margin-left: 17px;
+  background: var(--app-color-on-accent);
 }
 
 .workbench-protocol-form .protocol-switch-label {

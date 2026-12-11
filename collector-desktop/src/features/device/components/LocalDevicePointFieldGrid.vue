@@ -31,8 +31,7 @@ export default defineComponent({
     fieldComponent: { type: Function as PropType<(field: PointEditorField) => unknown>, required: true },
     fieldProps: { type: Function as PropType<(field: PointEditorField) => Record<string, unknown>>, required: true },
     updatePointField: { type: Function as PropType<(field: PointEditorField, value: unknown) => void>, required: true },
-    layout: { type: String as PropType<"two-column" | "dense" | "four-column" | "single">, default: "two-column" },
-    sharedPaths: { type: Array as PropType<string[]>, default: () => [] }
+    layout: { type: String as PropType<"two-column" | "dense" | "four-column" | "single">, default: "two-column" }
   },
   setup(props) {
     return () => h("div", { class: ["point-field-grid", `point-field-grid-${props.layout}`] }, props.fields.map((field) => h("label", {
@@ -44,8 +43,7 @@ export default defineComponent({
     }, [
       h("span", { class: "field-label-text" }, [field.label, field.required ? h("span", { class: "field-required" }, " *") : null]),
       h("div", { class: "point-field-control" }, [h(props.fieldComponent(field) as string, { ...props.fieldProps(field), "onUpdate:modelValue": (value: unknown) => props.updatePointField(field, value) }, () => field.options?.map((option) => h(ElOption, { key: String(option.value), label: option.label, value: option.value })))]),
-      field.description ? h("small", { class: "field-description" }, field.description) : null,
-      props.sharedPaths.includes(field.path) ? h("small", { class: "same-field" }, field.path === "additionalConfig.byteOrder" ? "与另一处字节序为同一配置，联动修改。" : "与另一处缓存设置为同一配置，联动修改。") : null
+      field.description ? h("small", { class: "field-description" }, field.description) : null
     ])));
   }
 });
@@ -77,8 +75,8 @@ export default defineComponent({
   flex-direction: column;
   gap: 6px;
   grid-column: span var(--field-span, 1);
-  color: #c3d0e1;
-  font-size: 12px;
+  color: var(--console-text-secondary);
+  font-size: var(--app-font-size-body);
 }
 
 .point-field-grid > .point-field-full {
@@ -91,7 +89,7 @@ export default defineComponent({
 }
 
 .field-required {
-  color: #ffa4aa;
+  color: var(--console-danger-text);
 }
 
 .point-field-control {
@@ -103,10 +101,9 @@ export default defineComponent({
   width: 100%;
 }
 
-.field-description,
-.same-field {
-  color: #9db9da;
-  font-size: 11px;
+.field-description {
+  color: var(--console-text-muted);
+  font-size: var(--app-font-size-secondary);
   line-height: 1.7;
   overflow-wrap: anywhere;
 }

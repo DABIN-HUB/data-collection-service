@@ -4,11 +4,11 @@
   --diagnostic-text: var(--app-color-text-primary);
 
   min-width: 0;
-  padding: 24px 28px 34px;
-  gap: 16px;
+  padding: 18px 20px 24px;
+  gap: 14px;
   color: var(--diagnostic-text);
   background: var(--app-color-bg);
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   line-height: 1.5;
 }
 
@@ -35,8 +35,8 @@
 
 .exact-page.diagnostic-view h1 {
   color: var(--diagnostic-text);
-  font-size: 26px;
-  font-weight: 650;
+  font-size: var(--app-font-size-title);
+  font-weight: 600;
   line-height: 1.45;
 }
 
@@ -75,14 +75,14 @@
   display: inline-flex;
   min-width: 0;
   max-width: 100%;
-  min-height: 35px;
+  min-height: var(--app-control-height);
   padding: 6px 12px;
   align-items: center;
   justify-content: center;
   border: 1px solid var(--app-color-border);
-  border-radius: 6px;
+  border-radius: var(--app-radius-md);
   color: var(--diagnostic-text);
-  background: transparent;
+  background: var(--app-control-bg);
   font: inherit;
   font-weight: 400;
   line-height: 1.5;
@@ -98,7 +98,7 @@
 
 .exact-page.diagnostic-view :deep(button.primary) {
   border-color: var(--app-color-primary);
-  color: #ffffff;
+  color: var(--app-color-on-accent);
   background: var(--app-color-primary);
 }
 
@@ -115,7 +115,7 @@
 }
 
 .exact-page.diagnostic-view .diagnostic-body {
-  gap: 16px;
+  gap: 14px;
   scrollbar-gutter: stable;
 }
 
@@ -211,8 +211,8 @@
   min-width: 0;
   max-width: 100%;
   padding: 0;
-  border: 1px solid var(--diagnostic-line);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--app-radius-panel);
   color: var(--diagnostic-text);
   background: var(--app-color-panel);
   box-shadow: none;
@@ -221,9 +221,9 @@
 .exact-page.diagnostic-view :deep(.exact-surface-head),
 .exact-page.diagnostic-view :deep(.exact-table-title) {
   min-width: 0;
-  min-height: 44px;
+  min-height: 49px;
   margin: 0;
-  padding: 12px 16px;
+  padding: 8px 16px;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px 16px;
@@ -233,7 +233,7 @@
 .exact-page.diagnostic-view :deep(h2) {
   margin: 0;
   color: var(--diagnostic-text);
-  font-size: 14px;
+  font-size: var(--app-font-size-section);
   font-weight: 600;
   line-height: 1.4;
 }
@@ -263,14 +263,14 @@
 
 .diagnostic-view .diagnostic-summary-item > span {
   color: var(--diagnostic-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .diagnostic-view .diagnostic-summary-item > strong {
   display: block;
   margin-top: 4px;
-  font-size: 20px;
-  font-weight: 550;
+  font-size: var(--app-font-size-metric);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   line-height: 1.25;
   overflow-wrap: anywhere;
@@ -308,7 +308,7 @@
   max-width: 100%;
   max-height: 320px;
   overflow: auto;
-  border-radius: 0 0 8px 8px;
+  border-radius: 0 0 var(--app-radius-panel) var(--app-radius-panel);
 }
 
 .diagnostic-view .diagnostic-check-table {
@@ -326,10 +326,10 @@
 .diagnostic-view .diagnostic-check-table td,
 .exact-page.diagnostic-view :deep(.exact-table-card th),
 .exact-page.diagnostic-view :deep(.exact-table-card td) {
-  padding: 11px 14px;
-  border-bottom: 1px solid var(--diagnostic-line);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--app-color-border-soft);
   color: var(--diagnostic-text);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
   text-align: left;
   vertical-align: top;
@@ -340,13 +340,15 @@
   position: sticky;
   z-index: 1;
   top: 0;
-  color: var(--diagnostic-muted);
+  height: var(--app-table-header-height);
+  color: var(--app-color-text-secondary);
   background: var(--app-color-bg-soft);
   font-weight: 500;
   white-space: nowrap;
 }
 
 .diagnostic-view .diagnostic-check-table td {
+  height: var(--app-table-row-height);
   overflow-wrap: anywhere;
 }
 
@@ -518,6 +520,7 @@
 }
 
 .exact-page.diagnostic-view :deep(.exact-table-card td) {
+  height: var(--app-table-row-height);
   max-width: 320px;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -553,10 +556,10 @@
 }
 
 .exact-page.diagnostic-view :deep(.status-badge) {
-  min-height: 22px;
-  padding: 2px 7px;
-  border-radius: 4px;
-  font-size: 12px;
+  min-height: 26px;
+  padding: 1px 8px;
+  border-radius: var(--app-radius-sm);
+  font-size: var(--app-font-size-secondary);
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
@@ -597,8 +600,8 @@
   width: 230px;
   min-width: 0;
   max-width: 100%;
-  min-height: 35px;
-  font-size: 12px;
+  min-height: var(--app-control-height);
+  font-size: var(--app-font-size-secondary);
 }
 
 .exact-page.diagnostic-view :deep(.runtime-status-error) {
@@ -797,7 +800,7 @@
 .exact-page.diagnostic-view :deep(.runtime-device-toolbar button.primary:not(:disabled)) {
   border-color: var(--app-color-border);
   color: var(--diagnostic-text);
-  background: transparent;
+  background: var(--app-control-bg);
 }
 
 .exact-page.diagnostic-view :deep(.runtime-device-toolbar button.primary:not(:disabled):hover) {
@@ -807,7 +810,7 @@
 
 @media (max-width: 1440px) {
   .exact-page.diagnostic-view {
-    padding: 20px 22px 24px;
+    padding: 18px 20px 24px;
   }
 }
 

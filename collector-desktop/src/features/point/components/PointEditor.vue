@@ -168,7 +168,7 @@
                   </el-select>
                   <el-input-number v-else-if="field.type === 'number' || field.type === 'integer'" v-model="pointExtraModel[field.name]" controls-position="right" @change="applyExtraModel" />
                   <el-input v-else v-model="pointExtraModel[field.name]" @change="applyExtraModel" />
-                  <small v-if="field.description" class="field-description">{{ field.description }}</small>
+                  <small v-if="displayProtocolFieldDescription(field.description)" class="field-description">{{ displayProtocolFieldDescription(field.description) }}</small>
                 </el-form-item>
               </div>
             </el-tab-pane>
@@ -250,6 +250,7 @@ import { ElMessage } from "element-plus";
 import { getDeviceRealtimeData } from "@/api/data.api";
 import { createLatestRequestOwner } from "@/features/request/utils/latest-request-owner";
 import { normalizeRealtimeRows } from "@/features/realtime/utils/realtime-utils";
+import { displayProtocolFieldDescription } from "@/components/protocol/protocol-form-utils";
 import PointBatchEditDialog from "./PointBatchEditDialog.vue";
 import PointGenerateDialog from "./PointGenerateDialog.vue";
 import { downloadPointCsv, parsePointCsv, validatePointImportFile } from "../utils/point-excel-utils";
@@ -659,7 +660,7 @@ onBeforeUnmount(() => {
 .point-table-disclosure {
   min-width: 0;
   order: 1;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: 5px;
   background: var(--console-panel);
 }
@@ -695,7 +696,7 @@ onBeforeUnmount(() => {
 .point-detail-panel,
 .point-runtime-strip {
   color: var(--console-text-secondary);
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-panel);
   background: var(--console-panel);
 }
@@ -778,7 +779,7 @@ onBeforeUnmount(() => {
   min-width: 0;
   min-height: 0;
   grid-template-columns: 150px minmax(0, 1fr);
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: 5px;
   overflow: hidden;
 }
@@ -806,8 +807,9 @@ onBeforeUnmount(() => {
 }
 
 .point-detail-tabs :deep(.el-tabs__item.is-active) {
-  color: var(--console-primary);
-  background: var(--app-color-success-soft);
+  color: var(--console-info-text);
+  background: var(--app-color-info-soft);
+  box-shadow: inset 3px 0 var(--console-primary);
 }
 
 .point-detail-tabs :deep(.el-tabs__item:focus-visible) {
@@ -882,7 +884,8 @@ onBeforeUnmount(() => {
   flex: none;
   flex-direction: column;
   gap: 6px;
-  font-size: 12px;
+  color: var(--console-text-secondary);
+  font-size: var(--app-font-size-secondary);
 }
 
 .point-detail-form-grid label:has(.el-input-number),
@@ -956,7 +959,7 @@ onBeforeUnmount(() => {
   height: auto;
   padding: 0 0 6px;
   color: var(--console-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.5;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -977,8 +980,8 @@ onBeforeUnmount(() => {
   border: 1px solid var(--console-border-soft);
   border-radius: var(--console-radius-lg);
   background: var(--console-code-bg);
-  font-family: var(--app-font-family);
-  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
   resize: vertical;
 }
@@ -1008,7 +1011,7 @@ onBeforeUnmount(() => {
 .point-import-preview-table {
   max-height: 430px;
   overflow: auto;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-lg);
 }
 

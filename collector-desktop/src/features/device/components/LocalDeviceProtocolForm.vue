@@ -64,6 +64,7 @@ import { computed, ref, watch } from "vue";
 import {
   buildProtocolInitialModel,
   displayGroupName,
+  displayProtocolFieldDescription,
   groupProtocolFields,
   isWideProtocolField,
   validateProtocolModel,
@@ -109,11 +110,11 @@ function displayFieldLabel(field: ProtocolFieldConfig): string {
 }
 
 function fieldPlaceholder(field: ProtocolFieldConfig): string {
-  return String(field.description || field.label || field.name || "请输入");
+  return String(displayProtocolFieldDescription(field.description) || field.label || field.name || "请输入");
 }
 
 function fieldHelp(field: ProtocolFieldConfig): string {
-  const source = [field.label, field.description, field.name].filter(Boolean).join("：");
+  const source = [field.label, displayProtocolFieldDescription(field.description), field.name].filter(Boolean).join("：");
   return source || displayFieldLabel(field);
 }
 
@@ -160,14 +161,14 @@ watch(() => props.modelValue, (value) => {
   align-items: center;
   gap: 8px;
   color: var(--panel-text);
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   font-weight: 600;
 }
 
 .protocol-field-group h4 small {
   margin-left: auto;
   color: var(--panel-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   font-weight: 400;
 }
 
@@ -176,7 +177,7 @@ watch(() => props.modelValue, (value) => {
   min-width: 0;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 18px 24px;
+  gap: 12px 24px;
 }
 
 .protocol-field-row {
@@ -191,7 +192,7 @@ watch(() => props.modelValue, (value) => {
 .protocol-field-label {
   min-height: 18px;
   color: var(--console-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -223,7 +224,7 @@ watch(() => props.modelValue, (value) => {
 }
 
 .protocol-field-control :deep(.el-switch) {
-  min-height: 35px;
+  min-height: var(--app-control-height);
 }
 
 .protocol-field-row.is-boolean .protocol-field-control {

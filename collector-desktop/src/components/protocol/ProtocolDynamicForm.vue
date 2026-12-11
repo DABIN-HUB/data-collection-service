@@ -48,7 +48,7 @@
               @update:model-value="updateField(field.name, $event)"
             />
           </div>
-          <p v-if="field.description || field.requiredWhen" class="protocol-field-help">{{ field.description }}<span v-if="field.requiredWhen"> 条件：{{ field.requiredWhen }}</span></p>
+          <p v-if="displayProtocolFieldDescription(field.description) || field.requiredWhen" class="protocol-field-help">{{ displayProtocolFieldDescription(field.description) }}<span v-if="field.requiredWhen"> 条件：{{ field.requiredWhen }}</span></p>
         </div>
       </div>
     </section>
@@ -63,6 +63,7 @@ import {
   buildProtocolInitialModel,
   displayGroupName,
   displayFullProtocolFieldLabel,
+  displayProtocolFieldDescription,
   displayProtocolFieldLabel,
   groupProtocolFields,
   isWideProtocolField,
@@ -100,11 +101,11 @@ function displayFieldLabel(field: ProtocolFieldConfig): string {
 }
 
 function fieldPlaceholder(field: ProtocolFieldConfig): string {
-  return String(field.description || field.label || field.name || "请输入");
+  return String(displayProtocolFieldDescription(field.description) || field.label || field.name || "请输入");
 }
 
 function fieldHelp(field: ProtocolFieldConfig): string {
-  const source = [field.label, field.description, field.name].filter(Boolean).join("：");
+  const source = [field.label, displayProtocolFieldDescription(field.description), field.name].filter(Boolean).join("：");
   return source || displayFieldLabel(field);
 }
 
@@ -159,7 +160,7 @@ watch(() => props.modelValue, (value) => {
   align-items: center;
   gap: 7px;
   color: var(--console-text-primary);
-  font-size: 13px;
+  font-size: var(--app-font-size-section);
   font-weight: 600;
   line-height: 1.5;
 }
@@ -211,7 +212,7 @@ watch(() => props.modelValue, (value) => {
 .protocol-field-label {
   min-width: 0;
   color: var(--console-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   font-weight: 400;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -257,10 +258,11 @@ watch(() => props.modelValue, (value) => {
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  min-height: var(--app-control-height);
 }
 
 .protocol-field-control :deep(.el-switch) {
-  min-height: 32px;
+  min-height: var(--app-control-height);
 }
 
 @media (max-width: 600px) {

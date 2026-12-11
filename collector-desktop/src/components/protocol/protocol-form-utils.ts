@@ -176,6 +176,23 @@ export function displayProtocolFieldLabel(field: ProtocolFieldConfig): string {
   return FIELD_LABELS[normalizeKey(field.name)] || shortenLabel(field.name);
 }
 
+// 仅过滤产品明确要求不展示的说明，不修改后端 Schema、字段属性或校验。
+const HIDDEN_FIELD_DESCRIPTIONS = new Set([
+  "Optional explicit Modbus register family. Usually inferred from the address format.",
+  "Byte order override for multi-byte numeric decoding.",
+  "Word order override for 32-bit and 64-bit register values.",
+  "Bit position inside the selected register when a packed bit is addressed.",
+  "Used when dataType=STRING to declare the payload length.",
+  "Compatibility override for specialized Modbus function-code routing.",
+  "读取阶段超时，与协议超时分别配置。",
+  "协议层通用超时。"
+]);
+
+export function displayProtocolFieldDescription(description?: string | null): string {
+  const text = description ?? "";
+  return HIDDEN_FIELD_DESCRIPTIONS.has(text.replace(/\s+/g, " ").trim()) ? "" : text;
+}
+
 export function isWideProtocolField(field: ProtocolFieldConfig): boolean {
   const key = normalizeKey([field.name, field.label, field.description].filter(Boolean).join(" "));
   return /connectionstring|pingaddress|endpoint|url|jdbc|dsn|path|certificate|cert|privatekey/.test(key);

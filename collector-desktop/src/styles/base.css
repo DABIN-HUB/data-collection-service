@@ -4,10 +4,10 @@
   min-width: 0;
   min-height: 0;
   height: 100%;
-  padding: 24px 28px 34px;
+  padding: 18px 20px 24px;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
   overflow: auto;
   color: var(--console-text-secondary);
   background: var(--console-bg);
@@ -42,7 +42,7 @@
 .section-heading h1,
 .section-heading h2 {
   color: var(--console-text-primary);
-  font-size: 26px;
+  font-size: var(--app-font-size-title);
   font-weight: 650;
   line-height: 1.35;
   letter-spacing: -0.55px;
@@ -51,7 +51,7 @@
 .section-heading p {
   margin-top: 4px;
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .heading-title-line,
@@ -69,7 +69,7 @@
 
 .heading-online {
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   font-weight: 700;
 }
 
@@ -114,7 +114,7 @@
   gap: 12px;
   overflow-x: auto;
   overflow-y: visible;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-panel);
   background: var(--console-panel);
 }
@@ -151,7 +151,7 @@
   min-width: 0;
   padding: 14px;
   color: var(--console-text-secondary);
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-panel);
   background: var(--console-panel);
   box-shadow: none;
@@ -186,7 +186,7 @@
 .schema-head h3 {
   margin: 0;
   color: var(--console-text-primary);
-  font-size: 15px;
+  font-size: var(--app-font-size-section);
   line-height: 1.2;
 }
 
@@ -198,7 +198,7 @@
 .surface-note {
   margin: 0;
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .surface-grid,
@@ -218,7 +218,7 @@
 .exact-diagnostic-cards .card {
   min-width: 0;
   padding: 12px;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-panel);
   background: var(--console-panel);
 }
@@ -226,20 +226,20 @@
 .exact-diagnostic-cards .card span,
 .exact-diagnostic-cards .card small {
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .exact-diagnostic-cards .card strong {
   display: block;
   margin-top: 6px;
   color: var(--console-text-primary);
-  font-size: 22px;
+  font-size: var(--app-font-size-metric);
 }
 
 .table-wrap {
   min-width: 0;
   overflow: auto;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-lg);
   background: var(--console-panel);
 }
@@ -248,22 +248,24 @@
   width: 100%;
   border-collapse: collapse;
   color: var(--console-text-secondary);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 .runtime-table th,
 .runtime-table td,
 .table-wrap th,
 .table-wrap td {
-  padding: 12px 14px;
+  height: var(--app-table-row-height);
+  padding: 8px 13px;
   border-bottom: 1px solid var(--console-border-soft);
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
 }
 
 .runtime-table th,
 .table-wrap th {
-  color: var(--console-text-muted);
+  height: var(--app-table-header-height);
+  color: var(--console-text-primary);
   background: var(--console-bg-soft);
   font-weight: 700;
 }
@@ -281,11 +283,11 @@
   padding: 12px;
   overflow: auto;
   color: var(--console-code-text);
-  border: 1px solid var(--console-code-border);
+  border: 0;
   border-radius: var(--console-radius-lg);
   background: var(--console-code-bg);
   font-family: var(--app-font-family);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
   white-space: pre-wrap;
 }
@@ -320,7 +322,7 @@
   flex-direction: column;
   gap: 6px;
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 .wide-field {
@@ -343,14 +345,15 @@
 .quality-badge,
 .pill {
   display: inline-flex;
-  min-height: 22px;
+  min-height: 26px;
   padding: 0 8px;
   align-items: center;
   gap: 5px;
-  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+  border-radius: var(--app-radius-sm);
   color: var(--console-info-text);
   background: var(--app-color-info-soft);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   font-weight: 500;
 }
 
@@ -372,9 +375,13 @@
   display: grid;
   gap: 4px;
   padding: 10px 12px;
-  border: 1px solid var(--console-border-soft);
+  border: 0;
   border-radius: var(--console-radius-lg);
   background: var(--console-bg-soft);
+}
+
+.modao-risk-item {
+  border: 1px solid var(--console-border-soft);
 }
 
 .modao-property-grid,
@@ -388,7 +395,7 @@
 .modao-property-item span,
 .modao-risk-item small {
   color: var(--console-text-dim);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .exact-config-item strong,
@@ -414,7 +421,7 @@
 
   .section-heading h1,
   .section-heading h2 {
-    font-size: 22px;
+    font-size: var(--app-font-size-title);
   }
 
   .exact-toolbar,

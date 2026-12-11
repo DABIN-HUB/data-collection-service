@@ -3,17 +3,17 @@
   --log-line-soft: var(--console-border-soft);
   --log-muted: var(--app-color-text-muted);
 
-  padding: 24px 28px 34px;
+  padding: 18px 20px 24px;
   min-width: 0;
-  gap: 16px;
+  gap: 14px;
   color: var(--app-color-text-primary);
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   line-height: 1.5;
 }
 
 .log-view .log-body {
   min-width: 0;
-  gap: 16px;
+  gap: 14px;
   scrollbar-gutter: stable;
 }
 
@@ -29,7 +29,7 @@
 .log-body > .log-summary-details { order: 4; }
 .log-summary-details {
   overflow: hidden;
-  border: 1px solid var(--log-line-soft);
+  border: 0;
   border-radius: 6px;
   background: var(--app-color-panel);
   box-shadow: var(--app-surface-shadow);
@@ -76,8 +76,8 @@
 }
 
 .log-view h1 {
-  font-size: 26px;
-  font-weight: 650;
+  font-size: var(--app-font-size-title);
+  font-weight: 600;
   line-height: 1.45;
 }
 
@@ -99,16 +99,16 @@
 
 .exact-page.log-view button {
   display: inline-flex;
-  min-height: 35px;
+  min-height: var(--app-control-height);
   max-width: 100%;
   padding: 0 12px;
   align-items: center;
   justify-content: center;
   gap: 7px;
   border: 1px solid var(--app-color-border);
-  border-radius: 6px;
+  border-radius: var(--app-radius-md);
   color: var(--app-color-text-primary);
-  background: transparent;
+  background: var(--app-control-bg);
   font: inherit;
   font-weight: 400;
   white-space: normal;
@@ -123,7 +123,7 @@
 
 .exact-page.log-view button.primary {
   border-color: var(--app-color-primary);
-  color: #ffffff;
+  color: var(--app-color-on-accent);
   background: var(--app-color-primary);
   box-shadow: var(--app-primary-shadow);
   font-weight: 600;
@@ -177,8 +177,8 @@
 
 .log-view .log-query-panel {
   padding: 14px 16px;
-  border-color: var(--log-line);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--app-radius-panel);
   background: var(--app-color-panel);
   box-shadow: var(--app-surface-shadow);
 }
@@ -196,7 +196,7 @@
 .log-view .log-panel-heading h2 {
   margin: 0;
   color: var(--app-color-text-primary);
-  font-size: 14px;
+  font-size: var(--app-font-size-section);
   font-weight: 600;
 }
 
@@ -240,15 +240,15 @@
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  height: 35px;
-  min-height: 35px;
+  height: var(--app-control-height);
+  min-height: var(--app-control-height);
   padding: 0 10px;
   border: 1px solid var(--app-color-border);
-  border-radius: 5px;
+  border-radius: var(--app-radius-md);
   color: var(--app-color-text-primary);
-  background: var(--app-color-panel);
+  background: var(--app-control-bg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .log-view .log-field input::placeholder {
@@ -318,7 +318,7 @@
   min-width: 0;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0;
-  border: 1px solid var(--log-line-soft);
+  border: 0;
   border-radius: 6px;
   background: transparent;
 }
@@ -343,7 +343,7 @@
   display: block;
   margin-top: 4px;
   color: var(--app-color-text-primary);
-  font-size: 22px;
+  font-size: var(--app-font-size-metric);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -361,8 +361,8 @@
 .log-view .modao-log-panel {
   padding: 0;
   overflow: hidden;
-  border-color: var(--log-line);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--app-radius-panel);
   background: var(--app-color-panel);
   box-shadow: var(--app-surface-shadow);
 }
@@ -400,13 +400,14 @@
   position: sticky;
   z-index: 1;
   top: 0;
+  min-height: var(--app-table-header-height);
   color: var(--app-color-text-secondary);
-  background: var(--app-color-panel-muted);
+  background: var(--app-color-bg-soft);
   font-weight: 600;
 }
 
 .log-view .modao-log-row {
-  min-height: 36px;
+  min-height: var(--app-table-row-height);
   color: var(--app-color-text-primary);
   font-family: var(--app-font-family);
   font-size: 13px;

@@ -2,7 +2,10 @@
   <div class="login-page">
     <section class="login-card">
       <div class="login-form-panel">
-        <p class="login-connection-caption">连接采集服务</p>
+        <div class="login-toolbar">
+          <p class="login-connection-caption">连接采集服务</p>
+          <ThemeToggle />
+        </div>
 
         <div class="login-heading">
           <h1>进入工作台</h1>
@@ -51,7 +54,7 @@
         </footer>
       </div>
 
-      <div class="login-illustration">
+      <div class="login-illustration" data-theme-surface="dark">
         <span class="login-reference-mark" aria-hidden="true">◇</span>
         <h2>让每一次采集，都有可追溯的上下文。</h2>
         <p>面向工业现场的连接、采集、告警与上报工作台。把设备身份、数据来源与操作风险放在同一张工作面上。</p>
@@ -71,6 +74,7 @@ import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 
 import { DEFAULT_SERVER_URL, testServerConnection } from "@/api/http";
+import ThemeToggle from "@/app/ThemeToggle.vue";
 import { useAppStore } from "@/stores/app.store";
 import { useRuntimeStore } from "@/stores/runtime.store";
 
@@ -157,7 +161,7 @@ function openDocs() {
   padding: 40px;
   align-items: center;
   justify-content: center;
-  background: #f4f7f8;
+  background: var(--console-panel);
 }
 
 .login-form-panel > * {
@@ -177,7 +181,7 @@ function openDocs() {
   height: 29px;
   margin-inline: 1.5px;
   flex: 0 0 auto;
-  color: #84c2c1;
+  color: var(--console-info-text);
   fill: none;
   stroke: currentColor;
   stroke-width: 1.65;
@@ -203,7 +207,7 @@ function openDocs() {
 .login-heading h1 {
   margin: 0;
   color: var(--console-text-primary);
-  font-size: 24px;
+  font-size: var(--app-font-size-title);
   font-weight: 650;
   line-height: 1.35;
   letter-spacing: -0.55px;
@@ -212,7 +216,7 @@ function openDocs() {
 .login-heading p {
   margin: 8px 0 0;
   color: var(--console-text-muted);
-  font-size: 12px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.55;
 }
 
@@ -221,10 +225,18 @@ function openDocs() {
   color: var(--console-text-muted);
 }
 
+.login-toolbar {
+  display: flex;
+  margin-bottom: 10px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .login-connection-caption {
-  margin: 0 0 10px;
-  color: var(--console-text-muted);
-  font-size: 12px;
+  margin: 0;
+  color: var(--console-info-text);
+  font-size: var(--app-font-size-secondary);
 }
 
 .login-form {
@@ -240,26 +252,26 @@ function openDocs() {
   height: auto;
   margin-bottom: 7px;
   padding: 0;
-  font-size: 11px;
+  font-size: var(--app-font-size-body);
   line-height: 1.55;
 }
 
 .login-form :deep(.el-input__wrapper) {
-  min-height: 41px;
+  min-height: var(--app-control-height);
   padding: 0 11px;
-  border-radius: 5px;
+  border-radius: var(--app-radius-md);
 }
 
 .login-form :deep(.el-input__inner) {
-  height: 41px;
-  font-size: 12px;
-  line-height: 41px;
+  height: var(--app-control-height);
+  font-size: var(--app-font-size-body);
+  line-height: var(--app-control-height);
 }
 
 .login-token-help {
   margin: 7px 0 0;
   color: var(--console-text-muted);
-  font-size: 10px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.6;
 }
 
@@ -286,7 +298,7 @@ function openDocs() {
 
 .login-options :deep(.el-checkbox__label),
 .login-options :deep(.el-button) {
-  font-size: 11px;
+  font-size: var(--app-font-size-body);
 }
 
 .login-connection-boundary {
@@ -294,7 +306,7 @@ function openDocs() {
   padding-top: 16px;
   border-top: 1px solid var(--app-color-border);
   color: var(--console-text-muted);
-  font-size: 11px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.65;
 }
 
@@ -310,27 +322,27 @@ function openDocs() {
 .desktop-mode-note {
   margin: 18px 0 0;
   color: var(--console-text-muted);
-  font-size: 10px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.55;
 }
 
 .login-footer {
   margin-top: 8px;
-  font-size: 10px;
+  font-size: var(--app-font-size-secondary);
   line-height: 1.55;
 }
 
 .login-footer :deep(.el-button) {
   min-height: 20px;
   padding: 0;
-  font-size: 10px;
+  font-size: var(--app-font-size-secondary);
 }
 
 .login-submit {
   width: 100%;
-  height: 42px;
+  height: var(--app-control-height);
   margin-top: 22px;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 .login-submit-icon {
@@ -351,15 +363,16 @@ function openDocs() {
   padding: 72px;
   overflow: hidden;
   justify-content: flex-start;
-  color: #d9e5e8;
+  color: var(--console-text-secondary);
+  border-right: 1px solid var(--console-border-soft);
   background: var(--app-color-sidebar);
 }
 
 .login-illustration h2 {
   margin: 0;
   max-width: 460px;
-  color: #f4fbfa;
-  font-size: 33px;
+  color: var(--console-text-primary);
+  font-size: var(--app-font-size-metric);
   font-weight: 650;
   line-height: 1.25;
   letter-spacing: -0.04em;
@@ -372,8 +385,8 @@ function openDocs() {
   margin-bottom: 14px;
   flex: 0 0 auto;
   place-items: center;
-  border: 1px solid #7ac4c1;
-  color: #9ee0d9;
+  border: 1px solid var(--console-border-active);
+  color: var(--console-info-text);
   font-weight: 700;
   letter-spacing: -2px;
 }
@@ -381,17 +394,17 @@ function openDocs() {
 .login-illustration p {
   max-width: 430px;
   margin: 16px 0 0;
-  color: #a4b9be;
-  font-size: 13px;
+  color: var(--console-text-muted);
+  font-size: var(--app-font-size-body);
   line-height: 1.8;
 }
 
 .login-signal {
   margin-top: 82px;
   padding-left: 16px;
-  border-left: 2px solid #6bc7c1;
-  color: #aac3c5;
-  font-size: 12px;
+  border-left: 2px solid var(--console-primary);
+  color: var(--console-text-muted);
+  font-size: var(--app-font-size-secondary);
   line-height: 1.8;
 }
 
@@ -401,9 +414,9 @@ function openDocs() {
   bottom: -100px;
   width: 420px;
   height: 420px;
-  border: 1px solid rgb(116 205 199 / 25%);
+  border: 1px solid var(--console-border-soft);
   border-radius: 50%;
-  box-shadow: 0 0 0 35px rgb(116 205 199 / 6%), 0 0 0 70px rgb(116 205 199 / 4%);
+  box-shadow: 0 0 0 35px color-mix(in srgb, var(--console-primary) 5%, transparent), 0 0 0 70px color-mix(in srgb, var(--console-primary) 3%, transparent);
   content: '';
   pointer-events: none;
 }

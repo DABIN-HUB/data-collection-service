@@ -7,11 +7,11 @@
   --history-dim: var(--app-color-text-dim);
 
   display: block;
-  padding: 24px 28px 34px;
+  padding: 18px 20px 24px;
   overflow: auto;
   color: var(--history-text);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   line-height: 1.5;
   scrollbar-gutter: stable;
 }
@@ -44,21 +44,21 @@
 .history-view .history-page-body {
   display: grid;
   min-width: 0;
-  gap: 18px;
+  gap: 14px;
 }
 
 .history-view .history-panel {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--history-line);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--app-radius-md);
   background: var(--console-panel);
 }
 
 .history-view .history-panel-head {
   display: flex;
-  min-height: 55px;
-  padding: 15px 19px;
+  min-height: 46px;
+  padding: 10px 14px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -69,7 +69,7 @@
   margin: 0;
   flex-shrink: 0;
   color: var(--history-text);
-  font-size: 15px;
+  font-size: var(--app-font-size-section);
   font-weight: 600;
 }
 
@@ -102,12 +102,12 @@
 /* 浅层页面根与专属类覆盖 AppShell 的原生按钮默认样式，不影响其他页面。 */
 .exact-page.history-view button.history-button {
   display: inline-flex;
-  min-height: 35px;
+  min-height: var(--app-control-height);
   padding: 0 12px;
   align-items: center;
   justify-content: center;
   border: 1px solid var(--app-control-border);
-  border-radius: 6px;
+  border-radius: var(--app-radius-md);
   color: var(--history-text);
   background: var(--app-control-bg);
   font-size: 13px;
@@ -124,7 +124,7 @@
 
 .exact-page.history-view button.history-button.primary {
   border-color: var(--console-primary);
-  color: #fff;
+  color: var(--app-color-on-accent);
   background: var(--console-primary);
   box-shadow: var(--app-primary-shadow);
   font-weight: 600;
@@ -497,7 +497,7 @@
   margin: 0;
   padding: 13px;
   overflow: auto;
-  border: 1px solid var(--app-code-border);
+  border: 0;
   border-radius: 6px;
   color: var(--app-code-text);
   background: var(--app-code-bg);
@@ -540,9 +540,9 @@
 
 .history-view .history-table-scroll th,
 .history-view .history-table-scroll td {
-  padding: 11px 16px;
-  border-bottom: 1px solid var(--history-line);
-  font-size: 11px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--app-color-border-soft);
+  font-size: var(--app-font-size-secondary);
   vertical-align: middle;
   white-space: nowrap;
 }
@@ -551,9 +551,14 @@
   position: sticky;
   z-index: 1;
   top: 0;
+  height: var(--app-table-header-height);
   color: var(--app-color-text-secondary);
-  background: var(--app-color-panel-muted);
+  background: var(--app-color-bg-soft);
   font-weight: 600;
+}
+
+.history-view .history-table-scroll td {
+  height: var(--app-table-row-height);
 }
 
 .history-view .history-table-scroll tbody tr:last-child td {
@@ -566,7 +571,7 @@
 
 .history-view .history-data-table th,
 .history-view .history-data-table td {
-  padding: 10px 16px;
+  padding: 8px 12px;
 }
 
 .history-view .history-data-table td:nth-child(2) {
@@ -618,7 +623,7 @@
   grid-area: metrics;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   overflow: hidden;
-  border: 1px solid var(--history-line);
+  border: 0;
   border-radius: 6px;
   background: var(--console-panel);
 }
@@ -657,7 +662,7 @@
 .history-workspace .history-summary-details {
   min-width: 0;
   grid-area: extra;
-  border: 1px solid var(--history-line);
+  border: 0;
   border-radius: 6px;
   background: var(--console-panel);
 }
@@ -944,19 +949,19 @@
   width: 100%;
   max-width: 1460px;
   margin: 0 auto;
-  padding: 24px 28px 42px;
+  padding: 18px 20px 24px;
 }
 
 .app-shell__main .history-view .history-heading {
   display: flex;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
   align-items: flex-end;
   justify-content: space-between;
   gap: 20px;
 }
 
 .app-shell__main .history-view .history-heading h1 {
-  font-size: 25px;
+  font-size: var(--app-font-size-title);
   line-height: 1.25;
   letter-spacing: -0.02em;
 }
@@ -1061,12 +1066,12 @@
 .app-shell__main .history-view .history-workspace {
   grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.75fr);
   grid-template-areas: "metrics context" "curve context" "extra context";
-  gap: 17px;
+  gap: 14px;
 }
 
 .app-shell__main .history-view .history-primary-summary {
   margin-bottom: 0;
-  border-radius: 6px;
+  border-radius: var(--app-radius-md);
   box-shadow: var(--app-surface-shadow);
 }
 
@@ -1077,7 +1082,7 @@
 
 .app-shell__main .history-view .history-primary-summary article > strong {
   font-family: var(--app-font-family);
-  font-size: 21px;
+  font-size: var(--app-font-size-metric);
   letter-spacing: -0.04em;
 }
 
@@ -1088,7 +1093,7 @@
 .app-shell__main .history-view .history-context-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 17px;
+  gap: 14px;
 }
 
 .app-shell__main .history-view .history-query-context,
@@ -1114,6 +1119,7 @@
   width: 100%;
   max-width: 100%;
   min-width: 0;
+  min-height: 0;
   height: 154px;
   max-height: 154px;
   border-radius: 4px;
@@ -1136,7 +1142,7 @@
   min-width: 0;
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.5fr);
   align-items: start;
-  gap: 17px;
+  gap: 14px;
 }
 
 .app-shell__main .history-view .history-lower-grid .history-alarm-panel,

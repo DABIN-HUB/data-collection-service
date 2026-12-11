@@ -1,12 +1,14 @@
 <template>
   <div class="local-cloud-target-form">
-    <label class="cloud-toggle-row">启用云上报<el-switch :id="`${idPrefix}localCloudEnabled`" :model-value="cloudTarget.enabled" @update:model-value="emit('update-field', 'enabled', $event)" /></label>
+    <div class="cloud-toggle-actions">
+      <label class="cloud-toggle-row">启用云上报<el-switch :id="`${idPrefix}localCloudEnabled`" :model-value="cloudTarget.enabled" @update:model-value="emit('update-field', 'enabled', $event)" /></label>
+      <label class="cloud-toggle-row">启用拓扑注册<el-switch :id="`${idPrefix}localCloudTopologyEnabled`" :model-value="cloudTarget.topologyEnabled" @update:model-value="emit('update-field', 'topologyEnabled', $event)" /></label>
+    </div>
     <div class="cloud-identity-fields">
       <label>设备类型<select :id="`${idPrefix}localCloudDeviceType`" :value="cloudTarget.deviceType" @change="emit('update-field', 'deviceType', ($event.target as HTMLSelectElement).value)"><option v-for="value in ['SUB_DEVICE', 'GATEWAY', 'DIRECT', 'LOGICAL_SUB_DEVICE']" :key="value" :value="value">{{ value }}</option></select></label>
       <label>ProductKey<input :id="`${idPrefix}localCloudProductKey`" :value="cloudTarget.productKey || ''" placeholder="pk_xxx" @input="emit('update-field', 'productKey', ($event.target as HTMLInputElement).value)"></label>
       <label>DeviceName<input :id="`${idPrefix}localCloudDeviceName`" :value="cloudTarget.deviceName || ''" placeholder="sub_device_001" @input="emit('update-field', 'deviceName', ($event.target as HTMLInputElement).value)"></label>
     </div>
-    <label class="cloud-toggle-row">启用拓扑注册<el-switch :id="`${idPrefix}localCloudTopologyEnabled`" :model-value="cloudTarget.topologyEnabled" @update:model-value="emit('update-field', 'topologyEnabled', $event)" /></label>
     <label class="cloud-topic-label">Topic 示例 <small>只读</small><textarea :id="`${idPrefix}localCloudTopicPreview`" :value="topicPreview" readonly rows="3" /></label>
   </div>
 </template>
@@ -22,20 +24,29 @@ const emit = defineEmits<{ "update-field": [key: keyof CloudTargetConfig, value:
 .local-cloud-target-form {
   min-width: 0;
   color: var(--console-text-primary);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
+}
+
+.cloud-toggle-actions {
+  display: flex;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+  gap: 8px 32px;
 }
 
 .cloud-toggle-row {
   display: flex;
-  padding: 9px 0;
+  min-height: var(--app-control-height);
+  padding: 0;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
 }
 
 .cloud-identity-fields {
   display: grid;
-  gap: 13px;
+  margin-bottom: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 18px;
 }
 
 .cloud-identity-fields label,
@@ -52,7 +63,7 @@ const emit = defineEmits<{ "update-field": [key: keyof CloudTargetConfig, value:
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: 35px;
+  height: var(--app-control-height);
   padding: 7px 9px;
   color: var(--panel-text);
   border: 1px solid var(--console-input-border);
@@ -62,6 +73,7 @@ const emit = defineEmits<{ "update-field": [key: keyof CloudTargetConfig, value:
 }
 
 .cloud-identity-fields select {
+  max-width: 220px;
   padding-right: 24px;
 }
 
@@ -77,8 +89,8 @@ const emit = defineEmits<{ "update-field": [key: keyof CloudTargetConfig, value:
 .cloud-topic-label textarea {
   box-sizing: border-box;
   width: 100%;
-  height: 76px;
-  min-height: 76px;
+  height: 58px;
+  min-height: 58px;
   padding: 9px 10px;
   color: var(--console-code-text);
   border: 1px solid var(--console-border-soft);
@@ -98,8 +110,8 @@ const emit = defineEmits<{ "update-field": [key: keyof CloudTargetConfig, value:
 
 .local-cloud-target-form :deep(.el-switch) {
   --el-switch-on-color: var(--console-primary);
-  --el-switch-off-color: var(--console-panel-soft);
-  height: 35px;
+  --el-switch-off-color: var(--console-input-border);
+  height: var(--app-control-height);
 }
 
 .local-cloud-target-form :deep(.el-switch__core) {
@@ -114,5 +126,17 @@ const emit = defineEmits<{ "update-field": [key: keyof CloudTargetConfig, value:
 
 .local-cloud-target-form :deep(.el-switch.is-checked .el-switch__action) {
   left: calc(100% - 13px);
+}
+
+@media (max-width: 1000px) {
+  .cloud-identity-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .cloud-identity-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

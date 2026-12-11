@@ -5,6 +5,7 @@
       id="app-navigation"
       ref="navigationPanel"
       class="app-shell__navigation"
+      data-theme-surface="dark"
       :class="{ 'is-drawer': narrowScreen }"
       :hidden="narrowScreen && !navigationOpen"
       :inert="narrowScreen && !navigationOpen"
@@ -183,29 +184,6 @@ onBeforeUnmount(() => {
 }
 
 .app-shell__navigation {
-  --console-text-primary: #fff;
-  --console-text-secondary: #dce5ea;
-  --console-text-muted: #b8c9d3;
-  --console-text-dim: #8ea5b3;
-  --console-border: #354d5b;
-  --console-border-soft: #354955;
-  --console-border-active: #7cafb6;
-  --console-panel: #263d4b;
-  --console-panel-soft: #283f4d;
-  --console-bg-soft: #203541;
-  --console-primary-hover: #9be1d9;
-  --console-input-bg: #203541;
-  --console-input-border: #526c7b;
-  --console-input-text-disabled: #8ea5b3;
-  --app-control-text: #dce5ea;
-  --app-control-placeholder: #93a7b5;
-  --app-control-bg: #203541;
-  --app-control-bg-hover: #283f4d;
-  --app-control-bg-focus: #203541;
-  --app-control-border: #526c7b;
-  --app-control-border-focus: #92d1cd;
-  --app-scrollbar-track: #1d303d;
-  --app-scrollbar-thumb: #526c7b;
   display: flex;
   min-height: 0;
   flex: 0 0 var(--app-sidebar-width);
@@ -220,7 +198,7 @@ onBeforeUnmount(() => {
   position: fixed;
   z-index: 120;
   inset: 0;
-  background: rgba(29, 48, 61, 0.38);
+  background: var(--app-overlay-mask);
 }
 
 .app-shell__drawer-heading {
@@ -281,9 +259,9 @@ onBeforeUnmount(() => {
   color: var(--console-text-secondary);
   border: 1px solid var(--console-border);
   border-radius: var(--console-radius-md);
-  background: var(--console-panel);
+  background: var(--console-input-bg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   font-weight: 500;
   cursor: pointer;
 }
@@ -295,14 +273,14 @@ onBeforeUnmount(() => {
 }
 
 .app-shell :deep(button:not(.el-button).primary) {
-  color: #fff;
+  color: var(--app-color-on-accent);
   border-color: var(--console-primary);
   background: var(--console-primary);
 }
 
 .app-shell :deep(button:not(.el-button).danger) {
   color: var(--console-danger);
-  border-color: #e4c4c5;
+  border-color: var(--console-danger);
   background: var(--app-control-bg-error);
 }
 
@@ -325,7 +303,7 @@ onBeforeUnmount(() => {
   outline: none;
   background: var(--console-input-bg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 .app-shell :deep(textarea:not(.el-textarea__inner)) {

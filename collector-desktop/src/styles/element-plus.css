@@ -1,38 +1,41 @@
 /* Element Plus 全局覆盖：统一控件、Teleport 弹层和跨页面组件视觉，不承载页面布局。 */
-:root {
+:root,
+[data-theme-surface="dark"] {
   --el-font-family: var(--app-font-family);
+  --el-font-size-base: var(--app-font-size-body);
+  --el-font-size-small: var(--app-font-size-secondary);
   --el-color-primary: var(--app-color-primary);
-  --el-color-primary-light-3: #398d92;
-  --el-color-primary-light-5: #85b7ba;
-  --el-color-primary-light-7: #b8d4d6;
-  --el-color-primary-light-8: #d9e9ea;
-  --el-color-primary-light-9: #edf5f5;
+  --el-color-primary-light-3: var(--app-color-primary-hover);
+  --el-color-primary-light-5: color-mix(in srgb, var(--app-color-primary) 50%, var(--app-color-panel));
+  --el-color-primary-light-7: color-mix(in srgb, var(--app-color-primary) 30%, var(--app-color-panel));
+  --el-color-primary-light-8: color-mix(in srgb, var(--app-color-primary) 20%, var(--app-color-panel));
+  --el-color-primary-light-9: var(--app-color-info-soft);
   --el-color-primary-dark-2: var(--app-color-primary-active);
   --el-color-info: var(--app-color-info);
-  --el-color-info-light-3: #7a97a8;
-  --el-color-info-light-5: #a0b5c1;
-  --el-color-info-light-8: #d9e1e6;
-  --el-color-info-light-9: #edf5f8;
+  --el-color-info-light-3: var(--app-color-info);
+  --el-color-info-light-5: color-mix(in srgb, var(--app-color-info) 50%, var(--app-color-panel));
+  --el-color-info-light-8: var(--app-color-info-soft);
+  --el-color-info-light-9: var(--app-color-info-soft);
   --el-color-success: var(--app-color-success);
-  --el-color-success-light-3: #649d85;
-  --el-color-success-light-5: #90b9a7;
-  --el-color-success-light-8: #d3e3dc;
-  --el-color-success-light-9: #edf7f0;
+  --el-color-success-light-3: var(--app-color-success);
+  --el-color-success-light-5: color-mix(in srgb, var(--app-color-success) 50%, var(--app-color-panel));
+  --el-color-success-light-8: var(--app-color-success-soft);
+  --el-color-success-light-9: var(--app-color-success-soft);
   --el-color-warning: var(--app-color-warning);
-  --el-color-warning-light-3: #b88f55;
-  --el-color-warning-light-5: #ccb086;
-  --el-color-warning-light-8: #ebe0ce;
-  --el-color-warning-light-9: #fff4de;
+  --el-color-warning-light-3: var(--app-color-warning);
+  --el-color-warning-light-5: color-mix(in srgb, var(--app-color-warning) 50%, var(--app-color-panel));
+  --el-color-warning-light-8: var(--app-color-warning-soft);
+  --el-color-warning-light-9: var(--app-color-warning-soft);
   --el-color-danger: var(--app-color-danger);
-  --el-color-danger-light-3: #cc7a7d;
-  --el-color-danger-light-5: #daa0a2;
-  --el-color-danger-light-8: #f0d9da;
-  --el-color-danger-light-9: #fbeded;
+  --el-color-danger-light-3: var(--app-color-danger);
+  --el-color-danger-light-5: color-mix(in srgb, var(--app-color-danger) 50%, var(--app-color-panel));
+  --el-color-danger-light-8: var(--app-color-danger-soft);
+  --el-color-danger-light-9: var(--app-color-danger-soft);
   --el-color-error: var(--app-color-error);
-  --el-color-error-light-3: #cc7a7d;
-  --el-color-error-light-5: #daa0a2;
-  --el-color-error-light-8: #f0d9da;
-  --el-color-error-light-9: #fbeded;
+  --el-color-error-light-3: var(--app-color-error);
+  --el-color-error-light-5: var(--el-color-danger-light-5);
+  --el-color-error-light-8: var(--app-color-error-soft);
+  --el-color-error-light-9: var(--app-color-error-soft);
   --el-bg-color: var(--app-color-panel);
   --el-bg-color-page: var(--app-color-bg);
   --el-bg-color-overlay: var(--app-overlay-bg);
@@ -41,18 +44,23 @@
   --el-fill-color-lighter: var(--app-color-bg-soft);
   --el-fill-color-extra-light: var(--app-color-bg-soft);
   --el-fill-color-blank: var(--app-control-bg);
+  --el-fill-color-dark: var(--app-color-panel-muted);
+  --el-fill-color-darker: var(--app-color-panel-muted);
   --el-border-color: var(--app-control-border);
   --el-border-color-light: var(--app-color-border-soft);
-  --el-border-color-lighter: #e8edef;
-  --el-border-color-extra-light: #edf0f2;
+  --el-border-color-lighter: var(--app-color-border-soft);
+  --el-border-color-extra-light: var(--app-color-border-soft);
+  --el-border-color-dark: var(--app-color-border);
+  --el-border-color-darker: var(--app-color-border-active);
   --el-text-color-primary: var(--app-color-text-primary);
   --el-text-color-regular: var(--app-control-text);
   --el-text-color-secondary: var(--app-color-text-muted);
   --el-text-color-placeholder: var(--app-control-placeholder);
+  --el-text-color-disabled: var(--app-control-text-disabled);
   --el-disabled-bg-color: var(--app-control-bg-disabled);
   --el-disabled-text-color: var(--app-control-text-disabled);
   --el-disabled-border-color: var(--app-control-border-disabled);
-  --el-mask-color: rgba(29, 48, 61, 0.38);
+  --el-mask-color: var(--app-overlay-mask);
   --el-box-shadow-light: var(--app-overlay-shadow);
   --el-border-radius-base: var(--app-radius-md);
   --el-border-radius-small: var(--app-radius-sm);
@@ -93,7 +101,10 @@
 }
 
 .el-button--primary {
-  color: #fff;
+  --el-button-text-color: var(--app-color-on-accent);
+  --el-button-hover-text-color: var(--app-color-on-accent);
+  --el-button-active-text-color: var(--app-color-on-accent);
+  color: var(--app-color-on-accent);
   border-color: var(--app-color-primary);
   background: var(--app-color-primary);
 }
@@ -110,7 +121,7 @@
 
 .el-button--primary.is-plain {
   color: var(--app-color-info-text);
-  border-color: #cee3df;
+  border-color: var(--app-color-border-active);
   background: var(--app-color-info-soft);
 }
 
@@ -118,20 +129,23 @@
 .el-button--primary.is-plain:focus-visible {
   color: var(--app-color-text-primary);
   border-color: var(--app-color-primary-hover);
-  background: #dceee9;
+  background: var(--app-color-panel-soft);
 }
 
 .el-button--success,
 .el-button--warning,
 .el-button--danger,
 .el-button--info {
-  color: #fff;
+  --el-button-text-color: var(--app-color-on-accent);
+  --el-button-hover-text-color: var(--app-color-on-accent);
+  --el-button-active-text-color: var(--app-color-on-accent);
+  color: var(--app-color-on-accent);
 }
 
 .el-button--danger,
 .el-button--danger.is-plain {
   color: var(--app-color-danger-text);
-  border-color: #e4c4c5;
+  border-color: var(--app-color-danger);
   background: var(--app-color-danger-soft);
 }
 
@@ -139,8 +153,9 @@
 .el-button--danger:focus-visible,
 .el-button--danger.is-plain:hover,
 .el-button--danger.is-plain:focus-visible {
+  color: var(--app-color-danger-text);
   border-color: var(--app-color-danger);
-  background: #f6dfe0;
+  background: var(--app-color-panel-muted);
 }
 
 .el-button.is-disabled,
@@ -281,7 +296,7 @@
 
 .el-input-number__increase:hover,
 .el-input-number__decrease:hover {
-  color: #fff;
+  color: var(--app-color-on-accent);
   background: var(--app-color-primary);
 }
 
@@ -387,7 +402,9 @@
 }
 
 .el-tag {
-  border-radius: 4px;
+  min-height: 26px;
+  border-radius: var(--app-radius-sm);
+  font-size: var(--app-font-size-secondary);
 }
 
 .el-tag.is-light,
@@ -491,7 +508,7 @@
 .el-table {
   --el-table-bg-color: var(--app-color-panel);
   --el-table-tr-bg-color: var(--app-color-panel);
-  --el-table-header-bg-color: var(--app-color-panel-soft);
+  --el-table-header-bg-color: var(--app-color-bg-soft);
   --el-table-header-text-color: var(--app-color-text-secondary);
   --el-table-text-color: var(--app-control-text);
   --el-table-border-color: var(--app-color-border-soft);
@@ -511,18 +528,20 @@
 }
 
 .el-table th.el-table__cell {
+  height: var(--app-table-header-height);
   color: var(--el-table-header-text-color);
   background: var(--el-table-header-bg-color);
 }
 
 .el-table .cell {
   color: inherit;
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
   line-height: 1.35;
 }
 
 .el-table .el-table__cell {
-  padding: 11px 0;
+  height: var(--app-table-row-height);
+  padding: 8px 0;
 }
 
 .el-table__inner-wrapper::before,
@@ -551,14 +570,14 @@
 .el-empty {
   --el-empty-fill-color-0: var(--app-color-panel-soft);
   --el-empty-fill-color-1: var(--app-color-bg-soft);
-  --el-empty-fill-color-2: rgba(82, 121, 166, 0.5);
-  --el-empty-fill-color-3: rgba(82, 121, 166, 0.42);
-  --el-empty-fill-color-4: rgba(45, 74, 122, 0.62);
-  --el-empty-fill-color-5: rgba(45, 74, 122, 0.5);
-  --el-empty-fill-color-6: rgba(30, 58, 95, 0.7);
-  --el-empty-fill-color-7: rgba(30, 58, 95, 0.58);
-  --el-empty-fill-color-8: rgba(15, 23, 42, 0.72);
-  --el-empty-fill-color-9: rgba(15, 23, 42, 0.86);
+  --el-empty-fill-color-2: var(--app-empty-fill-2);
+  --el-empty-fill-color-3: var(--app-empty-fill-3);
+  --el-empty-fill-color-4: var(--app-empty-fill-4);
+  --el-empty-fill-color-5: var(--app-empty-fill-5);
+  --el-empty-fill-color-6: var(--app-empty-fill-6);
+  --el-empty-fill-color-7: var(--app-empty-fill-7);
+  --el-empty-fill-color-8: var(--app-empty-fill-8);
+  --el-empty-fill-color-9: var(--app-empty-fill-9);
 }
 
 .el-empty__description {
@@ -597,7 +616,7 @@
 }
 
 .el-pager li.is-active {
-  color: #fff;
+  color: var(--app-color-on-accent);
   border-color: var(--app-color-primary);
   background: var(--app-color-primary);
 }
@@ -711,7 +730,7 @@
 
 .el-date-table td.start-date .el-date-table-cell__text,
 .el-date-table td.end-date .el-date-table-cell__text {
-  color: #fff;
+  color: var(--app-color-on-accent);
   background: var(--app-color-primary);
 }
 
@@ -750,6 +769,12 @@
 .el-dialog__headerbtn,
 .el-dialog__close {
   color: var(--app-color-text-primary);
+}
+
+.el-dialog__title,
+.el-message-box__title {
+  font-size: var(--app-font-size-title);
+  font-weight: 600;
 }
 
 .el-dialog__headerbtn:hover .el-dialog__close,
@@ -836,31 +861,34 @@
 }
 
 .el-message {
-  --el-message-bg-color: #15323e;
-  --el-message-border-color: #365660;
-  --el-message-close-icon-color: #a7c5cf;
-  --el-message-close-hover-color: #f5fbfc;
+  --el-message-bg-color: var(--app-color-panel-soft);
+  --el-message-border-color: var(--app-color-border);
+  --el-message-close-icon-color: var(--app-color-text-muted);
+  --el-message-close-hover-color: var(--app-color-text-primary);
   max-width: min(100vw - 32px, 520px);
   box-shadow: var(--app-overlay-shadow);
 }
 
 .el-message .el-message__content {
-  color: #f5fbfc;
+  color: var(--app-color-text-primary);
   font-weight: 550;
   overflow-wrap: anywhere;
 }
 
-.el-message .el-message-icon--success,
+.el-message .el-message-icon--success {
+  color: var(--app-color-success);
+}
+
 .el-message .el-message-icon--info {
-  color: #9ed6cb;
+  color: var(--app-color-info);
 }
 
 .el-message .el-message-icon--warning {
-  color: #f3d39b;
+  color: var(--app-color-warning);
 }
 
 .el-message .el-message-icon--error {
-  color: #f6b5bd;
+  color: var(--app-color-danger);
 }
 
 .el-scrollbar__bar.is-vertical .el-scrollbar__thumb,

@@ -6,15 +6,15 @@
   --realtime-warning: var(--app-color-warning-text);
   --realtime-error: var(--app-color-danger-text);
 
-  padding: 24px 28px 34px;
-  gap: 20px;
+  padding: 18px 20px 24px;
+  gap: 14px;
   color: var(--realtime-text);
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   line-height: 1.5;
 }
 
 .realtime-view .realtime-body {
-  gap: 17px;
+  gap: 14px;
 }
 
 .realtime-view .realtime-body > * {
@@ -23,13 +23,13 @@
 
 .exact-page.realtime-view button:not(.el-button) {
   display: inline-flex;
-  min-height: 35px;
+  min-height: var(--app-control-height);
   padding: 0 12px;
   align-items: center;
   justify-content: center;
   gap: 7px;
   border: 1px solid var(--app-control-border);
-  border-radius: 6px;
+  border-radius: var(--app-radius-md);
   color: var(--realtime-text);
   background: var(--app-control-bg);
   font: inherit;
@@ -45,7 +45,7 @@
 
 .exact-page.realtime-view button:not(.el-button).primary {
   border-color: var(--app-color-primary);
-  color: #ffffff;
+  color: var(--app-color-on-accent);
   background: var(--app-color-primary);
   box-shadow: var(--app-primary-shadow);
   font-weight: 600;
@@ -96,7 +96,7 @@
 
 .realtime-view h1 {
   margin: 0;
-  font-size: 26px;
+  font-size: var(--app-font-size-title);
   font-weight: 650;
   line-height: 1.45;
 }
@@ -116,12 +116,12 @@
 }
 
 .realtime-view .realtime-query-toolbar {
-  padding: 17px 19px;
+  padding: 10px 14px;
   justify-content: space-between;
   align-items: flex-end;
   gap: 15px;
-  border: 1px solid var(--realtime-line);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--app-radius-md);
   background: var(--app-color-panel);
   box-shadow: var(--app-surface-shadow);
 }
@@ -221,7 +221,7 @@
   padding: 12px 16px;
   align-items: center;
   gap: 20px;
-  border: 1px solid var(--realtime-line);
+  border: 0;
   border-radius: 6px;
   background: var(--app-color-panel-soft);
 }
@@ -272,50 +272,53 @@
 }
 
 .realtime-view .realtime-summary {
-  display: flex;
+  display: grid;
   min-width: 0;
-  padding: 0 2px;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 14px 24px;
+  padding: 12px 0;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 0;
+  border-radius: var(--app-radius-md);
+  background: var(--app-color-panel);
 }
 
 .realtime-view .realtime-summary > div {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  display: grid;
+  min-width: 0;
+  padding: 0 16px;
+  gap: 6px;
 }
 
 .realtime-view .realtime-summary > div + div {
-  padding-left: 0;
+  border-left: 1px solid var(--app-color-border-soft);
 }
 
 .realtime-view .realtime-summary span {
   color: var(--realtime-muted);
-  font-size: 12px;
-  white-space: nowrap;
+  font-size: var(--app-font-size-secondary);
+  overflow-wrap: anywhere;
 }
 
 .realtime-view .realtime-summary strong {
-  font-size: 18px;
+  font-size: var(--app-font-size-metric);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
+  overflow-wrap: anywhere;
 }
 
 .realtime-view .realtime-panel {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid var(--realtime-line);
-  border-radius: 6px;
+  border: 0;
+  border-radius: var(--app-radius-md);
   background: var(--app-color-panel);
   box-shadow: var(--app-surface-shadow);
 }
 
 .realtime-view .realtime-panel-head {
   display: flex;
-  min-height: 55px;
-  padding: 15px 19px;
+  min-height: 46px;
+  padding: 10px 14px;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -324,7 +327,7 @@
 
 .realtime-view h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--app-font-size-section);
   font-weight: 600;
 }
 
@@ -373,7 +376,7 @@
 .realtime-view .realtime-data-table th:first-child,
 .realtime-view .realtime-data-table th:nth-child(2) {
   z-index: 4;
-  background: var(--app-color-panel-soft);
+  background: var(--app-color-bg-soft);
 }
 
 .realtime-view .realtime-data-table tbody tr:hover td:first-child,
@@ -397,8 +400,8 @@
 
 .realtime-view .realtime-data-table th,
 .realtime-view .realtime-data-table td {
-  padding: 11px 9px;
-  border-bottom: 1px solid var(--realtime-line);
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--app-color-border-soft);
   text-align: left;
   vertical-align: middle;
   white-space: nowrap;
@@ -408,15 +411,16 @@
   position: sticky;
   z-index: 1;
   top: 0;
+  height: var(--app-table-header-height);
   color: var(--app-color-text-secondary);
-  background: var(--app-color-panel-muted);
-  font-size: 12px;
+  background: var(--app-color-bg-soft);
+  font-size: var(--app-font-size-secondary);
   font-weight: 600;
 }
 
 .realtime-view .realtime-data-table td {
-  height: 53px;
-  font-size: 12px;
+  height: var(--app-table-row-height);
+  font-size: var(--app-font-size-secondary);
 }
 
 .realtime-view .realtime-data-table tbody tr:last-child td {
@@ -467,14 +471,15 @@
 
 .realtime-view .quality-badge {
   display: inline-flex;
-  min-height: 0;
-  padding: 3px 0;
+  min-height: 26px;
+  padding: 1px 8px;
   align-items: center;
   gap: 5px;
-  border-radius: 0;
+  border: 1px solid color-mix(in srgb, currentColor 42%, transparent);
+  border-radius: var(--app-radius-sm);
   color: var(--realtime-muted);
-  background: transparent;
-  font-size: 11px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  font-size: var(--app-font-size-secondary);
   font-weight: 400;
 }
 
@@ -488,12 +493,12 @@
 
 .realtime-view .quality-badge.is-good {
   color: var(--realtime-good);
-  background: transparent;
+  background: var(--app-color-success-soft);
 }
 
 .realtime-view .quality-badge.is-bad {
   color: var(--realtime-error);
-  background: transparent;
+  background: var(--app-color-danger-soft);
 }
 
 .realtime-view .realtime-good {
@@ -508,7 +513,7 @@
   min-height: 28px;
   padding: 0;
   border-color: transparent;
-  color: var(--app-color-primary);
+  color: var(--app-color-primary-hover);
   background: transparent;
   font-size: 11px;
 }
@@ -637,7 +642,7 @@
   margin: 0;
   padding: 14px;
   overflow: auto;
-  border: 1px solid var(--app-code-border);
+  border: 0;
   border-radius: 6px;
   color: var(--app-code-text);
   background: var(--app-code-bg);
@@ -656,7 +661,7 @@
 .realtime-body > .realtime-single-panel { order: 6; }
 .realtime-source-context {
   padding: 14px 18px;
-  border: 1px solid var(--realtime-line);
+  border: 0;
   border-left: 3px solid var(--app-color-primary);
   border-radius: 5px;
   color: var(--realtime-muted);
@@ -744,15 +749,11 @@
   }
 
   .realtime-view .realtime-summary {
-    gap: 16px;
+    gap: 0;
   }
 
   .realtime-view .realtime-summary > div {
-    gap: 8px;
-  }
-
-  .realtime-view .realtime-summary > div + div {
-    padding-left: 0;
+    padding-inline: 12px;
   }
 }
 
@@ -762,12 +763,11 @@
   }
 
   .realtime-view h1 {
-    font-size: 20px;
+    font-size: var(--app-font-size-title);
   }
 
   .realtime-view .realtime-summary {
-    flex-wrap: wrap;
-    gap: 12px;
+    padding-block: 10px;
   }
 
   .realtime-view .realtime-summary strong {
@@ -775,11 +775,7 @@
   }
 
   .realtime-view .realtime-summary span {
-    font-size: 11px;
-  }
-
-  .realtime-view .realtime-summary > div + div {
-    padding-left: 0;
+    font-size: var(--app-font-size-secondary);
   }
 
   .realtime-view .realtime-single-form {
@@ -816,7 +812,7 @@
 
 .realtime-view .realtime-data-table th:last-child {
   z-index: 2;
-  background: var(--app-color-panel-soft);
+  background: var(--app-color-bg-soft);
 }
 
 

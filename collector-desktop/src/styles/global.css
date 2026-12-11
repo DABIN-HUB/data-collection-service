@@ -11,8 +11,7 @@
   font-family: var(--app-font-family);
   color: var(--app-color-text-secondary);
   background: var(--app-color-bg);
-  color-scheme: light;
-  font-size: 13px;
+  font-size: var(--app-font-size-body);
   line-height: 1.55;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -107,7 +106,7 @@ textarea:not(.el-textarea__inner) {
   border-radius: var(--app-radius-md);
   outline: none;
   background: var(--app-control-bg);
-  font-size: 12px;
+  font-size: var(--app-font-size-body);
 }
 
 textarea:not(.el-textarea__inner) {

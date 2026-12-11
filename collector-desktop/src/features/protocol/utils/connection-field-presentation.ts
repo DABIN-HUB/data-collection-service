@@ -1,4 +1,4 @@
-import { displayFullProtocolFieldLabel } from "@/components/protocol/protocol-form-utils";
+import { displayFullProtocolFieldLabel, displayProtocolFieldDescription } from "@/components/protocol/protocol-form-utils";
 import type { ProtocolFieldConfig } from "@/types/protocol";
 
 export interface ConnectionFieldPresentation {
@@ -147,9 +147,7 @@ const GROUP_HELP: Record<string, string> = {
 
 const FIELD_HELP: Record<string, string> = {
   communicationPath: "完整路由优先于背板端口和槽位；使用端口、地址成对的逗号序列。",
-  plc4xConnectionString: "显式连接串会覆盖设备地址、端口与自动路由参数。",
-  readTimeout: "读取阶段超时，与协议超时分别配置。",
-  timeout: "协议层通用超时。"
+  plc4xConnectionString: "显式连接串会覆盖设备地址、端口与自动路由参数。"
 };
 
 export function connectionGroupHelp(name: string): string {
@@ -207,7 +205,8 @@ function fieldHelp(field: ProtocolFieldConfig): string {
   const parenthetical = Array.from((field.label || "").matchAll(/[（(]([^）)]+)[）)]/g), (match) => match[1])
     .filter((note) => !["ms", "s", "毫秒", "秒", "canonical", "fallback", "可选", "历史别名"].includes(note));
   if (parenthetical.length && !specific) explanations.push(parenthetical.join("；"));
-  if (field.description) explanations.push(field.description);
+  const description = displayProtocolFieldDescription(field.description);
+  if (description) explanations.push(description);
   if (specific) explanations.push(specific);
   if (field.requiredWhen) {
     explanations.push(field.name === "host" && field.requiredWhen === "plc4xConnectionString empty"

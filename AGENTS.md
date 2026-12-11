@@ -302,6 +302,8 @@ Electron 与 Web 复用同一份 Vue renderer；保留 Hash Router、Pinia 单�
 7. 页面指标失败时不得默认展示健康、在线或 0 风险，应展示未启用、未知、加载失败或接口返回的真实状态。
 8. 页面中文文案、状态含义和字段说明必须与后端实际字段一致。
 9. 修改桌面控制台后必须至少执行 `npm --prefix collector-desktop run typecheck`、`npm --prefix collector-desktop test` 和 `npm --prefix collector-desktop run build`；涉及网页交付时必须执行 `npm --prefix collector-desktop run build:web` 并确认后端 jar 包含 `/desktop/index.html`；涉及客户端打包交付时还必须执行 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm --prefix collector-desktop run pack`。
+10. 控制台所有业务页面统一采用无装饰性外框设计。普通内容面板、工具栏、表单分组与表格外围不使用四周闭合边框或重复套框；保留必要分割线、控件及交互状态、风险提示、弹窗/浮层自身边界。深浅主题及 Web/Electron 必须一致，具体样式约束见 `collector-desktop/AGENTS.md` 的 CSS 规则。
+11. 多章节设备编辑弹窗必须共用标题栏、章节导航、内容区与底部操作栏；不得因当前章节改变弹窗外壳尺寸或创建独立外壳样式。点位数量来自实际编辑草稿，左侧章节菜单不显示数量标记，其他点位统计保持动态计算。具体布局规范见 `collector-desktop/AGENTS.md`。
 
 ## 19. 运行状态与可观测性
 
