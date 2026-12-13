@@ -24,6 +24,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -47,7 +48,7 @@ public class DeviceLifecycleCoordinator {
     private final ThreadPoolExecutor deviceStartExecutor;
     private final Map<String, StartFuture> startingFutures = new ConcurrentHashMap<>();
     private final Map<String, DeviceLifecycleLock> lifecycleLocks = new ConcurrentHashMap<>();
-    private volatile java.util.function.Consumer<String> cancelConfigTasks = ignored -> { };
+    private volatile BiFunction<String, Long, Runnable> captureConfigCancellation = (id, revision) -> () -> { };
     private volatile java.util.function.Predicate<String> hasPendingConfigRestart = ignored -> false;
 
     @Autowired
@@ -200,8 +201,9 @@ public class DeviceLifecycleCoordinator {
         return runtimeState.isRunningIntent(deviceId, revision);
     }
 
-    void setConfigTaskCancellation(java.util.function.Consumer<String> cancellation) {
-        cancelConfigTasks = cancellation;
+    /** 设备锁内只捕获停止边界，实际取消和租约释放必须在解锁后执行。 */
+    void setConfigTaskCancellation(BiFunction<String, Long, Runnable> capture) {
+        captureConfigCancellation = capture;
     }
 
     void beginShutdown() {
@@ -232,7 +234,7 @@ public class DeviceLifecycleCoordinator {
 
     private StartPreparation prepareReservedStart(StartReservation reservation) throws Exception {
         String deviceId = reservation.deviceId();
-        // SQLite I/O and validation must not hold the device lock: STOP can invalidate this reservation meanwhile.
+        // 读取和校验 SQLite 配置期间不得持有设备锁，以便停止操作使本次启动预留失效。
         if (!isReservedIntentCurrent(reservation)) return null;
         ConfigManager.LocalStartConfiguration localConfiguration =
                 deviceStartPreparer.loadLocalStartConfiguration(deviceId);
@@ -400,23 +402,21 @@ public class DeviceLifecycleCoordinator {
     }
 
     public boolean stopDevice(String deviceId) {
-        // 取消操作放在设备锁之外，避免配置协调器锁与设备锁反向嵌套。
-        cancelConfigTasks.accept(deviceId);
+        Runnable cancellation = null;
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
-            runtimeState.requestStopped(deviceId);
+            long revision = runtimeState.requestStopped(deviceId);
+            cancellation = captureConfigCancellation.apply(deviceId, revision);
             log.info("设备停止意图 deviceId={} action=STOP desiredState={} intentRevision={}",
-                    deviceId, runtimeState.getDesiredState(deviceId), runtimeState.getIntentRevision(deviceId));
+                    deviceId, runtimeState.getDesiredState(deviceId), revision);
             return stopDevice(deviceId, false, false);
         } finally {
             releaseLifecycleLock(deviceId, lifecycleLock);
-            // 覆盖取消与写入 STOP 意图之间刚刚入队的配置任务。
-            cancelConfigTasks.accept(deviceId);
+            if (cancellation != null) cancellation.run();
         }
     }
 
     long invalidateDeviceForDeletion(String deviceId) {
-        cancelConfigTasks.accept(deviceId);
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
             long revision = runtimeState.requestStopped(deviceId);
@@ -434,6 +434,7 @@ public class DeviceLifecycleCoordinator {
 
     long invalidateDeviceForDeletion(String deviceId, long configVersion, ConfigManager configManager,
                                      BooleanSupplier currentAttempt) {
+        if (configVersion <= 0L) return -1L;
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
             long[] revision = {-1L};
@@ -461,6 +462,7 @@ public class DeviceLifecycleCoordinator {
 
     DeletionOutcome stopDeletedDevice(String deviceId, long revision, boolean wasRunning, boolean wasStarting,
                                       long configVersion, ConfigManager configManager, BooleanSupplier currentAttempt) {
+        if (configVersion <= 0L) return DeletionOutcome.CANCELLED;
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
             boolean[] currentDeletion = {false};
@@ -527,7 +529,7 @@ public class DeviceLifecycleCoordinator {
                 acquisitionRuntimeTracker.clear(deviceId);
             }
             if (!criticalCleanupSucceeded || !cleanupResult.criticalCleanupSucceeded()) return false;
-            // This is only runtime cache eviction. Persistent SQLite configuration and CAS revision remain intact.
+            // 仅清理运行缓存，保留 SQLite 持久配置及其 CAS 修订号。
             deviceStartPreparer.releaseStoppedLocalRuntimeConfiguration(deviceId);
             return true;
         } catch (Exception e) {
@@ -575,7 +577,7 @@ public class DeviceLifecycleCoordinator {
         }
     }
 
-    /** A cancelled restart can abandon a reservation before continueReservedStart is entered. */
+    /** 重启取消时，可能在进入 continueReservedStart 前就放弃了启动预留。 */
     void discardReservedStart(StartReservation reservation) {
         if (reservation != null) cleanupFailedStart(reservation.deviceId(), reservation.generation());
     }
@@ -625,9 +627,13 @@ public class DeviceLifecycleCoordinator {
     }
 
     boolean invalidateDeviceForConfigChange(String deviceId, long revision) {
+        return invalidateDeviceForConfigChange(deviceId, revision, () -> true);
+    }
+
+    boolean invalidateDeviceForConfigChange(String deviceId, long revision, BooleanSupplier eventIsCurrent) {
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
-            if (!runtimeState.isRunningIntent(deviceId, revision)) return false;
+            if (!runtimeState.isRunningIntent(deviceId, revision) || !eventIsCurrent.getAsBoolean()) return false;
             invalidateDeviceForConfigChange(deviceId);
             return true;
         } finally {

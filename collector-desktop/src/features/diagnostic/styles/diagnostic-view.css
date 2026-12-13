@@ -132,6 +132,47 @@
   gap: 16px;
 }
 
+.diagnostic-workbench.has-target { grid-template-columns: minmax(0, 1fr); }
+
+.diagnostic-target {
+  display: grid;
+  padding: 14px 16px;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+
+.diagnostic-target-heading,
+.diagnostic-target-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.diagnostic-target-heading h2 {
+  margin: 0;
+  font-size: var(--app-font-size-section);
+}
+
+.diagnostic-target-heading .diagnostic-link { margin-left: auto; }
+.diagnostic-link { color: var(--app-color-info-text); }
+.diagnostic-link:focus-visible { outline: 2px solid var(--app-control-border-focus); }
+
+.diagnostic-target-data {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding-block: 12px;
+  border-block: 1px solid var(--app-color-border-soft);
+}
+
+.diagnostic-target-data dt,
+.diagnostic-target-heading span { color: var(--diagnostic-muted); }
+.diagnostic-target-data dd { margin: 4px 0 0; }
+.diagnostic-target > p { margin: 0; }
+
 .diagnostic-view .diagnostic-primary,
 .diagnostic-view .diagnostic-aside {
   display: grid;

@@ -9,19 +9,46 @@
 
       </div>
       <div class="heading-actions">
+        <RouterLink v-if="route.query.from === 'dashboard'" class="diagnostic-link" :to="{ path: '/dashboard', query: riskViewQuery(route.query) }">返回概览</RouterLink>
         <span class="diagnostic-refresh-time">{{ lastRefreshText }}</span>
         <button type="button" class="primary" :disabled="loading" @click="runDiagnostic">{{ loading ? '诊断中' : '运行完整诊断' }}</button>
-        <button type="button" :disabled="exporting" @click="downloadDiagnosticPackage">{{ exporting ? '导出中' : '导出诊断包' }}</button>
+        <button type="button" :disabled="exporting || (explicitTarget && !target.device)" @click="downloadDiagnosticPackage">{{ exporting ? '导出中' : '导出诊断包' }}</button>
       </div>
     </div>
 
     <div class="exact-page-body diagnostic-body">
+      <section v-if="explicitTarget" class="exact-surface diagnostic-target" aria-labelledby="target-title">
+        <div class="diagnostic-target-heading">
+          <h2 id="target-title">排查设备：{{ target.device?.displayName || requestedLabel }}</h2>
+          <span v-if="target.device && target.device.displayName !== requestedLabel">本地 ID：{{ requestedLabel }}</span>
+          <RouterLink class="diagnostic-link" to="/diagnostic">切换到全局诊断</RouterLink>
+        </div>
+        <template v-if="target.device">
+          <dl v-if="targetRuntime" class="diagnostic-target-data">
+            <div><dt>生命周期 / 期望</dt><dd>{{ targetRuntime.lifecycle }} / {{ targetRuntime.desired }}</dd></div>
+            <div><dt>传输 / 协议</dt><dd>{{ targetRuntime.transportProtocol }}</dd></div>
+            <div><dt>采集健康</dt><dd>{{ targetRuntime.health }}</dd></div>
+            <div><dt>最近有效数据</dt><dd>{{ targetRuntime.lastValid }}</dd></div>
+          </dl>
+          <p v-else class="diagnostic-message is-error" role="alert">设备运行快照不可用，当前状态未知。<span v-if="target.device.runtimeStale && target.device.runtime?.generatedAt">上次快照：{{ new Date(target.device.runtime.generatedAt).toLocaleString() }}</span></p>
+          <p v-if="targetRuntime">{{ targetRuntime.points }}</p>
+          <div class="diagnostic-target-actions">
+            <button type="button" :disabled="checkingTarget" @click="checkTarget">{{ checkingTarget ? '正在核实…' : '查询单设备状态并检查是否运行' }}</button>
+            <span role="status">{{ targetCheck }}</span>
+            <RouterLink class="diagnostic-link" :to="{ path: '/log', query: { deviceId: target.device.normalizedId } }">打开日志</RouterLink>
+            <RouterLink class="diagnostic-link" :to="{ path: '/realtime', query: { deviceId: target.device.normalizedId } }">实时数据</RouterLink>
+            <RouterLink class="diagnostic-link" :to="{ path: '/device/workbench', query: { deviceId: target.device.normalizedId } }">设备工作台</RouterLink>
+          </div>
+          <details v-if="targetRuntime" class="exact-json-panel"><summary>单设备状态 JSON</summary><pre class="json-view" tabindex="0">{{ JSON.stringify(target.device.runtime, null, 2) }}</pre></details>
+        </template>
+        <p v-else class="diagnostic-message" :class="{ 'is-error': target.state !== 'loading' }" role="status">{{ targetNotice }}</p>
+      </section>
       <p v-if="exportMessage" class="diagnostic-message" :class="{ 'is-error': exportMessageType === 'error' }" role="status">{{ exportMessage }}</p>
       <p v-if="error" class="diagnostic-message is-error" role="alert">{{ error }}</p>
       <p v-else-if="partialWarning" class="diagnostic-message" role="status">{{ partialWarning }}</p>
 
       <section class="exact-surface diagnostic-summary-surface">
-        <div class="exact-surface-head diagnostic-panel-head"><h2>诊断上下文</h2><span>{{ diagnosticDeviceContextText }}</span></div>
+        <div class="exact-surface-head diagnostic-panel-head"><h2>{{ explicitTarget ? '全局诊断上下文' : '诊断上下文' }}</h2><span>{{ diagnosticDeviceContextText }}</span></div>
         <div class="diagnostic-client-state"><strong title="仅表示本地初始化，不作为服务健康依据">{{ systemStatusText }}</strong></div>
         <div class="exact-diagnostic-cards diagnostic-summary-rail">
           <div v-for="item in diagnosticCards" :key="item.label" class="exact-diagnostic-card diagnostic-summary-item"><span>{{ item.label }}</span><strong>{{ item.value }}</strong><small v-if="item.sourceWarning" class="diagnostic-source-note">{{ item.sourceText }}</small><details v-else class="diagnostic-metric-source"><summary>来源</summary><small>{{ item.sourceText }}</small></details></div>
@@ -33,7 +60,7 @@
 
       </section>
 
-      <div class="diagnostic-workbench">
+      <div class="diagnostic-workbench" :class="{ 'has-target': explicitTarget }">
       <div class="diagnostic-primary">
       <section class="exact-surface diagnostic-risk-surface" aria-labelledby="diagnostic-risk-title">
         <div class="exact-surface-head diagnostic-panel-head"><h2 id="diagnostic-risk-title">优先关注</h2></div>
@@ -101,7 +128,7 @@
       </details>
       </div>
 
-      <aside class="diagnostic-aside" aria-labelledby="diagnostic-device-title">
+      <aside v-if="!explicitTarget" class="diagnostic-aside" aria-labelledby="diagnostic-device-title">
       <section class="exact-surface diagnostic-device-context">
         <div class="exact-surface-head diagnostic-panel-head"><h2 id="diagnostic-device-title">所选设备运行态</h2></div>
         <p>{{ diagnosticDeviceContextText }}</p>
@@ -123,12 +150,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useRoute } from "vue-router";
 
 import { getConfigSummary } from "@/api/config.api";
 import { getRecentAlarms } from "@/api/data.api";
+import { isDeviceRunning } from "@/api/device.api";
+import { riskViewQuery } from "@/features/dashboard/utils/device-risk-summary";
+import { resolveOperationTarget, type DeviceCatalogState } from "@/features/device/utils/resolve-operation-target";
+import { runtimePresentation } from "@/features/diagnostic/utils/device-runtime-utils";
 import {
   getCacheMetrics,
   getCloudReportMetrics,
@@ -169,6 +200,35 @@ import type { AlarmRow, LogRow } from "@/types/monitor";
 const appStore = useAppStore();
 const deviceStore = useDeviceStore();
 const route = useRoute();
+
+// 指定目标与全局面板分开：后者会自动查询默认选中项，不能用于核实深链接。
+const explicitTarget = computed(() => route.query.deviceId !== undefined || route.query.from === "dashboard");
+const requestedLabel = computed(() => typeof route.query.deviceId === "string" && route.query.deviceId.trim() ? route.query.deviceId : "无效的本地 ID");
+const catalogRead = ref<DeviceCatalogState>("loading");
+const target = computed(() => resolveOperationTarget(
+  route.query.deviceId, catalogRead.value === "ready" ? deviceStore.catalogState : catalogRead.value,
+  deviceStore.devices, deviceStore.unverifiedDeviceIds, deviceStore.remoteUnavailable
+));
+const targetNotice = computed(() => {
+  switch (target.value.state) {
+    case "loading": return "正在核实指定设备…";
+    case "unselected":
+    case "invalid": return "设备链接无效，请指定唯一的本地设备 ID。";
+    case "failed": return "设备清单读取失败或来源不完整，无法核实指定设备。请重试完整诊断。";
+    case "empty": return "本次清单没有设备，未改选其他设备。";
+    case "missing": return "指定设备已不在当前清单，未改选其他设备。";
+    default: return "指定设备身份不唯一或尚未核实，请重试完整诊断。";
+  }
+});
+const targetRuntime = computed(() => {
+  const device = target.value.device;
+  if (!device || device.runtimeStale || device.runtimeError || device.runtime?.deviceId !== device.normalizedId) return null;
+  return runtimePresentation(device.runtime);
+});
+const checkingTarget = ref(false);
+const targetCheck = ref("");
+let contextVersion = 0;
+let diagnosticVersion = 0;
 
 const runtimeStatus = ref<unknown>({});
 const systemResource = ref<unknown>({});
@@ -305,18 +365,20 @@ function hasKnownInventoryCount(key: "deviceCount" | "pointCount"): boolean {
 }
 
 async function loadDiagnostic() {
+  const version = ++diagnosticVersion;
   loading.value = true;
+  catalogRead.value = "loading";
   error.value = "";
   partialWarning.value = "";
   const failures: string[] = [];
   try {
-    applyRouteDeviceId();
     try {
       await appStore.initialize();
     } catch {
       failures.push("应用服务");
     }
 
+    if (version !== diagnosticVersion) return;
     const requests: Array<{ key: DiagnosticSnapshotKey; label: string; run: () => Promise<unknown> }> = [
       { key: "runtimeStatus", label: "运行状态", run: getRuntimeStatus },
       { key: "systemResource", label: "系统资源", run: getSystemResources },
@@ -331,7 +393,14 @@ async function loadDiagnostic() {
       { key: "pipelineMetrics", label: "管线背压", run: getPipelineBackpressure }
     ];
     requests.forEach((request) => { diagnosticSources.value[request.key].lastAttemptAt = Date.now(); });
-    const [deviceResult, ...metricResults] = await Promise.allSettled([deviceStore.refresh(), ...requests.map((request) => request.run())]);
+    const catalog = deviceStore.refresh().then(() => {
+      if (version === diagnosticVersion) catalogRead.value = "ready";
+    }, (reason: unknown) => {
+      if (version === diagnosticVersion) catalogRead.value = "failed";
+      throw reason;
+    });
+    const [deviceResult, ...metricResults] = await Promise.allSettled([catalog, ...requests.map((request) => request.run())]);
+    if (version !== diagnosticVersion) return;
 
     if (deviceResult.status === "rejected" || deviceStore.error) {
       failures.push("设备列表");
@@ -347,7 +416,6 @@ async function loadDiagnostic() {
       diagnosticSources.value[request.key].failed = true;
       failures.push(request.label);
     });
-    applyRouteDeviceId();
     diagnosticRaw.value = buildCurrentDiagnosticRaw();
     lastRefresh.value = new Date();
     if (failures.length) {
@@ -357,7 +425,7 @@ async function loadDiagnostic() {
       error.value = "诊断读取失败，请检查接口访问权限或连接";
     }
   } finally {
-    loading.value = false;
+    if (version === diagnosticVersion) loading.value = false;
   }
 }
 
@@ -366,11 +434,15 @@ async function runDiagnostic() {
 }
 
 async function downloadDiagnosticPackage() {
-  const targetDeviceId = deviceStore.selectedDeviceId || "all-devices";
+  const selectedDevice = explicitTarget.value ? target.value.device : deviceStore.selectedDevice;
+  if (explicitTarget.value && !selectedDevice) return;
+  const targetDeviceId = selectedDevice?.normalizedId || "all-devices";
+  const version = contextVersion;
   exporting.value = true;
   exportMessage.value = "";
   try {
     const [alarmSample, logSample] = await Promise.all([loadDiagnosticAlarmSample(), loadDiagnosticLogSample()]);
+    if (version !== contextVersion) return;
     const sampleWarning = buildDiagnosticExportWarning([
       { label: "最近告警", value: alarmSample.rows, failed: alarmSample.failed },
       { label: "最近日志", value: logSample.rows, failed: logSample.failed }
@@ -378,7 +450,7 @@ async function downloadDiagnosticPackage() {
     const payload = {
       generatedAt: new Date().toISOString(),
       selectedDeviceId: targetDeviceId,
-      selectedDevice: deviceStore.selectedDevice || null,
+      selectedDevice,
       overview: diagnosticRaw.value,
       alarms: alarmSample.rows,
       logs: logSample.rows,
@@ -404,12 +476,13 @@ async function downloadDiagnosticPackage() {
       ElMessage.success(exportMessage.value);
     }
   } catch (caught) {
+    if (version !== contextVersion) return;
     const message = caught instanceof Error ? caught.message : "诊断包导出失败";
     exportMessageType.value = "error";
     exportMessage.value = `设备 ${targetDeviceId} 诊断包导出失败：${message}`;
     ElMessage.error(exportMessage.value);
   } finally {
-    exporting.value = false;
+    if (version === contextVersion) exporting.value = false;
   }
 }
 
@@ -468,25 +541,44 @@ function selectDevice(deviceId: string) {
   }
 }
 
-function applyRouteDeviceId() {
-  const deviceId = routeDeviceId();
-  if (deviceId && deviceStore.selectedDeviceId !== deviceId) {
-    deviceStore.selectDevice(deviceId);
-  }
-}
-
-function routeDeviceId(): string {
-  const value = route.query.deviceId;
-  return Array.isArray(value) ? String(value[0] || "") : String(value || "");
+async function checkTarget() {
+  const id = target.value.device?.normalizedId;
+  if (!id || checkingTarget.value) return;
+  const version = contextVersion;
+  checkingTarget.value = true;
+  targetCheck.value = "";
+  const [snapshot, flag] = await Promise.allSettled([deviceStore.refreshRuntime(id), isDeviceRunning(id)]);
+  if (version !== contextVersion) return;
+  const snapshotNote = snapshot.status === "rejected" || snapshot.value ? "运行快照读取失败；" : "";
+  const flagNote = flag.status === "rejected" ? "运行标记读取失败，是否运行未知" : flag.value ? "正在运行" : "未运行";
+  targetCheck.value = `${id}：${snapshotNote}${flagNote}`;
+  checkingTarget.value = false;
 }
 
 function prettyJson(value: unknown): string {
   return JSON.stringify(hasDiagnosticData(value) ? value : buildCurrentDiagnosticRaw(), null, 2);
 }
 
-watch(() => route.query.deviceId, () => {
-  applyRouteDeviceId();
-}, { immediate: true });
+function invalidateTarget() {
+  contextVersion++;
+  checkingTarget.value = false;
+  targetCheck.value = "";
+  exporting.value = false;
+  exportMessage.value = "";
+}
+
+watch([explicitTarget, () => route.query.deviceId, () => explicitTarget.value ? target.value.device?.normalizedId : deviceStore.selectedDeviceId], invalidateTarget, { flush: "sync" });
+watch([() => appStore.serverUrl, () => appStore.hasCredential], () => {
+  if (!appStore.initialized) return;
+  diagnosticVersion++;
+  catalogRead.value = "failed";
+  loading.value = false;
+  invalidateTarget();
+}, { flush: "sync" });
+onBeforeUnmount(() => {
+  diagnosticVersion++;
+  invalidateTarget();
+});
 
 onMounted(() => {
   void runDiagnostic();

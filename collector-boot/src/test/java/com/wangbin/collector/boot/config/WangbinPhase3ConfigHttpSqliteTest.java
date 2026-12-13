@@ -203,8 +203,8 @@ class WangbinPhase3ConfigHttpSqliteTest {
                 body = json.writeValueAsString(new LocalDeviceConfigRequest(edited.getDeviceInfo(),
                         edited.copyConnectionConfig(), edited.copyDataPoints(), true, false, null, reconciledBase));
                 JsonNode reconciled = http(client, base.resolve("local/device/a"), "PUT", body, 200);
-                // A stopped SQLite device has no runtime owner, so a cache publication fault is
-                // irrelevant to the committed persistence receipt and must not install a cache.
+                // 已停止的 SQLite 设备没有运行态所有者，因此缓存发布故障
+                // 不应影响持久化提交回执，也不得为该设备安装缓存。
                 assertEquals("", reconciled.path("machineCode").asText());
                 assertTrue(reconciled.path("data").path("saved").asBoolean());
                 assertFalse(reconciled.path("data").path("started").asBoolean());

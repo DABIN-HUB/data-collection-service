@@ -10,12 +10,12 @@
       </div>
       <div class="heading-actions">
         <button type="button" class="primary" :disabled="loading" @click="refreshCloud">{{ loading ? '刷新中…' : '刷新链路' }}</button>
-        <span class="heading-note">{{ lastRefreshText }}</span>
+        <span class="heading-note">各来源分别记录最近成功时间</span>
       </div>
     </div>
 
     <div class="exact-page-body cloud-body">
-      <div v-if="error" class="cloud-error" role="alert">{{ cloudUnavailableText }}</div>
+      <div v-if="cloudUnavailableText" class="cloud-error" role="alert">{{ cloudUnavailableText }}</div>
       <section class="cloud-summary-strip" aria-label="上报链路摘要">
         <div class="cloud-stat-row">
           <span v-for="item in cloudSummaryCards" :key="item.label" title="来源：上报链路指标"><b>{{ item.value }}</b>{{ item.label }}</span>
@@ -25,21 +25,21 @@
       <div class="cloud-workbench">
       <div class="cloud-primary">
       <section id="cloud-outbox" class="exact-surface cloud-outbox" tabindex="-1" aria-labelledby="cloud-outbox-title">
-        <div class="exact-surface-head"><h2 id="cloud-outbox-title">可靠发件箱消息（Outbox）</h2><span>{{ outboxLastSuccess ? `${outboxRows.length} 项` : '数量未知' }}</span></div>
-        <OperationSourceStatus :compact="Boolean(outboxLoadedContext && outboxLoadedContext.status === outboxStatus && outboxLoadedContext.deviceId === outboxDeviceId.trim())" :state="outboxSourceState" source="可靠发件箱消息列表" :last-attempt-at="outboxLastAttemptAt" :last-success-at="outboxLastSuccess?.getTime()" :detail="outboxSourceDetail" />
+        <div class="exact-surface-head"><h2 id="cloud-outbox-title">可靠发件箱消息（Outbox）</h2><span>{{ outboxReadState === 'ready' ? `本页 ${outboxRows.length} 项` : '数量未知' }}</span></div>
+        <OperationSourceStatus compact :state="outboxSourceState" source="可靠发件箱消息列表" :last-attempt-at="outboxLastAttemptAt" :last-success-at="outboxLastSuccess?.getTime()" :detail="outboxSourceDetail" />
         <div class="heading-actions cloud-filters">
           <label class="cloud-filter-field">
             <span>发件箱状态</span>
-            <select v-model="outboxStatus" aria-label="可靠发件箱状态" @change="loadCloud">
+            <select v-model="outboxStatus" aria-label="可靠发件箱状态" @change="loadOutbox">
               <option value="">全部状态</option>
               <option v-for="status in outboxStatuses" :key="status" :value="status">{{ status }}</option>
             </select>
           </label>
           <label class="cloud-filter-field cloud-device-filter">
             <span>本地设备 ID</span>
-            <input v-model="outboxDeviceId" aria-label="本地设备 ID" placeholder="本地设备 ID" @keyup.enter="loadCloud" />
+            <input v-model="outboxDeviceId" aria-label="本地设备 ID" placeholder="本地设备 ID" @keyup.enter="loadOutbox" />
           </label>
-          <button type="button" :disabled="loading" @click="loadCloud">筛选</button>
+          <button type="button" :disabled="outboxReadState === 'loading'" @click="loadOutbox">筛选</button>
         </div>
         <div v-if="!appStore.capabilities?.cloud.monitoringAvailable" class="cloud-error">{{ appStore.capabilities?.cloud.monitoringAvailable === false ? '当前监控能力未开放，未发起指标或队列请求。' : '监控能力未知，请检查接口访问权限或连接。' }}</div>
         <div v-else-if="outboxRows.length" class="cloud-table-scroll" tabindex="0" role="region" aria-label="可靠发件箱消息队列，可横向和纵向滚动">
@@ -54,7 +54,7 @@
             </tbody>
           </table>
         </div>
-        <div v-else-if="appStore.capabilities?.cloud.monitoringAvailable && !loading" class="cloud-empty">{{ outboxReadState === 'error' ? outboxLastSuccess ? '本次队列读取失败；上次成功列表为空，请刷新重试' : '队列读取失败，请刷新重试' : outboxLastSuccess ? '已读取：该次筛选暂无发件箱消息' : '队列尚未成功加载，请刷新重试' }}</div>
+        <div v-else-if="outboxReadState !== 'loading'" class="cloud-empty">{{ outboxReadState === 'error' ? '队列读取失败，请刷新重试' : outboxLastSuccess ? '该次筛选下没有未完成或隔离消息，不代表历史上报成功。' : '请按当前条件筛选发件箱。' }}</div>
         <div v-if="actionError" class="cloud-error" role="alert">{{ actionError }}</div>
         <details class="cloud-management-tools">
           <summary>管理操作与链路测试</summary>
@@ -65,7 +65,7 @@
         </details>
       </section>
 
-      <section id="cloud-results" class="exact-surface cloud-results" tabindex="-1" aria-labelledby="cloud-results-title">
+      <section id="cloud-results" class="exact-surface cloud-results" :data-read-state="resultSourceState" tabindex="-1" aria-labelledby="cloud-results-title">
         <div class="exact-surface-head">
           <h2 id="cloud-results-title">独立上报结果（TDengine）</h2>
           <span>{{ resultHeaderText }}</span>
@@ -94,7 +94,7 @@
             <span>状态（当前页）</span>
             <select v-model="resultStatus" aria-label="上报结果状态">
               <option value="">全部状态</option>
-              <option v-for="status in resultStatuses" :key="status" :value="status">{{ status }}</option>
+              <option v-for="status in resultStatuses" :key="status" :value="status">{{ resultStatusText(status) }}（{{ status }}）</option>
             </select>
           </label>
           <button type="button" class="primary" :disabled="resultLoading" @click="submitCloudResults">{{ resultLoading ? '查询中…' : '查询结果' }}</button>
@@ -102,24 +102,24 @@
 
         <div v-if="resultError" class="cloud-error" role="alert">{{ resultError }}</div>
         <div class="cloud-result-integrity" aria-label="上报结果完整性摘要">
-          <span title="仅统计 ACK_CONFIRMED，按 messageId 去重；PUBLISHED 不计入 ACK"><b>{{ resultAckCountText }}</b><small>已归档 ACK 数</small></span>
-          <span><b>{{ resultTotalText }}</b><small>已归档结果数</small></span>
-          <span><b>{{ resultPageData ? knownCountText(resultPageData.pendingCount) : '未知' }}</b><small>待补写结果</small></span>
-          <span><b>{{ resultPageData ? knownCountText(resultPageData.missingCount) : '未知' }}</b><small>无法补写结果</small></span>
+          <span><b>{{ knownCountText(resultCounts.total) }}</b><small>范围内已落库总数</small></span>
+          <span title="仅统计 ACK_CONFIRMED，按 messageId 去重；PUBLISHED 不计入 ACK"><b>{{ knownCountText(resultCounts.ackCount) }}</b><small>已落库业务确认数</small></span>
+          <span><b>{{ knownCountText(resultCounts.pendingCount) }}</b><small>全局待补写</small></span>
+          <span><b>{{ knownCountText(resultCounts.missingCount) }}</b><small>全局已知缺口</small></span>
         </div>
-        <p class="cloud-result-coverage" :data-complete="resultPageData?.complete === true">{{ resultCoverageText }}</p>
-        <div v-if="resultLoading && !resultLastSuccess" class="cloud-empty">结果读取中…</div>
+        <p class="cloud-result-coverage" :data-complete="resultCounts.complete" role="status">{{ resultCoverageText }}</p>
+        <div v-if="resultLoading && !resultItems.length" class="cloud-empty">结果读取中…</div>
         <div v-else-if="resultVisibleItems.length" class="cloud-table-scroll" tabindex="0" role="region" aria-label="独立上报结果列表，可横向和纵向滚动">
           <table class="runtime-table cloud-table cloud-result-table" aria-label="独立上报结果">
             <colgroup><col class="cloud-result-col-message" /><col class="cloud-result-col-device" /><col class="cloud-result-col-cloud" /><col class="cloud-result-col-gateway" /><col class="cloud-result-col-status" /><col class="cloud-result-col-time" /><col class="cloud-result-col-time" /><col class="cloud-result-col-time" /><col class="cloud-result-col-attempts" /></colgroup>
-            <thead><tr><th scope="col">消息 ID</th><th scope="col">本地设备</th><th scope="col">云端设备</th><th scope="col">网关设备</th><th scope="col">状态</th><th scope="col">发布时间</th><th scope="col">ACK 时间</th><th scope="col">完成时间</th><th scope="col">失败重试次数</th></tr></thead>
+            <thead><tr><th scope="col">消息 ID</th><th scope="col">本地设备</th><th scope="col">云端设备</th><th scope="col">网关设备</th><th scope="col">最后记录阶段</th><th scope="col">发布时间</th><th scope="col">ACK 时间</th><th scope="col">完成时间</th><th scope="col">调度尝试次数</th></tr></thead>
             <tbody>
               <tr v-for="row in resultVisibleItems" :key="row.messageId">
                 <td>{{ row.messageId }}</td>
                 <td>{{ formatDeviceIds(row.localDeviceIds) }}</td>
                 <td>{{ row.cloudDeviceId || '-' }}</td>
                 <td>{{ row.gatewayDeviceId || '-' }}</td>
-                <td><span class="cloud-row-state cloud-result-status" :data-result-status="row.status">{{ row.status || '未知' }}</span></td>
+                <td><span class="cloud-row-state cloud-result-status" :title="row.status" :data-result-status="row.status">{{ resultStatusText(row.status) }}</span></td>
                 <td>{{ formatResultTimestamp(row.publishedAt) }}</td>
                 <td>{{ formatAckTimestamp(row) }}</td>
                 <td>{{ formatResultTimestamp(row.completedAt) }}</td>
@@ -132,7 +132,7 @@
         <div class="cloud-result-pagination">
           <span>{{ resultPaginationText }}</span>
           <div class="cloud-result-page-actions">
-            <button type="button" :disabled="resultLoading || resultPageNumber <= 1 || !resultLastSuccess" @click="changeResultPage(-1)">上一页</button>
+            <button type="button" :disabled="resultLoading || resultPageNumber <= 1" @click="changeResultPage(-1)">上一页</button>
             <button type="button" :disabled="resultLoading || !resultHasNextPage" @click="changeResultPage(1)">下一页</button>
           </div>
         </div>
@@ -191,13 +191,13 @@
             <small v-if="cloudOperationalState.disabledEvidence" class="cloud-disabled-evidence">禁用依据：{{ cloudOperationalState.disabledEvidence }}</small>
           </div>
           <div class="cloud-chain" aria-label="上报链路读取来源">
-            <div class="cloud-chain-node"><span class="cloud-chain-index">01</span><div><strong>采集数据</strong><small>{{ metricsSourceState === 'ready' ? '来源已读取' : metricsSourceState === 'loading' ? '读取中' : metricsSourceState === 'error' ? '读取失败' : '状态未知' }}</small></div></div>
+            <div class="cloud-chain-node"><span class="cloud-chain-index">01</span><div><strong>上报历史</strong><small>{{ resultHeaderText }}</small></div></div>
             <span class="cloud-chain-arrow" aria-hidden="true">→</span>
-            <div class="cloud-chain-node"><span class="cloud-chain-index">02</span><div><strong>可靠发件箱</strong><small>{{ outboxSourceState === 'ready' ? '列表已读取' : outboxSourceState === 'loading' ? '读取中' : outboxSourceState === 'error' ? '读取失败' : '状态未知' }}</small></div></div>
+            <div class="cloud-chain-node"><span class="cloud-chain-index">02</span><div><strong>可靠发件箱</strong><small>{{ outboxReadState === 'ready' ? '列表已读取' : outboxReadState === 'loading' ? '读取中' : outboxReadState === 'error' ? '读取失败' : '状态未知' }}</small></div></div>
             <span class="cloud-chain-arrow" aria-hidden="true">→</span>
             <div class="cloud-chain-node"><span class="cloud-chain-index">03</span><div><strong>上报指标状态</strong><small>{{ cloudRawStatusText || '确认状态未知' }}</small></div></div>
           </div>
-          <p class="cloud-operation-note">指标已读取、发送成功与云端确认是不同事实；云端 ACK 以独立指标为准。</p>
+          <p class="cloud-operation-note">发送成功、业务确认与影子提交是不同阶段。空发件箱不代表上报成功；影子提交需单独核实。</p>
         </section>
       </details>
 
@@ -225,7 +225,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { RouterLink } from "vue-router";
 import { ElDrawer, ElMessage, ElMessageBox } from "element-plus";
 
@@ -236,7 +236,8 @@ import {
   buildCloudEnabledText,
   buildCloudOperationalRows,
   buildCloudSummaryCards,
-  classifyCloudOperationalState
+  classifyCloudOperationalState,
+  historyCounts
 } from "@/features/cloud/utils/cloud-report-utils";
 import { useAppStore } from "@/stores/app.store";
 import type { CloudReportMetricsResponse } from "@/types/monitor";
@@ -252,33 +253,26 @@ import type {
 
 const appStore = useAppStore();
 const reportMetrics = ref<CloudReportMetricsResponse | null>(null);
-const loading = ref(false);
-const error = ref("");
-const lastRefresh = ref<Date | null>(null);
+const initializationError = ref(false);
 const outboxRows = ref<CloudOutboxListItem[]>([]);
 const outboxStatuses = ["PENDING", "PUBLISHING", "WAITING_ACK", "WAITING_CONFIG", "ISOLATED"] as const;
 const outboxStatus = ref("");
 const outboxDeviceId = ref("");
 const resultStatuses = ["PUBLISHED", "ACK_CONFIRMED", "FAILED"] as const;
 const RESULT_PAGE_SIZE = 50;
+const RESULT_MAX_PAGE = 10000;
 const resultPageData = ref<CloudReportResultPage | null>(null);
 const resultDeviceId = ref("");
 const resultStartTime = ref(toDateTimeLocal(Date.now() - 24 * 60 * 60 * 1000));
 const resultEndTime = ref(toDateTimeLocal(Date.now()));
 const resultStatus = ref<"" | CloudReportResultStatus>("");
 const resultPageNumber = ref(1);
-const resultLoading = ref(false);
+const resultItems = ref<CloudReportResultItem[]>([]);
 const resultError = ref("");
 const resultLastSuccess = ref<Date | null>(null);
 const resultLastAttemptAt = ref<number | null>(null);
-const resultReadState = ref<ReadState>("unknown");
-const resultLoadedContext = ref<{
-  deviceId: string;
-  startTs: number;
-  endTs: number;
-  page: number;
-  limit: number;
-} | null>(null);
+const resultReadState = ref<ReadState | "disabled">("unknown");
+const resultLoading = computed(() => resultReadState.value === "loading");
 const testResult = ref<CloudTestResponse | null>(null);
 const actionError = ref("");
 const detailVisible = ref(false);
@@ -295,17 +289,25 @@ type CloudResultRequest = CloudReportResultQueryParams & {
   page: number;
   limit: number;
 };
-const pageLastAttemptAt = ref<number | null>(null);
 const metricsLastAttemptAt = ref<number | null>(null);
 const outboxLastAttemptAt = ref<number | null>(null);
 const metricsReadState = ref<ReadState>("unknown");
 const outboxReadState = ref<ReadState>("unknown");
-const failedSource = ref<"" | "capability" | "metrics" | "outbox">("");
-const outboxLoadedContext = ref<{ status: string; deviceId: string } | null>(null);
+const loading = computed(() => resultLoading.value || metricsReadState.value === "loading" || outboxReadState.value === "loading");
+const monitoringAvailable = computed(() => appStore.capabilities?.cloud.monitoringAvailable === true);
 let detailGeneration = 0;
-let cloudLoadGeneration = 0;
+let metricsLoadGeneration = 0;
+let outboxLoadGeneration = 0;
 let resultLoadGeneration = 0;
-onUnmounted(() => { detailGeneration++; cloudLoadGeneration++; resultLoadGeneration++; });
+let disposed = false;
+let initialized = false;
+onUnmounted(() => {
+  disposed = true;
+  detailGeneration++;
+  metricsLoadGeneration++;
+  outboxLoadGeneration++;
+  resultLoadGeneration++;
+});
 
 const detailFields = computed(() => detail.value ? [
   { label: "消息 ID", value: detail.value.summary.messageId },
@@ -327,7 +329,6 @@ const cloudRawStatusText = computed(() => reportMetrics.value ? String(reportMet
 const cloudOperationalState = computed(() => {
   const state = classifyCloudOperationalState(reportMetrics.value, metricsReadState.value === "error");
   if (!reportMetrics.value) return { ...state, text: metricsReadState.value === "error" ? "指标读取失败" : "链路状态未知", description: "指标尚未成功读取，不能判断链路健康；查看来源或系统诊断。" };
-  if (appStore.capabilities?.cloud.monitoringAvailable !== true || failedSource.value === "capability") return { ...state, status: "UNAVAILABLE", text: "监控不可用", description: "本轮未读取指标或队列，已有值只属于之前的成功来源。", disabledEvidence: "" };
   if (metricsReadState.value !== "error" && ["ERROR", "FAILED", "DOWN"].includes(cloudRawStatusText.value.toUpperCase()) && state.status !== "DISABLED") return { ...state, text: "链路异常", description: `上报指标明确返回 ${cloudRawStatusText.value}；请只读查看系统诊断或相关指标。` };
   if (state.status === "READY") {
     const explicit = String(reportMetrics.value.status ?? reportMetrics.value.state ?? "").toUpperCase();
@@ -335,7 +336,6 @@ const cloudOperationalState = computed(() => {
       return { ...state, status: "UNAVAILABLE", text: "指标已读取，链路状态未知", description: "已读取不等于连接或云端确认正常；缺少明确健康证据时保持未知。" };
     }
   }
-  if (failedSource.value === "outbox" && state.status !== "DISABLED") return { ...state, status: "DEGRADED", text: "队列读取部分不可用", description: "本轮指标已读取，但消息列表失败；指标与队列成功时间独立。" };
   return state;
 });
 const cloudEnabledText = computed(() => buildCloudEnabledText(reportMetrics.value));
@@ -378,87 +378,93 @@ const cloudRiskOverviewReason = computed(() => cloudRisks.value.length
     : !cloudRiskAssessmentKnown.value ? "指标响应未提供风险列表，风险仍未知；已读取不代表链路健康。"
       : metricsSourceState.value === "degraded" ? "本轮指标未成功重读；上次成功响应未列出已知风险，不代表当前无风险。" : "成功指标响应未列出已知风险；缺失字段仍显示未知，不作为连接或云端确认健康证明。"
 );
-const lastRefreshText = computed(() => lastRefresh.value && lastRefresh.value.getTime() >= (pageLastAttemptAt.value ?? 0) ? `本轮检查结束 ${formatRefreshTime(lastRefresh.value)}` : pageLastAttemptAt.value ? `最后检查尝试 ${formatRefreshTime(new Date(pageLastAttemptAt.value))}` : "尚未检查");
-
-const cloudUnavailableText = computed(() => failedSource.value === "outbox"
-  ? outboxLastSuccess.value ? "消息队列读取失败，本轮指标成功时间不受影响；保留上次队列结果，请检查接口访问权限或连接。" : "消息队列读取失败且尚无成功列表；本轮指标成功时间不受影响，请检查接口访问权限或连接。"
-  : failedSource.value === "metrics" ? reportMetrics.value ? "本次指标读取失败，当前显示上次成功指标；本轮未继续读取队列。" : "指标读取失败，链路与风险未知；请检查接口访问权限或连接。"
-    : "监控能力检查失败，请检查接口访问权限或连接；不能据此判断云链路健康。"
-);
-const metricsSourceState = computed(() => metricsReadState.value === "error" ? metricsLastSuccess.value ? "degraded" : "error" : metricsLastSuccess.value && (failedSource.value === "capability" || appStore.capabilities?.cloud.monitoringAvailable !== true) ? "degraded" : metricsReadState.value);
-const outboxSourceState = computed(() => outboxReadState.value === "error" ? outboxLastSuccess.value ? "degraded" : "error" : outboxLastSuccess.value && (failedSource.value === "metrics" || failedSource.value === "capability" || appStore.capabilities?.cloud.monitoringAvailable !== true) ? "degraded" : outboxReadState.value === "ready" && !outboxRows.value.length ? "empty" : outboxReadState.value);
-const metricsSourceDetail = computed(() => appStore.capabilities?.cloud.monitoringAvailable !== true
-  ? "监控能力未确认可用，本轮未发起指标请求；已有值只属于之前的成功来源。"
-  : metricsReadState.value === "error" ? "本次指标读取失败；成功时间未推进，已有指标为上次成功数据。" : "只对应上报指标读取，不证明消息投递或云端确认成功。"
-);
-const outboxSourceDetail = computed(() => {
-  const loaded = outboxLoadedContext.value;
-  const source = loaded ? `结果筛选：${loaded.status || "全部状态"} / ${loaded.deviceId || "全部设备"}。` : "队列尚未成功读取。";
-  const currentChanged = loaded && (loaded.status !== outboxStatus.value || loaded.deviceId !== outboxDeviceId.value.trim());
-  const note = failedSource.value === "metrics" || failedSource.value === "capability" ? "前置读取失败，未查询队列。" : outboxReadState.value === "error" ? "读取失败，保留上次结果。" : "最多 50 条未完成或隔离消息。";
-  return `${source}${currentChanged ? "当前筛选已变更，现有列表不属于当前条件。" : ""}${note}`;
+const cloudUnavailableText = computed(() => {
+  if (initializationError.value) return "监控初始化失败，请检查接口访问权限或连接。";
+  const errors: string[] = [];
+  if (metricsReadState.value === "error") errors.push(metricsLastSuccess.value ? "指标读取失败，显示上次成功指标。" : "指标读取失败，链路状态未知。");
+  if (outboxReadState.value === "error") errors.push(outboxLastSuccess.value ? "发件箱读取失败，保留同一条件的上次列表。" : "发件箱读取失败，消息数量未知。");
+  return errors.join("");
 });
-const resultItems = computed<CloudReportResultItem[]>(() => resultPageData.value?.items ?? []);
+const metricsSourceState = computed(() => metricsReadState.value === "error" && metricsLastSuccess.value ? "degraded" : metricsReadState.value);
+const outboxSourceState = computed(() => {
+  if (outboxReadState.value === "error" && outboxLastSuccess.value) return "degraded";
+  if (outboxReadState.value === "ready" && !outboxRows.value.length) return "empty";
+  return outboxReadState.value;
+});
+const metricsSourceDetail = computed(() => {
+  if (!monitoringAvailable.value) return "监控能力未确认可用，未发起指标请求。";
+  if (metricsReadState.value === "error") return "指标读取失败，最近成功时间未更新。";
+  return "仅表示运行指标的读取情况，不证明消息投递或业务确认成功。";
+});
+const outboxSourceDetail = computed(() => {
+  if (!monitoringAvailable.value) return "监控能力未确认可用，未发起发件箱请求。";
+  if (outboxReadState.value === "error") return "发件箱读取失败，最近成功时间未更新。";
+  return `${outboxStatus.value || "全部状态"} / ${outboxDeviceId.value.trim() || "全部设备"}，最多 50 条未完成或隔离消息。`;
+});
+
 const resultVisibleItems = computed(() => resultStatus.value
   ? resultItems.value.filter((item) => item.status === resultStatus.value)
   : resultItems.value);
-const resultSourceState = computed((): "unknown" | "loading" | "ready" | "empty" | "error" | "degraded" | "disabled" => {
-  if (resultReadState.value === "loading") return "loading";
-  if (resultReadState.value === "error") return resultLastSuccess.value ? "degraded" : "error";
-  if (resultReadState.value === "ready") {
-    if (resultPageData.value?.complete !== true) return "degraded";
-    return resultItems.value.length ? "ready" : "empty";
-  }
-  return "unknown";
+const resultCounts = computed(() => historyCounts(resultPageData.value));
+const resultSourceState = computed<ReadState | "disabled" | "empty" | "degraded">(() => {
+  if (resultReadState.value === "error" && resultLastSuccess.value) return "degraded";
+  if (resultReadState.value === "ready" && resultCounts.value.total === 0) return "empty";
+  return resultReadState.value;
 });
-const resultHeaderText = computed(() => resultLastSuccess.value
-  ? `${resultItems.value.length} 项`
-  : "结果尚未成功读取");
-const resultAckCountText = computed(() => knownCountText(resultPageData.value?.ackCount));
-const resultTotalText = computed(() => knownCountText(resultPageData.value?.total));
-const resultCoverageText = computed(() => {
-  const page = resultPageData.value;
-  if (!resultLastSuccess.value || !page) return "结果尚未成功读取；不能据此判断未成功或 ACK 数。";
-  if (page.complete) return "结果范围完整；发布成功不计入 ACK。";
-  const pending = knownCountText(page.pendingCount);
-  const missing = knownCountText(page.missingCount);
-  if (pending === "未知" && missing === "未知" && page.total === null) {
-    return "结果存储未启用或当前不可查询；列表和统计均未知，空列表不能推断没有成功上报。";
+const resultHeaderText = computed(() => {
+  switch (resultReadState.value) {
+    case "loading": return "读取中";
+    case "error": return "本次读取失败";
+    case "disabled": return "历史存储未启用";
+    case "ready":
+      if (resultCounts.value.total === 0) return "当前范围已落库 0 条";
+      if (resultCounts.value.hasGaps) return "读取成功，历史不完整";
+      return resultCounts.value.complete ? "读取成功" : "读取成功，历史完整性未确认";
+    default: return resultLastAttemptAt.value ? "读取状态未确认" : "尚未查询";
   }
-  const countNote = page.total === null ? "统计未知" : "显示的只是已归档记录计数，不代表历史上报总量";
-  return `历史完整性未获证实：${pending === "未知" ? "待补写数量未知" : `待补写 ${pending} 条`}，${missing === "未知" ? "无法补写数量未知" : `无法补写 ${missing} 条`}；${countNote}。`;
+});
+const resultCoverageText = computed(() => {
+  if (resultLoading.value) return "正在读取上报历史，已有记录不代表本次查询结果。";
+  if (resultReadState.value === "disabled") return "当前服务未启用历史存储，不能据此判断是否已上报。";
+  if (resultReadState.value !== "ready") {
+    if (resultLastSuccess.value && resultItems.value.length) return "下表保留同一范围上次成功读取的记录，不能当作本次确认。";
+    if (resultItems.value.length) return "读取状态未确认，下表仅供查看，不能据此推断统计结果。";
+    return "当前范围的记录及业务确认总数未知。";
+  }
+  const { total, hasGaps, complete } = resultCounts.value;
+  if (total === 0) return "仅表示当前查询范围没有已落库记录，不证明未发送消息或历史完整。";
+  if (hasGaps) {
+    return "存在待补写结果或已知缺口，落库和业务确认总数暂时未知。";
+  }
+  if (total === null) return "历史完整性或计数未确认，不能按当前页条数推算总数。";
+  return `${complete ? "" : "历史完整性未获证实。"}仅统计范围内已落库记录，发送成功不等于业务确认。`;
 });
 const resultEmptyText = computed(() => {
-  if (resultStatus.value && resultItems.value.length) return "当前页没有匹配该状态的记录；状态筛选只作用于当前已读取页。";
-  if (!resultLastSuccess.value || !resultPageData.value) return "结果尚未成功加载，请查询或刷新重试。";
-  if (!resultPageData.value.complete) return "当前页暂无已归档结果；历史可能不完整，不能据此判断未成功。";
-  return "该时间范围暂无已记录的上报终态；不代表当前没有待发送或未完成消息，请结合 Outbox。";
-});
-const resultHasKnownTotal = computed(() => {
-  const total = resultPageData.value?.total;
-  return typeof total === "number" && Number.isFinite(total) && total >= 0;
-});
-const resultTotalPages = computed(() => {
-  const total = resultPageData.value?.total;
-  return resultHasKnownTotal.value && typeof total === "number" ? Math.ceil(total / RESULT_PAGE_SIZE) : 0;
+  if (resultStatus.value && resultItems.value.length) return "当前页没有匹配该状态的记录。";
+  if (resultReadState.value === "error") return "未取得本次查询结果，请重新查询。";
+  if (resultReadState.value === "disabled") return "无可查看的历史来源。";
+  if (resultReadState.value !== "ready") return resultLastAttemptAt.value ? "未取得可核实的历史记录。" : "请按当前条件查询。";
+  return resultCounts.value.total === 0 ? "查询成功，本次没有已落库结果。" : "本页未返回记录，不代表整个查询范围没有记录。";
 });
 const resultHasNextPage = computed(() => {
-  if (!resultLastSuccess.value || resultLoading.value || !resultPageData.value) return false;
-  if (resultHasKnownTotal.value) return resultPageNumber.value < resultTotalPages.value;
-  return resultItems.value.length >= RESULT_PAGE_SIZE;
+  if (resultReadState.value !== "ready" || resultPageNumber.value >= RESULT_MAX_PAGE) return false;
+  const total = resultCounts.value.total;
+  return total === null ? resultItems.value.length >= RESULT_PAGE_SIZE : resultPageNumber.value * RESULT_PAGE_SIZE < total;
 });
 const resultPaginationText = computed(() => {
-  if (!resultLastSuccess.value) return "页码未知";
-  if (resultHasKnownTotal.value) return `第 ${resultTotalPages.value === 0 ? 0 : resultPageNumber.value} / ${resultTotalPages.value} 页 · 共 ${resultTotalText.value} 条`;
-  return `第 ${resultPageNumber.value} 页 · 总数未知`;
+  const total = resultCounts.value.total;
+  if (total === null) return `第 ${resultPageNumber.value} 页 · 总数未知`;
+  if (total === 0) return "当前范围已落库 0 条";
+  return `第 ${resultPageNumber.value} / ${Math.ceil(total / RESULT_PAGE_SIZE)} 页 · 已落库 ${total} 条`;
 });
 const resultSourceDetail = computed(() => {
-  if (resultReadState.value === "loading") return "正在读取独立 TDengine 结果；不会用 Outbox 或 MQTT 发送数替代 ACK。";
-  if (resultReadState.value === "error") return "本次结果读取失败；成功时间未推进，已有结果属于上次成功查询。";
-  if (!resultLastSuccess.value || !resultPageData.value) return "默认查询最近 24 小时；每页最多 50 条。";
-  const scope = resultLoadedContext.value?.deviceId ? `设备 ${resultLoadedContext.value.deviceId}` : "全部设备";
-  return `${scope}，最近一次成功查询第 ${resultLoadedContext.value?.page ?? resultPageNumber.value} 页；${resultPageData.value.complete ? "完整性已确认" : "历史完整性未获证实；非空计数仅代表已归档记录"}。`;
+  if (resultReadState.value === "error") return "本次历史读取失败，最近成功时间未更新。";
+  if (resultReadState.value === "disabled") return "后端确认历史存储未启用。";
+  if (!resultLastAttemptAt.value) return "默认查询最近 24 小时，每页最多 50 条。";
+  const scope = `${resultDeviceId.value.trim() || "全部设备"}，${resultStartTime.value.replace("T", " ")} 至 ${resultEndTime.value.replace("T", " ")}`;
+  return `${scope}，第 ${resultPageNumber.value} 页。`;
 });
+
 function displayField(source: Record<string, unknown> | null | undefined, key: string, suffix = ""): string {
   if (!metricsLastSuccess.value || !source || !Object.hasOwn(source, key)) return "未知";
   const value = source[key];
@@ -479,7 +485,7 @@ function scrollToCloudSection(anchor: string) {
 }
 
 function knownCountText(value: number | null | undefined): string {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? String(value) : "未知";
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? String(value) : "未知";
 }
 
 function toDateTimeLocal(timestamp: number): string {
@@ -497,24 +503,20 @@ function parseDateTimeLocal(value: string): number | null {
 function buildCloudResultQuery(): CloudResultRequest | null {
   const startTs = parseDateTimeLocal(resultStartTime.value);
   const endTs = parseDateTimeLocal(resultEndTime.value);
-  if (startTs === null || endTs === null) {
+  if (startTs === null || endTs === null || startTs <= 0) {
     resultError.value = "请输入有效的结果查询时间范围";
-    resultReadState.value = "error";
     return null;
   }
   if (endTs < startTs) {
     resultError.value = "结果查询结束时间不能早于开始时间";
-    resultReadState.value = "error";
     return null;
   }
   if (endTs - startTs > 31 * 24 * 60 * 60 * 1000) {
     resultError.value = "单次结果查询的时间范围不能超过 31 天";
-    resultReadState.value = "error";
     return null;
   }
   if (endTs > Date.now() + 60_000) {
     resultError.value = "结果查询结束时间不能晚于当前时间";
-    resultReadState.value = "error";
     return null;
   }
   return {
@@ -526,51 +528,61 @@ function buildCloudResultQuery(): CloudResultRequest | null {
   };
 }
 
-function normalizeOptionalCount(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+// 只保留同一查询范围的行；本次计数与保留行分开，失败时不回填旧统计。
+function resetHistory() {
+  resultLoadGeneration++;
+  resultItems.value = [];
+  resultPageData.value = null;
+  resultLastSuccess.value = null;
+  resultLastAttemptAt.value = null;
+  resultReadState.value = "unknown";
+  resultError.value = "";
 }
 
-function normalizeCloudResultPage(page: CloudReportResultPage): CloudReportResultPage {
-  return {
-    items: Array.isArray(page?.items) ? page.items : [],
-    ackCount: normalizeOptionalCount(page?.ackCount),
-    total: normalizeOptionalCount(page?.total),
-    complete: page?.complete === true,
-    pendingCount: normalizeOptionalCount(page?.pendingCount),
-    missingCount: normalizeOptionalCount(page?.missingCount)
-  };
-}
+watch([() => resultDeviceId.value.trim(), resultStartTime, resultEndTime], () => {
+  if (resultPageNumber.value === 1) resetHistory();
+  else resultPageNumber.value = 1;
+}, { flush: "sync" });
+watch(resultPageNumber, resetHistory, { flush: "sync" });
 
 async function loadCloudResults() {
   const generation = ++resultLoadGeneration;
-  resultLoading.value = true;
   resultError.value = "";
+  resultPageData.value = null;
   const query = buildCloudResultQuery();
   if (!query) {
-    if (generation === resultLoadGeneration) resultLoading.value = false;
+    resultReadState.value = "unknown";
     return;
   }
   resultLastAttemptAt.value = Date.now();
   resultReadState.value = "loading";
   try {
-    const nextPage = await listCloudResults(query);
+    const page = await listCloudResults(query);
     if (generation !== resultLoadGeneration) return;
-    resultPageData.value = normalizeCloudResultPage(nextPage);
+    if (page.readStatus === "UNAVAILABLE") {
+      resultPageData.value = page;
+      resultReadState.value = "error";
+      resultError.value = "上报历史暂不可用，请稍后重试。";
+      return;
+    }
+    if (page.readStatus === "DISABLED") {
+      resultReadState.value = "disabled";
+      resultItems.value = [];
+      return;
+    }
+    if (page.readStatus !== "SUCCESS") {
+      resultReadState.value = "unknown";
+      if (!resultLastSuccess.value && page.items.length) resultItems.value = page.items;
+      return;
+    }
+    resultPageData.value = page;
+    resultItems.value = page.items;
     resultLastSuccess.value = new Date();
     resultReadState.value = "ready";
-    resultLoadedContext.value = {
-      deviceId: query.deviceId || "",
-      startTs: query.startTs,
-      endTs: query.endTs,
-      page: query.page,
-      limit: query.limit
-    };
-  } catch (err) {
+  } catch {
     if (generation !== resultLoadGeneration) return;
     resultReadState.value = "error";
-    resultError.value = errorMessage(err, "独立上报结果读取失败");
-  } finally {
-    if (generation === resultLoadGeneration) resultLoading.value = false;
+    resultError.value = "上报历史读取失败，请检查查询条件、访问权限或连接。";
   }
 }
 
@@ -584,6 +596,13 @@ function changeResultPage(delta: number) {
   if (nextPage < 1 || (delta > 0 && !resultHasNextPage.value)) return;
   resultPageNumber.value = nextPage;
   void loadCloudResults();
+}
+
+function resultStatusText(status?: string): string {
+  if (status === "PUBLISHED") return "已发送，未确认";
+  if (status === "ACK_CONFIRMED") return "业务已确认";
+  if (status === "FAILED") return "失败并隔离";
+  return status || "未知";
 }
 
 function formatDeviceIds(deviceIds?: string[]): string {
@@ -603,60 +622,99 @@ function formatResultAttempts(attempts?: number): string {
   return knownCountText(attempts);
 }
 
-onMounted(() => {
-  void loadCloud();
-  void loadCloudResults();
-});
+function resetOutbox() {
+  outboxLoadGeneration++;
+  outboxRows.value = [];
+  outboxLastAttemptAt.value = null;
+  outboxLastSuccess.value = null;
+  outboxReadState.value = "unknown";
+  detailGeneration++;
+  detailVisible.value = false;
+  detail.value = null;
+  detailLoading.value = false;
+}
 
-async function loadCloud() {
-  const generation = ++cloudLoadGeneration;
-  loading.value = true;
-  error.value = "";
-  pageLastAttemptAt.value = Date.now();
-  failedSource.value = "";
-  let readingSource: "capability" | "metrics" | "outbox" = "capability";
+function resetMonitoring() {
+  metricsLoadGeneration++;
+  reportMetrics.value = null;
+  metricsLastAttemptAt.value = null;
+  metricsLastSuccess.value = null;
+  metricsReadState.value = "unknown";
+  resetOutbox();
+}
+
+watch([outboxStatus, () => outboxDeviceId.value.trim()], resetOutbox, { flush: "sync" });
+watch([() => appStore.serverUrl, () => appStore.currentUser, () => appStore.hasCredential], () => {
+  resetHistory();
+  resetMonitoring();
+}, { flush: "sync" });
+watch(monitoringAvailable, available => {
+  if (!available) resetMonitoring();
+  else if (initialized) void loadCloud();
+}, { flush: "sync" });
+
+onMounted(() => { void refreshCloud(); });
+
+async function loadMetrics() {
+  const generation = ++metricsLoadGeneration;
+  metricsLastAttemptAt.value = Date.now();
+  metricsReadState.value = "loading";
   try {
-    await appStore.initialize();
-    if (generation !== cloudLoadGeneration) return;
-    if (appStore.capabilities?.cloud.monitoringAvailable === true) {
-      readingSource = "metrics";
-      metricsLastAttemptAt.value = Date.now();
-      metricsReadState.value = "loading";
-      const nextMetrics = await getCloudReportMetrics();
-      if (generation !== cloudLoadGeneration) return;
-      reportMetrics.value = nextMetrics;
-      metricsLastSuccess.value = new Date();
-      metricsReadState.value = "ready";
-      readingSource = "outbox";
-      outboxLastAttemptAt.value = Date.now();
-      outboxReadState.value = "loading";
-      const loadedContext = { status: outboxStatus.value, deviceId: outboxDeviceId.value.trim() };
-      const nextOutboxRows = await listCloudOutbox({
-        status: outboxStatus.value || undefined,
-        deviceId: outboxDeviceId.value.trim() || undefined,
-        limit: 50
-      });
-      if (generation !== cloudLoadGeneration) return;
-      outboxRows.value = nextOutboxRows;
-      outboxLastSuccess.value = new Date();
-      outboxReadState.value = "ready";
-      outboxLoadedContext.value = loadedContext;
+    const metrics = await getCloudReportMetrics();
+    if (generation !== metricsLoadGeneration) return;
+    if (!metrics || typeof metrics !== "object" || Array.isArray(metrics) || !Object.keys(metrics).length) {
+      metricsReadState.value = "error";
+      return;
     }
-    lastRefresh.value = new Date();
-  } catch (err) {
-    if (generation !== cloudLoadGeneration) return;
-    failedSource.value = readingSource;
-    if (readingSource === "metrics") metricsReadState.value = "error";
-    if (readingSource === "outbox") outboxReadState.value = "error";
-    error.value = err instanceof Error ? err.message : "云上报链路加载失败";
-  } finally {
-    if (generation === cloudLoadGeneration) {
-      loading.value = false;
-    }
+    reportMetrics.value = metrics;
+    metricsLastSuccess.value = new Date();
+    metricsReadState.value = "ready";
+  } catch {
+    if (generation === metricsLoadGeneration) metricsReadState.value = "error";
   }
 }
 
+async function loadOutbox() {
+  if (disposed || !monitoringAvailable.value) return;
+  const generation = ++outboxLoadGeneration;
+  outboxLastAttemptAt.value = Date.now();
+  outboxReadState.value = "loading";
+  try {
+    const rows = await listCloudOutbox({
+      status: outboxStatus.value || undefined,
+      deviceId: outboxDeviceId.value.trim() || undefined,
+      limit: 50
+    });
+    if (generation !== outboxLoadGeneration) return;
+    if (!Array.isArray(rows) || rows.some(row => typeof row?.messageId !== "string" || !row.messageId.trim())) {
+      outboxReadState.value = "error";
+      return;
+    }
+    outboxRows.value = rows;
+    outboxLastSuccess.value = new Date();
+    outboxReadState.value = "ready";
+  } catch {
+    if (generation === outboxLoadGeneration) outboxReadState.value = "error";
+  }
+}
+
+async function loadCloud() {
+  if (disposed || !monitoringAvailable.value) return;
+  await Promise.all([loadMetrics(), loadOutbox()]);
+}
+
 async function refreshCloud() {
+  if (!initialized) {
+    try {
+      await appStore.initialize();
+    } catch {
+      if (!disposed) initializationError.value = true;
+      return;
+    }
+    if (disposed || initialized) return;
+    initializationError.value = false;
+    initialized = true;
+  }
   await Promise.all([loadCloud(), loadCloudResults()]);
 }
 
@@ -687,10 +745,6 @@ function errorMessage(err: unknown, fallback: string): string {
 
 function formatTimestamp(timestamp?: number): string {
   return timestamp == null ? "-" : new Date(timestamp).toLocaleString();
-}
-
-function formatRefreshTime(value: Date): string {
-  return value.toLocaleString("zh-CN", { hour12: false });
 }
 
 async function replay(messageId: string) {

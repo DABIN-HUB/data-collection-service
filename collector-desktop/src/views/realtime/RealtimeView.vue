@@ -7,7 +7,8 @@
         </div>
       </div>
       <div class="realtime-heading-actions">
-        <button type="button" :disabled="loading" @click="refreshRealtime">立即刷新</button>
+        <button v-if="realtimeDeviceId && !scopeError" type="button" @click="router.push({ path: '/device/workbench', query: { deviceId: realtimeDeviceId } })">设备工作台</button>
+        <button type="button" :disabled="loading || !initialized" @click="refreshRealtime">立即刷新</button>
       </div>
     </div>
 
@@ -16,8 +17,9 @@
         <div class="realtime-filters">
           <label class="realtime-field">
             <span>设备范围</span>
-          <select v-model="realtimeDeviceId" class="realtime-device-filter" aria-label="实时数据设备" @change="handleRealtimeDeviceChange">
-            <option value="">全部设备</option>
+          <select v-model="realtimeDeviceId" :disabled="!initialized" class="realtime-device-filter" aria-label="实时数据设备" @change="handleRealtimeDeviceChange">
+            <option v-if="scopeError" value="" disabled>请重新选择范围</option>
+            <option v-else value="">全部设备</option>
             <option v-for="device in deviceStore.devices" :key="device.normalizedId" :value="device.normalizedId">
               {{ device.displayName || device.normalizedId }}
             </option>
@@ -25,7 +27,7 @@
           </label>
           <label class="realtime-field">
             <span>质量状态</span>
-            <select v-model="realtimeQualityFilter" class="realtime-quality-filter" aria-label="实时数据质量状态" @change="realtimePage = 1">
+            <select v-model="realtimeQualityFilter" class="realtime-quality-filter" aria-label="实时数据质量状态" @change="resetPage">
               <option value="ALL">全部质量</option>
               <option value="GOOD">质量正常</option>
               <option value="BAD">异常 / 失败</option>
@@ -34,7 +36,7 @@
           </label>
           <label class="realtime-field realtime-keyword-field">
             <span>点位搜索</span>
-          <input v-model="realtimeKeyword" class="realtime-search" type="search" aria-label="搜索点位" placeholder="搜索点位名称、编码或地址" />
+          <input v-model="realtimeKeyword" class="realtime-search" type="search" aria-label="搜索点位" placeholder="搜索点位名称、编码或地址" @input="resetPage" />
           </label>
         </div>
         <div class="realtime-auto-group">
@@ -45,10 +47,14 @@
         </div>
       </div>
 
+      <div v-if="scopeError || pointRouteError" class="realtime-notice realtime-notice-error" role="alert">
+        {{ scopeError || pointRouteError }}
+        <button v-if="scopeError" type="button" @click="realtimeDeviceId = ''; handleRealtimeDeviceChange()">查看全部设备</button>
+      </div>
       <div v-if="realtimeError" class="realtime-notice realtime-notice-error" role="alert">
         <strong>实时数据刷新失败</strong>
         <span>{{ realtimeError }}</span>
-        <span>{{ realtimeRows.length || deviceHealthSnapshot || allDeviceHealth.length ? '显示上次数据' : '请检查服务后重试' }}</span>
+        <span>{{ realtimeRows.length || deviceHealthSnapshot || allDeviceHealth.length ? '显示上次数据，不能据此判断当前状态。' : '请检查服务后重试' }}</span>
       </div>
       <div v-else-if="loading" class="realtime-notice" role="status">
         <template v-if="realtimeRows.length || deviceHealthSnapshot || allDeviceHealth.length || realtimeDeltaState.cursor">
@@ -105,7 +111,8 @@
       <section class="realtime-panel realtime-table-panel" aria-labelledby="realtime-records-title" :aria-busy="loading">
         <div class="realtime-panel-head">
           <h2 id="realtime-records-title">点位实时记录</h2>
-          <span>当前值、质量、状态与处理耗时</span>
+          <span v-if="historyReason" class="realtime-history-reason" role="status">查看趋势不可用：{{ historyReason }}</span>
+          <span v-else>当前值、质量、状态与处理耗时</span>
         </div>
         <div v-if="filteredRealtimeRows.length > 0" class="realtime-table-scroll" tabindex="0" role="region" aria-label="点位实时记录，可纵向及横向滚动">
           <table class="realtime-data-table">
@@ -142,7 +149,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in pagedRealtimeRows" :key="`${row.deviceId || realtimeDeviceId}-${row.pointId || row.pointCode || row.address}`" :class="{ 'realtime-row-warning': row.stale === true }">
+              <tr v-for="({ row, target }, index) in realtimeActions" :key="`${row.deviceId || realtimeDeviceId}-${pointKey(row)}-${index}`" :class="{ 'realtime-row-warning': row.stale === true }">
                 <td class="realtime-point-name">
                   <strong>{{ row.pointName || row.pointCode || '-' }}</strong>
                   <small v-if="row.pointCode">{{ row.pointCode }}</small>
@@ -161,7 +168,15 @@
                   <small v-if="realtimeErrorText(row) !== realtimeStatusText(row)">{{ realtimeErrorText(row) }}</small>
                 </td>
                 <td class="realtime-mono">{{ realtimeProcessingText(row) }}</td>
-                <td><button type="button" class="realtime-point-action" @click="pickRealtimePoint(row)">查单点</button></td>
+                <td>
+                  <div class="realtime-point-actions">
+                    <button type="button" class="realtime-point-action" :disabled="!target" @click="pickRealtimePoint(row)">查单点</button>
+                    <button type="button" class="realtime-point-action" :disabled="!target || !!historyReason || navigating"
+                      :title="historyReason || (target ? '查看此点位的历史趋势' : '设备或点位标识缺失或不唯一')"
+                      @click="target && openHistory(target)">查看趋势</button>
+                  </div>
+                  <small v-if="!target" class="realtime-history-reason">标识缺失或不唯一</small>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -205,10 +220,11 @@
         </div>
       </section>
 
-      <div class="realtime-source-context" role="note">
-        <strong>实时读取来源</strong>
-        <p>完整快照 / 增量轮询；设备健康以最近完整快照为准。</p>
-        <span>范围：{{ realtimeDeviceId ? deviceDisplayName(realtimeDeviceId) : '全部设备' }} · 自动刷新{{ realtimeAuto ? '开启' : '关闭' }}</span>
+      <div class="realtime-source-context" :class="{ 'is-stale': realtimeError || scopeError }" role="note">
+        <strong>读取来源：实时缓存</strong>
+        <span>{{ scopeError ? '范围未确认' : realtimeDeviceId ? deviceDisplayName(realtimeDeviceId) : '全部设备' }} · 自动刷新{{ realtimeAuto ? '开启' : '关闭' }}</span>
+        <span v-if="realtimePageWindow.totalPages">第 {{ realtimePageWindow.page }} 页</span>
+        <span>完整快照 / 增量轮询，健康状态以最近完整快照为准。</span>
       </div>
 
       <details class="realtime-panel realtime-single-panel" aria-labelledby="realtime-single-title" :aria-busy="singleLoading" :open="singleLoading || Boolean(realtimeSingleResult) || Boolean(singleRealtimeError)">
@@ -247,12 +263,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 
 import { ApiRequestError } from "@/api/http";
 import { getPointRealtimeData } from "@/api/data.api";
 import { useAppStore } from "@/stores/app.store";
 import { useDeviceStore } from "@/stores/device.store";
+import { resolveOperationTarget } from "@/features/device/utils/resolve-operation-target";
+import { historyUnavailableReason, indexDevicePoints, pointKey, pointLocation, readPointTarget, type PointTarget } from "@/router/point-navigation";
+import { readRealtimeFilters, realtimePointIndexes, realtimePointTarget } from "@/features/realtime/utils/realtime-navigation";
 import type { CompactAllDeviceRealtimeDataResponse, CompactDeviceRealtimeDataResponse, CompactRealtimeDeviceStatus, RealtimePointRow } from "@/types/monitor";
 import {
   buildRealtimeSummary,
@@ -295,6 +314,16 @@ import {
 const appStore = useAppStore();
 const deviceStore = useDeviceStore();
 const route = useRoute();
+const router = useRouter();
+const initialized = ref(false);
+const navigating = ref(false);
+const scopeError = ref("");
+const pointRouteError = ref("");
+const historyReason = computed(() => historyUnavailableReason(appStore.capabilities?.history, appStore.capabilitiesError));
+let active = true;
+let waitingForCatalog = false;
+let pendingPage = 1;
+let pendingPoint: PointTarget | null = null;
 
 const realtimeAuto = ref(true);
 const realtimeDeviceId = ref("");
@@ -343,6 +372,11 @@ const realtimePageWindow = computed(() => buildRealtimePageWindow({
 }));
 
 const pagedRealtimeRows = computed(() => getPagedRealtimeRows(filteredRealtimeRows.value, realtimePageWindow.value));
+const realtimeActions = computed(() => {
+  const scope = realtimeDeviceId.value;
+  const indexes = realtimePointIndexes(realtimeRows.value, pagedRealtimeRows.value, scope);
+  return pagedRealtimeRows.value.map(row => ({ row, target: realtimePointTarget(row, scope, indexes) }));
+});
 
 const realtimeSummary = computed(() => buildRealtimeSummary(filteredRealtimeRows.value));
 const singleRealtimeSubmitDisabled = computed(() => {
@@ -353,7 +387,7 @@ const singleRealtimeSubmitDisabled = computed(() => {
 });
 
 async function loadRealtime(source: RealtimeLoadSource = "manual") {
-  if (source === "timer" && loading.value) {
+  if (!active || !initialized.value || waitingForCatalog || scopeError.value || (source === "timer" && loading.value)) {
     return;
   }
   const requestContext = currentMainRealtimeContext();
@@ -366,14 +400,7 @@ async function loadRealtime(source: RealtimeLoadSource = "manual") {
       if (!realtimeRequestOwner.isCurrent(requestTicket, currentMainRealtimeContext())) {
         return;
       }
-      const nextState = applyFullRealtimeSnapshot(response, requestContext);
-      realtimeRows.value = nextState.rows;
-      updateDeviceHealth(response, requestContext.mode);
-      realtimeDeltaState = {
-        cursor: nextState.cursor,
-        successfulDeltaCycles: nextState.successfulDeltaCycles,
-        rowIdentityIndex: nextState.rowIdentityIndex
-      };
+      commitFullSnapshot(response, requestContext);
       return;
     }
 
@@ -384,6 +411,11 @@ async function loadRealtime(source: RealtimeLoadSource = "manual") {
     const deltaResponse = await loadRealtimeDeltaResponseByContext(requestContext, cursor);
     if (!realtimeRequestOwner.isCurrent(requestTicket, currentMainRealtimeContext())) {
       return;
+    }
+    if ((deltaResponse.scope && deltaResponse.scope !== requestContext.mode)
+      || (requestContext.mode === "device" && deltaResponse.deviceId && deltaResponse.deviceId !== requestContext.deviceId)) {
+      resetRealtimeDeltaState(realtimeDeltaState);
+      throw new Error("增量记录的设备范围不匹配，等待重新读取完整快照。");
     }
     const deltaResult = applyRealtimeDelta(realtimeRows.value, realtimeDeltaState, deltaResponse, requestContext);
     if (!deltaResult.needsFullResync) {
@@ -396,14 +428,7 @@ async function loadRealtime(source: RealtimeLoadSource = "manual") {
     if (!realtimeRequestOwner.isCurrent(requestTicket, currentMainRealtimeContext())) {
       return;
     }
-    const nextState = applyFullRealtimeSnapshot(fullResponse, requestContext);
-    realtimeRows.value = nextState.rows;
-    updateDeviceHealth(fullResponse, requestContext.mode);
-    realtimeDeltaState = {
-      cursor: nextState.cursor,
-      successfulDeltaCycles: nextState.successfulDeltaCycles,
-      rowIdentityIndex: nextState.rowIdentityIndex
-    };
+    commitFullSnapshot(fullResponse, requestContext);
   } catch (error) {
     if (!realtimeRequestOwner.isCurrent(requestTicket, currentMainRealtimeContext())) {
       return;
@@ -417,17 +442,32 @@ async function loadRealtime(source: RealtimeLoadSource = "manual") {
   }
 }
 
-watch(realtimeKeyword, () => {
-  if (realtimePage.value !== 1) {
-    realtimePage.value = 1;
+function commitFullSnapshot(response: CompactAllDeviceRealtimeDataResponse | CompactDeviceRealtimeDataResponse, context: RealtimeRequestContext) {
+  if (context.mode === "device" && ((response.deviceId != null && response.deviceId !== context.deviceId)
+    || response.rows?.some(row => row.deviceId && row.deviceId !== context.deviceId))) {
+    throw new Error("实时快照与指定设备不一致，请重新选择设备。");
   }
-});
+  const { rows, ...state } = applyFullRealtimeSnapshot(response, context);
+  realtimeRows.value = rows;
+  realtimeDeltaState = state;
+  updateDeviceHealth(response, context.mode);
+  // 必须等完整记录按当前条件筛选完毕，不能在空表初始化时吞掉返回页码。
+  if (pendingPage > 1 && pendingPage <= realtimePageWindow.value.totalPages) realtimePage.value = pendingPage;
+  pendingPage = 1;
+  if (!pendingPoint || pendingPoint.deviceId !== context.deviceId) return;
+  const match = indexDevicePoints(rows).resolve(pendingPoint);
+  pendingPoint = null;
+  if (!match) {
+    pointRouteError.value = match === null ? "该设备下点位引用不唯一，未查询单点。" : "当前设备快照中未找到指定点位，未查询单点。";
+    return;
+  }
+  pickRealtimePoint(match);
+}
 
-watch(realtimeDeviceId, () => {
-  if (realtimePage.value !== 1) {
-    realtimePage.value = 1;
-  }
-});
+function resetPage() {
+  pendingPage = 1;
+  realtimePage.value = 1;
+}
 
 watch(realtimePageWindow, (nextWindow) => {
   if (nextWindow.page !== realtimePage.value) {
@@ -468,14 +508,36 @@ async function loadSingleRealtime() {
 
 function pickRealtimePoint(row: RealtimePointRow) {
   realtimeSingleDeviceId.value = String(row.deviceId || realtimeDeviceId.value || "");
-  realtimeSinglePointId.value = String(row.pointId || row.pointCode || row.address || "");
+  realtimeSinglePointId.value = pointKey(row);
   if (realtimeSingleDeviceId.value && realtimeSinglePointId.value) {
     void loadSingleRealtime();
   }
 }
 
+async function openHistory(target: PointTarget) {
+  const location = pointLocation("/history", target);
+  if (!location || historyReason.value || navigating.value) return;
+  const realtimeFilters = {
+    deviceId: realtimeDeviceId.value, quality: realtimeQualityFilter.value, keyword: realtimeKeyword.value,
+    page: realtimePageWindow.value.page, pageSize: realtimePageSize.value, auto: realtimeAuto.value
+  };
+  navigating.value = true;
+  try {
+    // 只回写当前历史项，既不在地址栏暴露搜索内容，也不额外增加一次返回。
+    const failure = await router.replace({ path: route.path, query: route.query, hash: route.hash, force: true, state: { realtimeFilters } });
+    if (failure || !active || historyReason.value || realtimeFilters.deviceId !== realtimeDeviceId.value) return;
+    await router.push({ ...location, state: { fromRealtime: true } });
+  } catch {
+    if (active) ElMessage.error("无法打开历史趋势，请重试。");
+  } finally {
+    if (active) navigating.value = false;
+  }
+}
+
 function refreshRealtime() {
-  void loadRealtime("manual");
+  if (!appStore.capabilities) void appStore.refreshCapabilities();
+  if (scopeError.value) void initializeRealtimeView();
+  else void loadRealtime("manual");
 }
 
 function logRealtimeRequestError(error: unknown) {
@@ -493,12 +555,34 @@ function isExpectedRealtimeRequestFailure(error: unknown): boolean {
   return /fetch failed|network error|connection refused|请求采集服务超时|无法连接采集服务/i.test(message);
 }
 
-function handleRealtimeDeviceChange() {
-  realtimePage.value = 1;
+function clearRealtimeScope() {
+  realtimeRequestOwner.invalidate();
+  loading.value = false;
+  realtimeError.value = "";
+  scopeError.value = "";
+  resetPage();
   realtimeRows.value = [];
   deviceHealthSnapshot.value = null;
   allDeviceHealth.value = [];
   resetRealtimeDeltaState(realtimeDeltaState);
+  realtimeSingleDeviceId.value = "";
+  realtimeSinglePointId.value = "";
+  resetSinglePoint();
+}
+
+function resetSinglePoint() {
+  pendingPoint = null;
+  singleRealtimeRequestOwner.invalidate();
+  pendingSingleRealtimeContext.value = null;
+  singleLoading.value = false;
+  singleRealtimeError.value = "";
+  pointRouteError.value = "";
+  realtimeSingleResult.value = { message: "选择设备和点位后查询单点实时数据" };
+}
+
+function handleRealtimeDeviceChange() {
+  waitingForCatalog = false;
+  clearRealtimeScope();
   void loadRealtime("device-change");
 }
 
@@ -529,7 +613,7 @@ function realtimeLayerStateText(state?: string): string {
 
 function handleRealtimePageSizeChange() {
   realtimePageSize.value = normalizeRealtimePageSize(realtimePageSize.value);
-  realtimePage.value = 1;
+  resetPage();
 }
 
 function goToRealtimePage(page: number) {
@@ -565,7 +649,7 @@ function syncTimer() {
     clearInterval(realtimeTimer);
     realtimeTimer = null;
   }
-  if (realtimeAuto.value) {
+  if (active && initialized.value && realtimeAuto.value) {
     realtimeTimer = window.setInterval(() => {
       void deviceStore.refresh();
       void loadRealtime("timer");
@@ -574,14 +658,26 @@ function syncTimer() {
 }
 
 function applyRouteQuery() {
-  const deviceId = normalizeRouteQuery(route.query.deviceId);
-  const pointId = normalizeRouteQuery(route.query.pointId);
-  if (!deviceId || !pointId) {
+  clearRealtimeScope();
+  realtimeDeviceId.value = "";
+  const { target, error } = readPointTarget(route.query);
+  const filters = readRealtimeFilters(router.options.history.state.realtimeFilters);
+  const id = filters?.deviceId ?? target?.deviceId ?? "";
+  waitingForCatalog = !!id && deviceStore.catalogState === "loading";
+  if (waitingForCatalog) return;
+  if (error || (id && !resolveOperationTarget(id, deviceStore.catalogState, deviceStore.devices,
+    deviceStore.unverifiedDeviceIds, deviceStore.remoteUnavailable).device)) {
+    scopeError.value = error || (deviceStore.catalogState !== "ready" ? "设备清单暂不可用，请重新刷新。" : "指定设备已失效或无法核实，未改选其他设备。");
     return;
   }
-  realtimeSingleDeviceId.value = deviceId;
-  realtimeSinglePointId.value = pointId;
-  void loadSingleRealtime();
+  realtimeDeviceId.value = id;
+  realtimeQualityFilter.value = filters?.quality ?? "ALL";
+  realtimeKeyword.value = filters?.keyword ?? "";
+  realtimePageSize.value = filters?.pageSize ?? DEFAULT_REALTIME_PAGE_SIZE;
+  realtimeAuto.value = filters?.auto ?? true;
+  pendingPage = filters?.page ?? 1;
+  if (!filters && (target?.pointId || target?.pointRef)) pendingPoint = target;
+  void loadRealtime("init");
 }
 
 function enrichRealtimeRowWithRuntime(row: RealtimePointRow): RealtimePointRow {
@@ -628,26 +724,25 @@ function prettyJson(value: unknown): string {
   return JSON.stringify(value ?? {}, null, 2);
 }
 
-function normalizeRouteQuery(value: unknown): string {
-  if (Array.isArray(value)) {
-    return value.length > 0 ? String(value[0] ?? "") : "";
-  }
-  return value === undefined || value === null ? "" : String(value);
-}
-
 onMounted(() => {
   void initializeRealtimeView();
 });
 
 async function initializeRealtimeView() {
+  initialized.value = false;
+  syncTimer();
   await appStore.initialize();
-  applyRouteQuery();
+  if (!active) return;
+  if (!appStore.capabilities) void appStore.refreshCapabilities();
   await deviceStore.refresh();
-  await loadRealtime("init");
+  if (!active) return;
+  initialized.value = true;
+  applyRouteQuery();
   syncTimer();
 }
 
 onBeforeUnmount(() => {
+  active = false;
   realtimeRequestOwner.invalidate();
   singleRealtimeRequestOwner.invalidate();
   resetRealtimeDeltaState(realtimeDeltaState);
@@ -677,8 +772,12 @@ function currentSingleRealtimeContext(): RealtimeRequestContext {
 }
 
 watch(() => realtimeAuto.value, syncTimer);
-watch(() => [route.query.deviceId, route.query.pointId], () => {
-  applyRouteQuery();
+watch([realtimeSingleDeviceId, realtimeSinglePointId], resetSinglePoint, { flush: "sync" });
+watch(() => deviceStore.catalogState, state => {
+  if (waitingForCatalog && state !== "loading" && route.path === "/realtime") applyRouteQuery();
+});
+watch(() => route.fullPath, () => {
+  if (initialized.value && route.path === "/realtime") applyRouteQuery();
 });
 </script>
 

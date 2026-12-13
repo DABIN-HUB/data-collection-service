@@ -66,8 +66,8 @@ public class MqttCollector extends ConnectionBackedCollector implements Protocol
     @Override
     protected void doConnect() throws Exception {
         initConfig();
-        // Read plans are rebuilt by the lifecycle coordinator after connect. Register the
-        // listener before connecting; the rebuild then binds points before the first subscribe.
+        // 生命周期协调器在连接后重建读取计划。连接前先注册监听器，
+        // 使重建过程能在首次订阅前完成点位绑定。
         MqttConnectionAdapter adapter = null;
         try {
             adapter = requireAdapterType(createManagedConnection(), MqttConnectionAdapter.class, "MQTT");
@@ -540,8 +540,8 @@ public class MqttCollector extends ConnectionBackedCollector implements Protocol
         MqttConfigurationContract.filter(topic);
         int count = topicRefCount.getOrDefault(topic, 0);
         if (mqttConnection == null) {
-            // Logical point binding is allowed before the wire connection exists.
-            // Only the adapter performs wire subscriptions once it has connected.
+            // 网络连接建立前允许绑定逻辑点位。
+            // 只有适配器在连接完成后才实际发起网络订阅。
             topicRefCount.put(topic, count + 1);
             return;
         }

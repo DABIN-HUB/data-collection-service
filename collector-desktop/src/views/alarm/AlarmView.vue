@@ -3,11 +3,11 @@
     <div class="section-heading">
       <div class="heading-title-line">
         <h1>告警历史中心</h1>
-        <span class="heading-online"><i></i>{{ alarmScopeText }} · {{ alarmHistoryCountText }} · 已确认 {{ alarmSummaryDisplay.acknowledged }}</span>
+        <span class="alarm-result-label">{{ alarmScopeText }} · {{ alarmHistoryCountText }} · 已确认 {{ alarmSummaryDisplay.acknowledged }}</span>
       </div>
       <div class="heading-actions">
-        <button type="button" :disabled="alarms.length === 0 || ackStatusLoading" @click="refreshAlarmAcknowledgements">确认状态批量查询</button>
-        <button type="button" :disabled="alarmQueryDisabled" @click="refreshAlarms">刷新告警历史</button>
+        <button type="button" :disabled="!canReadAck || ackStatusLoading || pendingAckIds.size > 0 || Boolean(ackTarget)" @click="refreshAlarmAcknowledgements">确认状态批量查询</button>
+        <button type="button" :disabled="loading || !ready" @click="loadAlarms(submittedAlarmQueryContext)">刷新告警历史</button>
       </div>
     </div>
 
@@ -17,8 +17,9 @@
         <div class="exact-toolbar-group exact-toolbar-filters">
           <label class="alarm-filter-field">
             <span>设备范围</span>
-          <select v-model="alarmDeviceId" @change="refreshAlarms">
+          <select v-model="alarmDeviceId" @change="applyAlarmField('deviceId')">
             <option value="">全部设备最近告警</option>
+            <option v-if="alarmDeviceId && !deviceStore.devices.some(device => device.normalizedId === alarmDeviceId)" :value="alarmDeviceId">{{ alarmDeviceId }}</option>
             <option v-for="device in deviceStore.devices" :key="device.normalizedId" :value="device.normalizedId">
               {{ device.displayName || device.normalizedId }}
             </option>
@@ -26,7 +27,7 @@
           </label>
           <label class="alarm-filter-field">
             <span>告警级别</span>
-          <select v-model="alarmLevelFilter" @change="refreshAlarms">
+          <select v-model="alarmLevelFilter" @change="applyAlarmField('level')">
             <option value="">全部级别</option>
             <option value="CRITICAL">严重</option>
             <option value="WARNING">警告</option>
@@ -35,31 +36,40 @@
           </label>
           <label class="alarm-filter-field">
             <span>时间范围</span>
-          <select v-model.number="alarmHours" @change="refreshAlarms">
+          <select v-model.number="alarmHours" @change="applyAlarmField('hours')">
+            <option v-if="![24, 72, 168].includes(alarmHours)" :value="alarmHours">最近 {{ alarmHours }} 小时</option>
             <option :value="24">最近 24 小时</option>
             <option :value="72">最近 3 天</option>
             <option :value="168">最近 7 天</option>
           </select>
           </label>
           <label class="alarm-filter-field alarm-keyword-field">
-            <span>点位或规则</span>
+            <span>在本次结果中查找</span>
           <input v-model="alarmKeyword" type="search" placeholder="点位编码或规则 ID" @keydown.enter="refreshAlarms" />
           </label>
           <label class="alarm-filter-field alarm-limit-field">
             <span>返回上限</span>
-          <input v-model.number="alarmLimit" type="number" min="10" max="500" step="10" />
+          <input v-model.number="alarmLimit" type="number" min="10" max="500" step="10" @keydown.enter="refreshAlarms" />
           </label>
           <button type="button" class="primary" :disabled="alarmQueryDisabled" @click="refreshAlarms">查询</button>
         </div>
       </div>
 
+      <div class="alarm-query-scope" role="status">
+        <strong v-if="alarmDraftText">{{ alarmDraftText }}</strong>
+        <span v-if="pendingAlarmQueryContext">正在查询：{{ describeAlarmScope(pendingAlarmQueryContext) }}</span>
+        <span v-else-if="error">未成功读取：{{ describeAlarmScope(submittedAlarmQueryContext) }}</span>
+        <span v-if="lastSuccessfulAlarmQueryContext">当前展示：{{ describeAlarmScope(lastSuccessfulAlarmQueryContext) }} · 返回 {{ alarmReturned }} 条，显示 {{ alarms.length }} 条</span>
+        <span v-else>尚无成功展示的告警历史</span>
+      </div>
+      <el-alert v-if="ackReceipt" :title="ackReceipt" type="success" :closable="false" />
       <el-alert v-if="alarmReadStatusText" :title="alarmReadStatusText" :type="alarmReadStatusType" :closable="false" />
       <el-alert v-if="ackStatusWarning" :title="ackStatusWarning" type="warning" :closable="false" />
 
       <div class="alarm-workspace">
       <div class="alarm-primary">
       <section class="exact-table-card alarm-ack-table">
-        <div class="alarm-records-head"><h2>告警历史记录</h2></div>
+        <div class="alarm-records-head"><h2>告警历史记录</h2><span v-if="alarmLastSuccessAt">上次读取成功 {{ formatTime(alarmLastSuccessAt) }}</span></div>
         <div v-if="alarms.length" class="alarm-table-scroll" tabindex="0" role="region" aria-label="告警历史记录，可横向和纵向滚动">
         <table>
           <thead>
@@ -71,12 +81,13 @@
               <th>规则/内容</th>
               <th>当前值</th>
               <th>确认状态</th>
+              <th>恢复状态</th>
               <th>确认信息</th>
               <th>操作</th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="alarm in alarms" :key="buildAlarmIdentity(alarm)">
+            <tr v-for="(alarm, index) in alarms" :key="`${buildAlarmIdentity(alarm)}-${index}`">
               <td>{{ alarmLevelText(alarm.level || alarm.alarmType) }}</td>
               <td>{{ formatTime(alarm.timestamp || alarm.occurTime) }}</td>
               <td>{{ alarm.deviceName || alarm.deviceId || '-' }}</td>
@@ -86,13 +97,14 @@
               <td>
                 <span class="status-badge" :class="alarmAckStatusClass(alarm)">{{ alarmAckStatusText(alarm) }}</span>
               </td>
+              <td>{{ (alarm.eventType || alarm.alarm_event_type || alarm.event_type) === 'ALARM_RECOVERED' ? '恢复事件' : '未核实' }}</td>
               <td>
                 <span class="alarm-ack-detail" :title="alarmAckDetailText(alarm)">{{ alarmAckDetailText(alarm) }}</span>
               </td>
               <td>
                 <div class="alarm-action-row">
-                  <button v-if="!alarm.acknowledged" type="button" :disabled="acknowledgingAlarmId === buildAlarmIdentity(alarm)" @click="openAlarmAcknowledgementDialog(alarm)">
-                    {{ acknowledgingAlarmId === buildAlarmIdentity(alarm) ? '确认中' : '确认告警' }}
+                  <button v-if="!alarm.acknowledged" type="button" :disabled="!canConfirmAlarm(alarm)" @click="openAlarmAcknowledgementDialog(alarm)">
+                    {{ pendingAckIds.has(buildAlarmIdentity(alarm)) ? '确认中' : '确认告警' }}
                   </button>
                   <button type="button" @click="locateAlarmLogs(alarm)">定位日志</button>
                   <button type="button" @click="diagnoseAlarmNetwork(alarm)">网络检测</button>
@@ -106,9 +118,9 @@
       </section>
       <section class="alarm-context-panel alarm-trace-panel">
         <div class="alarm-records-head"><h2>确认记录</h2><span>当前列表，不是操作历史</span></div>
-        <p class="alarm-context-note">确认不代表告警恢复。</p>
+        <p class="alarm-context-note">{{ alarmScopeText }} · 确认不代表告警恢复。</p>
         <div class="alarm-trace-list" tabindex="0" role="region" aria-label="当前列表的确认记录，可独立滚动">
-          <div v-for="alarm in alarms" :key="buildAlarmIdentity(alarm)" class="alarm-trace-row">
+          <div v-for="(alarm, index) in alarms" :key="`${buildAlarmIdentity(alarm)}-${index}`" class="alarm-trace-row">
             <strong :title="buildAlarmIdentity(alarm)">{{ alarm.deviceName || alarm.deviceId || '-' }} / {{ alarm.pointCode || alarm.pointId || '-' }}</strong>
             <span class="status-badge" :class="alarmAckStatusClass(alarm)">{{ alarmAckStatusText(alarm) }}</span>
             <p :title="alarmAckDetailText(alarm)">{{ alarmAckDetailText(alarm) }}</p>
@@ -131,8 +143,13 @@
         <section class="alarm-context-panel">
           <div class="alarm-records-head"><h2>读取上下文</h2></div>
           <dl class="alarm-context-list">
-            <div><dt>当前设备范围</dt><dd>{{ alarmScopeText }}</dd></div>
-            <div><dt>时间 / 上限</dt><dd>最近 {{ alarmHours }} 小时 / {{ alarmLimit }} 条</dd></div>
+            <div><dt>展示设备</dt><dd>{{ alarmScopeText }}</dd></div>
+            <template v-if="lastSuccessfulAlarmQueryContext">
+              <div><dt>级别</dt><dd>{{ lastSuccessfulAlarmQueryContext.level ? alarmLevelText(lastSuccessfulAlarmQueryContext.level) : '全部级别' }}</dd></div>
+              <div><dt>时间范围</dt><dd>{{ formatTime(alarmWindowStart) }} 至 {{ formatTime(alarmWindowEnd) }}</dd></div>
+              <div><dt>已查询上限</dt><dd>{{ lastSuccessfulAlarmQueryContext.limit }} 条</dd></div>
+              <div><dt>结果内查找</dt><dd>{{ lastSuccessfulAlarmQueryContext.keyword || '不限' }}</dd></div>
+            </template>
             <div><dt>历史读取</dt><dd>{{ alarmReadStatusText || (alarmLastSuccessAt === null ? '尚无成功读取' : '已取得历史记录') }}</dd></div>
             <div><dt>最后成功</dt><dd>{{ alarmLastSuccessAt === null ? '未知' : new Date(alarmLastSuccessAt).toLocaleString() }}</dd></div>
             <div><dt>确认状态读取</dt><dd>{{ ackStatusLoading ? '查询中' : ackStatusUnavailable ? '读取不完整' : ackStatusInitialized ? '已查询' : '尚未查询' }}</dd></div>
@@ -141,7 +158,7 @@
       </aside>
       </div>
 
-      <div v-if="alarmAckDialogVisible" class="alarm-ack-backdrop" role="dialog" aria-modal="true" aria-labelledby="alarmAckTitle" @click.self="closeAlarmAcknowledgementDialog">
+      <div v-if="ackTarget" class="alarm-ack-backdrop" role="dialog" aria-modal="true" aria-labelledby="alarmAckTitle" @click.self="closeAlarmAcknowledgementDialog" @keydown.esc="closeAlarmAcknowledgementDialog">
         <section class="alarm-ack-dialog">
           <div class="alarm-ack-dialog-head">
             <div>
@@ -149,16 +166,23 @@
             </div>
             <button type="button" @click="closeAlarmAcknowledgementDialog">关闭</button>
           </div>
-          <p class="alarm-ack-target">{{ selectedAlarmAckTarget }}</p>
+          <div class="alarm-ack-target">
+            <div>设备：{{ ackTarget.row.deviceName }}（{{ ackTarget.row.deviceId }}）</div>
+            <div>点位：{{ ackTarget.row.pointName || ackTarget.row.pointCode || '未提供' }} · {{ ackTarget.row.pointId || ackTarget.row.pointCode || '未提供' }}</div>
+            <div>告警：{{ ackTarget.row.ruleName || ackTarget.row.content || ackTarget.row.ruleId || '未提供' }} · {{ ackTarget.id }}</div>
+            <div>发生时间：{{ formatTime(ackTarget.row.timestamp) }}</div>
+            <div>原查询：{{ describeAlarmScope(ackTarget.context) }}</div>
+            <strong>仅记录确认，不代表告警恢复。</strong>
+          </div>
           <label for="alarmAckNoteInput">处理说明</label>
-          <textarea id="alarmAckNoteInput" v-model="alarmAckNote" maxlength="500" placeholder="填写确认原因或后续处理计划"></textarea>
+          <textarea id="alarmAckNoteInput" v-model="alarmAckNote" :disabled="pendingAckIds.has(ackTarget.id)" maxlength="500" placeholder="填写确认原因或后续处理计划"></textarea>
           <div class="alarm-ack-idempotency">
-            <span>幂等 key</span>
-            <code>{{ selectedAlarmAckIdempotencyKey }}</code>
+            <span>幂等标识</span>
+            <code>{{ buildAlarmAckPayload(alarmAckNote, ackTarget.id).idempotencyKey }}</code>
           </div>
           <div class="heading-actions">
-            <button type="button" :disabled="!selectedAlarmForAck || acknowledgingAlarmId === selectedAlarmAckId" class="primary" @click="submitAlarmAcknowledgement">
-              {{ acknowledgingAlarmId === selectedAlarmAckId ? '提交中' : '提交确认' }}
+            <button type="button" :disabled="!canConfirmAlarm(ackTarget.row)" class="primary" @click="submitAlarmAcknowledgement">
+              {{ pendingAckIds.has(ackTarget.id) ? '提交中' : '提交确认' }}
             </button>
           </div>
         </section>
@@ -168,10 +192,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useRoute, useRouter } from "vue-router";
 
+import { ApiRequestError } from "@/api/http";
 import { getDeviceAlarmHistory, getRecentAlarms } from "@/api/data.api";
 import { acknowledgeAlarm, queryAlarmAcknowledgements } from "@/api/ops.api";
 import {
@@ -182,6 +207,8 @@ import {
 import {
   buildAlarmAcknowledgementRefreshContext,
   buildAlarmQueryContext,
+  describeAlarmScope,
+  readAlarmResult,
   isSameAlarmAcknowledgementRefreshContext,
   isSameAlarmQueryContext,
   shouldDisableAlarmSubmit,
@@ -197,7 +224,7 @@ import {
   mergeAlarmAcknowledgementStates,
   normalizeAlarmAcknowledgementMap
 } from "@/features/alarm/utils/alarm-utils";
-import { buildAlarmHistoryQuery, normalizeAlarmHistoryRows, summarizeAlarmHistory } from "@/features/alarm/utils/alarm-history-utils";
+import { buildAlarmHistoryQuery, summarizeAlarmHistory } from "@/features/alarm/utils/alarm-history-utils";
 import { buildContextualReadStatus, hasLastGoodForContext, shouldClearLastGoodForRequest } from "@/features/request/utils/context-last-good";
 import { createLatestRequestOwner } from "@/features/request/utils/latest-request-owner";
 import { useAppStore } from "@/stores/app.store";
@@ -212,15 +239,29 @@ const router = useRouter();
 
 const alarms = ref<AlarmRow[]>([]);
 const alarmAcknowledgements = ref<Record<string, AlarmAcknowledgement>>({});
-const acknowledgingAlarmId = ref("");
-const alarmAckDialogVisible = ref(false);
+interface AlarmAckTarget {
+  id: string;
+  row: AlarmRow;
+  context: AlarmQueryContext;
+  generation: number;
+}
+const ackTarget = shallowRef<AlarmAckTarget | null>(null);
+const ackReceipt = ref("");
+const pendingAckIds = ref(new Set<string>());
 const alarmAckNote = ref("");
-const selectedAlarmForAck = ref<AlarmRow | null>(null);
+const ready = ref(false);
+let mounted = false;
+let queryGeneration = 0;
+let sessionGeneration = 0;
 const alarmDeviceId = ref("");
 const alarmLevelFilter = ref("");
 const alarmKeyword = ref("");
 const alarmHours = ref(24);
 const alarmLimit = ref(50);
+const submittedAlarmQueryContext = ref<AlarmQueryContext>(currentAlarmQueryContext());
+const alarmWindowStart = ref<number | null>(null);
+const alarmWindowEnd = ref<number | null>(null);
+const alarmReturned = ref(0);
 const loading = ref(false);
 const ackStatusLoading = ref(false);
 const ackStatusUnavailable = ref(false);
@@ -235,99 +276,116 @@ const alarmQueryOwner = createLatestRequestOwner(isSameAlarmQueryContext);
 const alarmAckRefreshOwner = createLatestRequestOwner(isSameAlarmAcknowledgementRefreshContext);
 
 const alarmHistorySummary = computed(() => summarizeAlarmHistory(alarms.value));
-const hasAlarmLastGoodForCurrentContext = computed(() => hasLastGoodForContext(lastSuccessfulAlarmQueryContext.value, currentAlarmQueryContext(), isSameAlarmQueryContext));
+const hasAlarmLastGoodForCurrentContext = computed(() => hasLastGoodForContext(lastSuccessfulAlarmQueryContext.value, submittedAlarmQueryContext.value, isSameAlarmQueryContext));
 const alarmSummaryDisplay = computed(() => {
   const summary = buildAlarmSummaryDisplay(alarmHistorySummary.value, {
     ackStatusUnavailable: ackStatusUnavailable.value,
     ackStatusInitialized: ackStatusInitialized.value
   });
-  if (hasAlarmLastGoodForCurrentContext.value) {
+  if (lastSuccessfulAlarmQueryContext.value) {
     return summary;
   }
   return {
     ...summary,
     total: "—",
     active: "—",
+    acknowledged: "—",
     critical: "—",
     warning: "—"
   };
 });
 const alarmHistoryCountText = computed(() => alarmSummaryDisplay.value.total === "—" ? "数量未知" : `${alarmSummaryDisplay.value.total} 条`);
-const alarmScopeText = computed(() => alarmDeviceId.value ? `设备 ${deviceNameOf(alarmDeviceId.value)}` : "全部设备最近告警");
-const selectedAlarmAckId = computed(() => selectedAlarmForAck.value ? buildAlarmIdentity(selectedAlarmForAck.value) : "");
-const selectedAlarmAckTarget = computed(() => selectedAlarmForAck.value ? `${selectedAlarmForAck.value.deviceName || selectedAlarmForAck.value.deviceId || "-"} / ${selectedAlarmForAck.value.pointName || selectedAlarmForAck.value.pointCode || selectedAlarmForAck.value.pointId || "-"}` : "-");
-const selectedAlarmAckIdempotencyKey = computed(() => selectedAlarmAckId.value ? buildAlarmAckPayload(alarmAckNote.value, selectedAlarmAckId.value).idempotencyKey : "-");
-const alarmQueryDisabled = computed(() => shouldDisableAlarmSubmit(
-  loading.value,
-  pendingAlarmQueryContext.value,
-  currentAlarmQueryContext()
+const alarmScopeText = computed(() => {
+  const context = lastSuccessfulAlarmQueryContext.value;
+  if (!context) return "尚无成功记录";
+  if (!context.deviceId) return "全部设备";
+  const name = deviceNameOf(context.deviceId);
+  return name === context.deviceId ? context.deviceId : `${name}（${context.deviceId}）`;
+});
+const validLimit = computed(() => Number.isInteger(alarmLimit.value) && alarmLimit.value >= 10 && alarmLimit.value <= 500);
+const alarmDraftText = computed(() => {
+  const submitted = submittedAlarmQueryContext.value;
+  const fields = [];
+  if (alarmKeyword.value.trim() !== submitted.keyword) fields.push(alarmKeyword.value.trim() ? `查找“${alarmKeyword.value.trim()}”` : "清空查找条件");
+  if (!validLimit.value) fields.push("返回上限须为 10 至 500 的整数");
+  else if (alarmLimit.value !== submitted.limit) fields.push(`返回上限 ${alarmLimit.value}`);
+  return fields.length ? `${fields.join("、")} 尚未提交，点击查询应用` : "";
+});
+const alarmQueryDisabled = computed(() => !ready.value || !validLimit.value || shouldDisableAlarmSubmit(
+  loading.value, pendingAlarmQueryContext.value, currentAlarmQueryContext()
 ));
+const canReadAck = computed(() => !loading.value && hasAlarmLastGoodForCurrentContext.value && alarms.value.length > 0);
 const alarmReadStatusText = computed(() => buildContextualReadStatus({
   loading: loading.value,
   error: error.value,
   lastSuccessfulContext: lastSuccessfulAlarmQueryContext.value,
-  currentContext: currentAlarmQueryContext(),
+  currentContext: submittedAlarmQueryContext.value,
   isSameContext: isSameAlarmQueryContext,
-  loadingText: "告警历史加载中...",
+  loadingText: lastSuccessfulAlarmQueryContext.value ? "正在查询新范围，仍展示原范围结果" : "正在加载告警历史",
   refreshingText: "告警历史刷新中 · 当前显示上次成功数据",
   staleText: "告警历史刷新失败 · 显示上次数据",
   initialErrorPrefix: "告警历史加载失败",
   lastSuccessAt: alarmLastSuccessAt.value
 }));
-const alarmReadStatusType = computed(() => error.value && hasAlarmLastGoodForCurrentContext.value ? "warning" : "error");
-const alarmEmptyText = computed(() => error.value ? error.value : "暂无符合条件的告警历史");
+const alarmReadStatusType = computed(() => loading.value ? "info" : hasAlarmLastGoodForCurrentContext.value ? "warning" : "error");
+const alarmEmptyText = computed(() => {
+  if (!lastSuccessfulAlarmQueryContext.value) return error.value || (loading.value ? "告警历史读取中" : "尚未读取告警历史");
+  return alarmReturned.value ? "本次返回的告警中未找到匹配的点位编码或规则 ID" : "上次成功查询未返回告警历史";
+});
 
-async function loadAlarms() {
-  const requestContext = currentAlarmQueryContext();
+function clearAlarmResult() {
+  alarms.value = [];
+  alarmAcknowledgements.value = {};
+  lastSuccessfulAlarmQueryContext.value = null;
+  alarmLastSuccessAt.value = null;
+  alarmWindowStart.value = null;
+  alarmWindowEnd.value = null;
+  alarmReturned.value = 0;
+  ackStatusUnavailable.value = false;
+  ackStatusWarning.value = "";
+  ackStatusInitialized.value = false;
+}
+
+async function loadAlarms(input: AlarmQueryContext) {
+  const requestContext = buildAlarmQueryContext(input);
+  if (!isSameAlarmQueryContext(submittedAlarmQueryContext.value, requestContext)) ackReceipt.value = "";
+  submittedAlarmQueryContext.value = requestContext;
+  if (!mounted || !ready.value) return;
   const ticket = alarmQueryOwner.begin(requestContext);
-  const canPreserveLastGood = hasLastGoodForContext(lastSuccessfulAlarmQueryContext.value, requestContext, isSameAlarmQueryContext);
+  queryGeneration++;
+  closeAlarmAcknowledgementDialog();
   alarmAckRefreshOwner.invalidate();
-  if (shouldClearLastGoodForRequest(lastSuccessfulAlarmQueryContext.value, requestContext, isSameAlarmQueryContext)) {
-    alarms.value = [];
-    alarmAcknowledgements.value = {};
-    lastSuccessfulAlarmQueryContext.value = null;
-    alarmLastSuccessAt.value = null;
-    ackStatusUnavailable.value = false;
-    ackStatusWarning.value = "";
-    ackStatusInitialized.value = false;
-  }
-  loading.value = true;
   ackStatusLoading.value = false;
+  loading.value = true;
   error.value = "";
   pendingAlarmQueryContext.value = requestContext;
   try {
-    const params = buildAlarmHistoryQuery(requestContext);
-    const response = requestContext.deviceId ? await getDeviceAlarmHistory(requestContext.deviceId, params) : await getRecentAlarms(params);
-    const rows = normalizeAlarmHistoryRows(response);
-    if (!alarmQueryOwner.canCommit(ticket, currentAlarmQueryContext())) {
-      return;
-    }
-    if (!rows.length) {
-      alarms.value = [];
-      alarmAcknowledgements.value = {};
-      ackStatusUnavailable.value = false;
-      ackStatusWarning.value = "";
-      ackStatusInitialized.value = true;
-      lastSuccessfulAlarmQueryContext.value = requestContext;
-      alarmLastSuccessAt.value = Date.now();
-      return;
-    }
-    alarms.value = mergeAlarmAcknowledgementStates(rows, alarmAcknowledgements.value);
+    // 点位编码、规则 ID 在后端是两个精确条件；通用关键词只匹配本次返回的记录。
+    const { level, hours, limit, deviceId } = requestContext;
+    const params = buildAlarmHistoryQuery({ level, hours, limit });
+    const response = deviceId ? await getDeviceAlarmHistory(deviceId, params) : await getRecentAlarms(params);
+    if (!alarmQueryOwner.canCommit(ticket, submittedAlarmQueryContext.value)) return;
+    const result = readAlarmResult(response, requestContext);
+    const prior: Record<string, AlarmAcknowledgement> = hasAlarmLastGoodForCurrentContext.value ? alarmAcknowledgements.value : {};
+    const ids = buildAlarmAcknowledgementRefreshContext(result.rows).alarmIds;
+    alarmAcknowledgements.value = Object.fromEntries(ids.filter(id => Object.hasOwn(prior, id)).map(id => [id, prior[id]]));
+    alarms.value = mergeAlarmAcknowledgementStates(result.rows, alarmAcknowledgements.value);
+    alarmReturned.value = result.returned;
     lastSuccessfulAlarmQueryContext.value = requestContext;
+    alarmWindowStart.value = Number(params.startTs);
+    alarmWindowEnd.value = Number(params.endTs);
     alarmLastSuccessAt.value = Date.now();
-    void refreshAlarmAcknowledgementsInternal("automatic", [...alarms.value]);
+    ackStatusUnavailable.value = false;
+    ackStatusWarning.value = "";
+    ackStatusInitialized.value = !alarms.value.length;
+    if (alarms.value.length) void refreshAlarmAcknowledgementsInternal("automatic", [...alarms.value]);
   } catch (caught) {
-    if (!alarmQueryOwner.canCommit(ticket, currentAlarmQueryContext())) {
-      return;
+    if (!alarmQueryOwner.canCommit(ticket, submittedAlarmQueryContext.value)) return;
+    const denied = caught instanceof ApiRequestError && (caught.httpStatus === 401 || caught.httpStatus === 403);
+    if (denied || shouldClearLastGoodForRequest(lastSuccessfulAlarmQueryContext.value, requestContext, isSameAlarmQueryContext)) {
+      clearAlarmResult();
     }
-    if (!canPreserveLastGood) {
-      alarmAcknowledgements.value = {};
-      alarms.value = [];
-      ackStatusUnavailable.value = false;
-      ackStatusWarning.value = "";
-      ackStatusInitialized.value = false;
-    }
-    error.value = buildAlarmHistoryErrorMessage(caught);
+    error.value = denied ? "无权读取告警历史" : buildAlarmHistoryErrorMessage(caught);
   } finally {
     if (alarmQueryOwner.isLatest(ticket)) {
       loading.value = false;
@@ -336,67 +394,97 @@ async function loadAlarms() {
   }
 }
 
+function applyAlarmField(field: "deviceId" | "level" | "hours") {
+  void loadAlarms({ ...submittedAlarmQueryContext.value, [field]: currentAlarmQueryContext()[field] });
+}
+
 function refreshAlarms() {
-  void loadAlarms();
+  if (!alarmQueryDisabled.value) void loadAlarms(currentAlarmQueryContext());
 }
 
 async function fetchAlarmAcknowledgements(rows: AlarmRow[]): Promise<Record<string, AlarmAcknowledgement>> {
   const { alarmIds } = buildAlarmAcknowledgementRefreshContext(rows);
-  return alarmIds.length ? normalizeAlarmAcknowledgementMap(await queryAlarmAcknowledgements(alarmIds)) : {};
+  const response = await queryAlarmAcknowledgements(alarmIds);
+  const records = normalizeAlarmAcknowledgementMap(response);
+  const requested = new Set(alarmIds);
+  if (!response || Array.isArray(response) || typeof response !== "object"
+    || Object.keys(response).some(id => !requested.has(id) || !Object.hasOwn(records, id))) {
+    throw new Error("确认状态返回的告警标识不匹配");
+  }
+  return records;
 }
 
 async function refreshAlarmAcknowledgements() {
-  if (!alarms.value.length) {
-    ElMessage.warning("当前没有可查询确认状态的告警");
-    return;
-  }
+  if (!canReadAck.value || ackStatusLoading.value || pendingAckIds.value.size || ackTarget.value) return;
   await refreshAlarmAcknowledgementsInternal("manual", [...alarms.value]);
 }
 
-function openAlarmAcknowledgementDialog(alarm: AlarmRow) {
-  const alarmId = buildAlarmIdentity(alarm);
-  if (!alarmId || alarm.acknowledged) {
-    return;
+const uniqueAlarms = computed(() => {
+  const rows = new Map<string, AlarmRow | null>();
+  for (const alarm of alarms.value) {
+    const id = buildAlarmIdentity(alarm);
+    rows.set(id, rows.has(id) ? null : alarm);
   }
-  selectedAlarmForAck.value = alarm;
+  return rows;
+});
+
+function canConfirmAlarm(alarm: AlarmRow) {
+  const id = buildAlarmIdentity(alarm);
+  return canReadAck.value && !ackStatusLoading.value && !alarm.acknowledged && Boolean(alarm.deviceId)
+    && !pendingAckIds.value.has(id) && uniqueAlarms.value.get(id) === alarm;
+}
+
+function openAlarmAcknowledgementDialog(alarm: AlarmRow) {
+  const context = lastSuccessfulAlarmQueryContext.value;
+  if (!context || !canConfirmAlarm(alarm)) return;
+  ackTarget.value = { id: buildAlarmIdentity(alarm), row: alarm, context: { ...context }, generation: queryGeneration };
   alarmAckNote.value = "";
-  alarmAckDialogVisible.value = true;
 }
 
 function closeAlarmAcknowledgementDialog() {
-  alarmAckDialogVisible.value = false;
-  selectedAlarmForAck.value = null;
+  ackTarget.value = null;
   alarmAckNote.value = "";
 }
 
+function matchesAckTarget(target: AlarmAckTarget) {
+  return target.generation === queryGeneration && isSameAlarmQueryContext(target.context, lastSuccessfulAlarmQueryContext.value)
+    && isSameAlarmQueryContext(target.context, submittedAlarmQueryContext.value)
+    && uniqueAlarms.value.get(target.id) === target.row;
+}
+
 async function submitAlarmAcknowledgement() {
-  const alarm = selectedAlarmForAck.value;
-  if (!alarm) {
-    return;
-  }
-  const alarmId = buildAlarmIdentity(alarm);
-  const targetQueryContext = currentAlarmQueryContext();
-  acknowledgingAlarmId.value = alarmId;
-  alarmAckRefreshOwner.invalidate();
-  ackStatusLoading.value = false;
+  const target = ackTarget.value;
+  if (!target || !matchesAckTarget(target) || !canConfirmAlarm(target.row)) return;
+  const { id, row, context } = target;
+  const session = sessionGeneration;
+  const payload = buildAlarmAckPayload(alarmAckNote.value, id);
+  const label = `设备 ${row.deviceId} · 告警 ${id}`;
+  pendingAckIds.value.add(id);
   try {
-    const acknowledgement = await acknowledgeAlarm(alarmId, buildAlarmAckPayload(alarmAckNote.value, alarmId));
-    if (isSameAlarmQueryContext(targetQueryContext, currentAlarmQueryContext())) {
-      alarmAcknowledgements.value = { ...alarmAcknowledgements.value, [alarmId]: acknowledgement };
-      alarms.value = applyAlarmAcknowledgement(alarms.value, alarmId, acknowledgement);
+    const acknowledgement = await acknowledgeAlarm(id, payload);
+    if (!mounted || session !== sessionGeneration) return;
+    if (acknowledgement?.alarmId !== id) throw new Error("确认回执不匹配");
+    const receipt = `${label} 已确认，不代表告警恢复`;
+    if (!matchesAckTarget(target)) {
+      ElMessage.success(receipt);
+      return;
     }
-    closeAlarmAcknowledgementDialog();
-    ElMessage.success("告警已确认");
-  } catch (caught) {
-    ElMessage.error(caught instanceof Error ? caught.message : "告警确认失败");
+    alarmAcknowledgements.value = { ...alarmAcknowledgements.value, [id]: acknowledgement };
+    alarms.value = applyAlarmAcknowledgement(alarms.value, id, acknowledgement);
+    ackReceipt.value = receipt;
+    if (ackTarget.value === target) closeAlarmAcknowledgementDialog();
+    // 回执已生效，后续读取独立处理失败；不要用新草稿刷新，也不要打断另一行操作。
+    if (!ackTarget.value && pendingAckIds.value.size === 1) void loadAlarms(context);
+  } catch {
+    if (mounted && session === sessionGeneration) ElMessage.error(`${label} 未取得有效确认回执，请查询确认状态`);
   } finally {
-    acknowledgingAlarmId.value = "";
+    if (mounted && session === sessionGeneration) pendingAckIds.value.delete(id);
   }
 }
 
 function locateAlarmLogs(alarm: AlarmRow) {
   const target = buildAlarmTroubleshootTarget(alarm);
-  router.push({ path: "/log", query: { deviceId: target.deviceId || undefined, keyword: target.logKeyword || undefined } }).catch(() => undefined);
+  router.push({ path: "/log", query: { deviceId: target.deviceId || undefined, keyword: alarm.pointCode || alarm.pointId || undefined } }).catch(() => undefined);
   ElMessage.info("已按告警信息填充日志搜索条件");
 }
 
@@ -419,33 +507,14 @@ function diagnoseAlarmNetwork(alarm: AlarmRow) {
 }
 
 function applyRouteQuery() {
-  const nextDeviceId = normalizeRouteQuery(route.query.deviceId);
-  const nextLevel = normalizeRouteQuery(route.query.level);
-  const nextKeyword = normalizeRouteQuery(route.query.keyword || route.query.pointCode || route.query.ruleId);
-  const nextHours = Number(normalizeRouteQuery(route.query.hours));
-  const nextLimit = Number(normalizeRouteQuery(route.query.limit));
-  let changed = false;
-  if (alarmDeviceId.value !== nextDeviceId) {
-    alarmDeviceId.value = nextDeviceId;
-    changed = true;
-  }
-  if (alarmLevelFilter.value !== nextLevel) {
-    alarmLevelFilter.value = nextLevel;
-    changed = true;
-  }
-  if (alarmKeyword.value !== nextKeyword) {
-    alarmKeyword.value = nextKeyword;
-    changed = true;
-  }
-  if (Number.isFinite(nextHours) && nextHours > 0 && alarmHours.value !== nextHours) {
-    alarmHours.value = Math.trunc(nextHours);
-    changed = true;
-  }
-  if (Number.isFinite(nextLimit) && nextLimit > 0 && alarmLimit.value !== nextLimit) {
-    alarmLimit.value = Math.trunc(nextLimit);
-    changed = true;
-  }
-  return changed;
+  alarmDeviceId.value = normalizeRouteQuery(route.query.deviceId);
+  alarmLevelFilter.value = normalizeRouteQuery(route.query.level);
+  alarmKeyword.value = normalizeRouteQuery(route.query.keyword || route.query.pointCode || route.query.ruleId);
+  const hours = Number(normalizeRouteQuery(route.query.hours));
+  const limit = Number(normalizeRouteQuery(route.query.limit));
+  alarmHours.value = Number.isSafeInteger(hours) && hours > 0 ? hours : 24;
+  alarmLimit.value = Number.isInteger(limit) && limit >= 10 && limit <= 500 ? limit : 50;
+  void loadAlarms(currentAlarmQueryContext());
 }
 
 function deviceNameOf(deviceId: string): string {
@@ -490,7 +559,7 @@ async function refreshAlarmAcknowledgementsInternal(
     if (!alarmAckRefreshOwner.canCommit(ticket, currentAlarmAcknowledgementRefreshContext())) {
       return;
     }
-    alarmAcknowledgements.value = acknowledgements;
+    alarmAcknowledgements.value = { ...alarmAcknowledgements.value, ...acknowledgements };
     alarms.value = mergeAlarmAcknowledgementStates(alarms.value, acknowledgements);
     ackStatusUnavailable.value = false;
     ackStatusWarning.value = "";
@@ -498,7 +567,7 @@ async function refreshAlarmAcknowledgementsInternal(
     if (source === "manual") {
       ElMessage.success("确认状态批量查询完成");
     }
-  } catch (caught) {
+  } catch {
     if (!alarmAckRefreshOwner.canCommit(ticket, currentAlarmAcknowledgementRefreshContext())) {
       return;
     }
@@ -506,7 +575,7 @@ async function refreshAlarmAcknowledgementsInternal(
     ackStatusWarning.value = buildAckStatusWarning();
     ackStatusInitialized.value = false;
     if (source === "manual") {
-      ElMessage.warning(caught instanceof Error ? caught.message : "确认状态批量查询失败");
+      ElMessage.warning("确认状态批量查询失败");
     }
   } finally {
     if (alarmAckRefreshOwner.isLatest(ticket)) {
@@ -516,8 +585,8 @@ async function refreshAlarmAcknowledgementsInternal(
 }
 
 function buildAlarmHistoryErrorMessage(caught: unknown): string {
-  const detail = caught instanceof Error ? caught.message : String(caught || "").trim();
-  return detail ? `告警历史加载失败：${detail}` : "告警历史加载失败";
+  if (caught instanceof ApiRequestError) return "请检查连接和访问权限";
+  return caught instanceof Error && caught.message ? caught.message : "未能取得告警历史";
 }
 
 function normalizeRouteQuery(value: unknown): string {
@@ -536,29 +605,48 @@ function formatTime(value: unknown): string {
 }
 
 async function initializeAlarmView() {
-  await appStore.initialize();
-  applyRouteQuery();
-  await deviceStore.refresh();
-  await loadAlarms();
+  try {
+    await appStore.initialize();
+    if (!mounted) return;
+    await deviceStore.refresh();
+    if (!mounted) return;
+    ready.value = true;
+    void loadAlarms(submittedAlarmQueryContext.value);
+  } catch {
+    if (mounted) error.value = "初始化告警查询失败，请重新进入页面";
+  }
+}
+
+function invalidateAlarmView() {
+  sessionGeneration++;
+  alarmQueryOwner.invalidate();
+  alarmAckRefreshOwner.invalidate();
+  closeAlarmAcknowledgementDialog();
+  clearAlarmResult();
+  pendingAckIds.value.clear();
+  ackReceipt.value = "";
+  loading.value = false;
+  ackStatusLoading.value = false;
+  pendingAlarmQueryContext.value = null;
+  error.value = "";
 }
 
 onMounted(() => {
+  mounted = true;
+  applyRouteQuery();
   void initializeAlarmView();
 });
 
 onBeforeUnmount(() => {
-  loading.value = false;
-  ackStatusLoading.value = false;
-  pendingAlarmQueryContext.value = null;
-  alarmQueryOwner.invalidate();
-  alarmAckRefreshOwner.invalidate();
+  mounted = false;
+  invalidateAlarmView();
 });
 
-watch(() => [route.query.deviceId, route.query.level, route.query.keyword, route.query.pointCode, route.query.ruleId, route.query.hours, route.query.limit], () => {
-  if (applyRouteQuery()) {
-    void loadAlarms();
-  }
-});
+watch([() => appStore.serverUrl, () => appStore.token, () => appStore.hasCredential], invalidateAlarmView, { flush: "sync" });
+watch(() => route.fullPath, () => {
+  if (mounted && route.path === "/alarm") applyRouteQuery();
+  else invalidateAlarmView();
+}, { flush: "sync" });
 
 function currentAlarmQueryContext() {
   return buildAlarmQueryContext({
@@ -604,10 +692,24 @@ function currentAlarmAcknowledgementRefreshContext() {
 .alarm-view .heading-title-line,
 .alarm-view .heading-actions { flex-wrap: wrap; }
 
-.alarm-view .heading-online {
+.alarm-view .alarm-result-label {
+  color: var(--console-text-secondary);
+  overflow-wrap: anywhere;
   font-size: 12px;
   font-weight: 600;
 }
+
+.alarm-query-scope {
+  display: grid;
+  gap: 4px;
+  padding: 0 14px;
+  color: var(--console-text-secondary);
+  font-size: var(--app-font-size-secondary);
+  overflow-wrap: anywhere;
+}
+
+.alarm-query-scope strong,
+.alarm-ack-target strong { color: var(--console-warning); }
 
 .alarm-view .exact-page-body {
   min-height: auto;
@@ -784,7 +886,7 @@ function currentAlarmAcknowledgementRefreshContext() {
   text-align: center;
 }
 
-.alarm-view .alarm-ack-table td:nth-child(8) {
+.alarm-view .alarm-ack-table td:nth-child(9) {
   min-width: 220px;
 }
 

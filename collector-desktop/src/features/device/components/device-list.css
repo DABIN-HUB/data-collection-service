@@ -10,7 +10,7 @@
   --device-green: var(--console-success-text);
   --device-amber: var(--console-warning-text);
   --device-red: var(--console-danger-text);
-  --device-columns: minmax(180px, 1.1fr) minmax(175px, 1.1fr) minmax(160px, 1fr) minmax(175px, 1fr) 150px;
+  --device-columns: minmax(180px, 1.1fr) minmax(175px, 1.1fr) minmax(160px, 1fr) minmax(175px, 1fr) 218px;
   display: flex;
   min-width: 0;
   min-height: 0;
@@ -148,7 +148,7 @@
 .device-list-view select.device-protocol-filter:focus-visible,
 .device-list-view select.device-status-filter:focus-visible,
 .device-list-view .device-pagination select:focus-visible,
-.device-action-menu button.device-menu-item:focus-visible {
+.device-list-heading h2:focus {
   outline: 2px solid var(--console-input-border-focus);
   outline-offset: 3px;
 }
@@ -158,8 +158,7 @@
   outline-offset: -3px;
 }
 
-.device-list-view button.device-button > svg,
-.device-action-menu button.device-menu-item > svg {
+.device-list-view button.device-button > svg {
   flex: none;
 }
 
@@ -373,19 +372,16 @@
   scrollbar-color: var(--console-scrollbar-thumb) var(--console-bg-soft);
 }
 
-.device-register-body::-webkit-scrollbar,
-.device-action-menu::-webkit-scrollbar {
+.device-register-body::-webkit-scrollbar {
   width: 7px;
   height: 7px;
 }
 
-.device-register-body::-webkit-scrollbar-track,
-.device-action-menu::-webkit-scrollbar-track {
+.device-register-body::-webkit-scrollbar-track {
   background: var(--console-bg-soft);
 }
 
-.device-register-body::-webkit-scrollbar-thumb,
-.device-action-menu::-webkit-scrollbar-thumb {
+.device-register-body::-webkit-scrollbar-thumb {
   border: 0;
   border-radius: 5px;
   background: var(--console-scrollbar-thumb);
@@ -574,12 +570,12 @@
 
 .exact-page.device-list-view .device-actions button.device-button {
   min-height: var(--app-control-height);
-  padding: 0 12px;
+  padding: 0 8px;
   font-size: var(--app-font-size-body);
 }
 
-.exact-page.device-list-view .device-actions button.device-button.device-more {
-  padding: 0 8px;
+.device-action-id {
+  display: none;
 }
 
 .device-row-notice {
@@ -811,94 +807,6 @@
   display: none;
 }
 
-/* Teleport 只改变 DOM 位置；内容仍带本页 scope，不能依赖页面根祖先。外壳由 popper-style 管理。 */
-.device-action-menu {
-  width: 100%;
-  min-width: 0;
-  max-height: calc(100vh - 32px);
-  overflow: auto;
-  color: var(--console-text-primary);
-  font: 13px/1.55 var(--app-font-family);
-  scrollbar-color: var(--console-scrollbar-thumb) var(--console-bg-soft);
-}
-
-.device-menu-title {
-  padding: 7px 8px 8px;
-  color: var(--console-text-primary);
-  border-bottom: 1px solid var(--console-border-soft);
-  font-size: 12px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-
-.device-menu-group {
-  padding: 6px 0 5px;
-}
-
-.device-menu-group + .device-menu-group {
-  border-top: 1px solid var(--console-border-soft);
-}
-
-.device-menu-group-label {
-  display: block;
-  padding: 0 8px 4px;
-  color: var(--console-text-muted);
-  font-size: 11px;
-}
-
-.device-action-menu button.device-menu-item {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  min-height: 31px;
-  padding: 0 9px;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 7px;
-  color: var(--console-text-primary);
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  font: inherit;
-  font-size: 12px;
-  font-weight: 400;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.device-action-menu button.device-menu-item:not(:disabled):hover {
-  background: var(--console-bg-soft);
-}
-
-.device-action-menu button.device-menu-item.is-danger {
-  color: var(--console-danger-text);
-}
-
-.device-action-menu button.device-menu-item:disabled {
-  color: var(--console-text-muted);
-  border: none;
-  background: transparent;
-  cursor: not-allowed;
-  opacity: 1;
-}
-
-.device-menu-hint {
-  margin-left: auto;
-  color: var(--console-text-muted);
-  font-size: 10.5px;
-}
-
-.device-menu-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 2px;
-}
-
-.device-menu-grid .device-menu-hint {
-  display: none;
-}
-
 @media (max-width: 1440px) {
   .exact-page.device-list-view {
     padding: 20px 22px 16px;
@@ -1059,7 +967,7 @@
 .device-view-table .device-register-head,
 .device-view-table .device-row,
 .device-view-table .device-skeleton-row {
-  min-width: 940px;
+  min-width: 1004px;
   grid-template-columns: var(--device-columns);
 }
 
@@ -1099,6 +1007,16 @@
 }
 
 .device-view-table .device-row.is-selected .device-actions {
+  background: linear-gradient(var(--app-color-info-soft), var(--app-color-info-soft)), var(--device-surface);
+}
+
+.exact-page.device-list-view .device-actions button.device-button:is(:disabled, [aria-disabled="true"]) {
+  color: var(--device-muted);
+  cursor: not-allowed;
+}
+
+.exact-page.device-list-view .device-actions button.device-more[aria-expanded="true"] {
+  color: var(--console-info-text);
   background: var(--app-color-info-soft);
 }
 
@@ -1141,9 +1059,9 @@
 }
 
 .device-view-cards .device-row.is-selected {
-  border-color: color-mix(in srgb, var(--console-info-text) 25%, var(--console-border));
+  border-color: color-mix(in srgb, var(--console-info-text) 45%, var(--console-border));
   background: var(--device-surface);
-  box-shadow: none;
+  box-shadow: inset 3px 0 var(--console-primary-hover);
 }
 
 .device-card-heading {
@@ -1230,15 +1148,16 @@
   grid-column: 1 / -1;
 }
 
-/* 只覆盖本页的 Teleport 外壳，保留 script 中原确认配置的字节。 */
-:global(.el-popper:has(.device-action-menu)) {
-  color: var(--console-text-primary);
-  border-color: var(--console-border-soft);
-  background: var(--console-panel);
-  box-shadow: var(--console-overlay-shadow);
-}
-
 @media (max-width: 1280px) {
+  .device-action-id {
+    display: block;
+    flex-basis: 100%;
+    color: var(--device-muted);
+    font-size: var(--app-font-size-secondary);
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
   .device-view-cards .device-register-body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

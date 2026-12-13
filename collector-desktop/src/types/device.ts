@@ -41,6 +41,8 @@ export interface DeviceRuntimeSnapshot {
   reconnecting?: boolean;
   reconnectNextRetryAt?: number;
   startedAt?: number;
+  /** 服务进程启动时间，不是设备本次启动时间；旧服务可能没有此字段。 */
+  runtimeStartedAt?: number;
   generation?: number;
   lastSuccessfulCollectionAt?: number;
   consecutiveFailures?: number;
@@ -116,6 +118,7 @@ export interface DeviceStatusResponse {
 }
 
 export interface ConfigDeviceListResponse {
+  remoteStatus?: "AVAILABLE" | "COMMIT_PENDING" | "UNAVAILABLE";
   devices?: DeviceInfo[];
   count?: number;
 }

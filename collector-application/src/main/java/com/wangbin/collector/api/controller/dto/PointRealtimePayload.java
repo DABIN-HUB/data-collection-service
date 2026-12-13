@@ -300,7 +300,7 @@ public class PointRealtimePayload {
     private Object lastUpdateTime;
 
     /**
-     * 实时状态：GOOD、COLLECT_ERROR、PROCESS_ERROR、DISCONNECTED、NO_VALUE、STALE 或 UNASSESSED。
+     * 实时状态：正常、采集错误、处理错误、连接中断、无值、数据过期或未评估。
      */
     private String realtimeStatus;
 

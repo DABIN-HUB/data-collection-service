@@ -1,5 +1,5 @@
 <template>
-  <section class="exact-page device-list-view">
+  <section class="exact-page device-list-view" @scroll.self="closeDeviceMenu()">
     <header class="device-page-heading">
       <div class="device-title-block">
         <div class="device-title-line">
@@ -25,7 +25,7 @@
 
     <div class="device-toolbar">
       <div class="device-list-heading">
-        <h2>设备清单</h2>
+        <h2 ref="deviceListTitle" tabindex="-1">设备清单</h2>
         <span class="device-unknown-count">未知 / 过期：{{ deviceUnknownSummary }}</span>
       </div>
       <div class="device-filters">
@@ -62,7 +62,7 @@
       <DeviceListIcon name="alert" /><span>{{ deviceErrorMessage }}</span>
     </div>
     <div class="device-register" :class="`device-view-${deviceView}`" :role="deviceView === 'table' ? 'table' : undefined" aria-label="设备清单">
-      <div ref="deviceListBody" class="device-register-body" :role="deviceView === 'table' ? 'rowgroup' : undefined" @scroll="closeDeviceMenu">
+      <div ref="deviceListBody" class="device-register-body" :role="deviceView === 'table' ? 'rowgroup' : undefined" @scroll="closeDeviceMenu()">
         <div v-if="deviceView === 'table'" class="device-register-head" role="row">
           <span role="columnheader">设备身份 / 来源</span><span role="columnheader">连接与采集</span><span role="columnheader">运行阶段 / 通信状态</span><span role="columnheader">采集健康 / 有效样本</span><span role="columnheader">操作</span>
         </div>
@@ -80,18 +80,18 @@
           <p v-if="!deviceStore.error && hasDeviceFilters">请调整上方关键词、协议或状态筛选。</p>
         </div>
         <article
-          v-for="device in visibleDevices"
-          :key="device.normalizedId"
+          v-for="{ device, target, key, reason } in visibleRows"
+          :key="key"
           class="device-row"
-          :class="{ 'is-selected': deviceStore.selectedDeviceId === device.normalizedId }"
+          :class="{ 'is-selected': !reason && deviceStore.selectedDeviceId === target.id }"
           :role="deviceView === 'table' ? 'row' : undefined"
-          :data-device-id="device.normalizedId"
-          :aria-label="`选择设备 ${device.displayName || device.normalizedId}`"
-          :aria-current="deviceStore.selectedDeviceId === device.normalizedId ? 'true' : undefined"
+          :data-device-id="target.id"
+          :aria-label="`${target.name}（${target.id}）${reason || '，按回车选择设备'}`"
+          :aria-current="!reason && deviceStore.selectedDeviceId === target.id ? 'true' : undefined"
           tabindex="0"
-          @click="selectDevice(device.normalizedId)"
-          @keydown.enter.self.prevent="selectDevice(device.normalizedId)"
-          @keydown.space.self.prevent="selectDevice(device.normalizedId)"
+          @click="runRowAction(target, 'select')"
+          @keydown.enter.self.prevent="runRowAction(target, 'select')"
+          @keydown.space.self.prevent="runRowAction(target, 'select')"
         >
           <template v-if="deviceView === 'cards'">
             <header class="device-card-heading">
@@ -109,7 +109,7 @@
             <div class="device-cell device-identity" role="cell">
               <h2 :title="device.displayName || device.normalizedId">{{ device.displayName || device.normalizedId }}</h2>
               <span class="device-id device-mono" :title="device.normalizedId">{{ device.normalizedId }}</span>
-              <span class="device-source">{{ isLocalDevice(device) ? '本地临时' : '远端同步' }}</span>
+              <span class="device-source">{{ deviceListSource(device) }}</span>
             </div>
             <div class="device-cell device-connection" role="cell">
               <strong class="device-protocol-name">{{ device.displayProtocol || '-' }}</strong>
@@ -125,42 +125,19 @@
               <span class="device-last-valid">最近有效：{{ devicePresentation(device).lastValid }}</span>
             </div>
           </template>
-          <div class="device-cell device-actions" :role="deviceView === 'table' ? 'cell' : undefined">
-            <button v-if="deviceView === 'cards'" type="button" class="device-button" @click.stop="editDevice(device)">编辑</button>
-            <button type="button" class="device-button" :class="{ primary: deviceView === 'cards' }" @click.stop="openDeviceOperation(device, 'config')">配置</button>
-            <button v-if="deviceView === 'table'" type="button" class="device-button" @click.stop="editDevice(device)">编辑</button>
-            <ElPopover :visible="activeMenuDeviceId === device.normalizedId" placement="bottom-end" :width="262" :offset="7" :show-arrow="false" :popper-style="deviceMenuPopoverStyle" :persistent="false" :hide-after="0">
-              <template #reference>
-                <button type="button" class="device-button device-more" :aria-label="`${device.displayName || device.normalizedId}更多操作`" aria-haspopup="menu" :aria-expanded="activeMenuDeviceId === device.normalizedId" @click.stop="toggleDeviceMenu(device.normalizedId)"><DeviceListIcon v-if="deviceView === 'cards'" name="more" /><template v-else>更多</template></button>
-              </template>
-              <div class="device-action-menu" role="menu" :aria-label="`${device.displayName || device.normalizedId}操作`" @click.capture="closeDeviceMenu">
-                <div class="device-menu-title">{{ device.displayName || device.normalizedId }}</div>
-                <div class="device-menu-group">
-                  <span class="device-menu-group-label">监测与配置</span>
-                  <button type="button" class="device-menu-item" role="menuitem" @click.stop="openDeviceRuntimeStatus(device)"><DeviceListIcon name="chart" />运行状态</button>
-                  <button type="button" class="device-menu-item" role="menuitem" @click.stop="openDeviceAlarmHistory(device)"><DeviceListIcon name="alert" />告警历史</button>
-                  <button type="button" class="device-menu-item" role="menuitem" @click.stop="openDeviceDiff(device)"><DeviceListIcon name="diff" />差异<span class="device-menu-hint">前往采集配置</span></button>
-                </div>
-                <div class="device-menu-group">
-                  <span class="device-menu-group-label">设备工作台</span>
-                  <div class="device-menu-grid">
-                    <button type="button" class="device-menu-item" role="menuitem" @click.stop="openDeviceOperation(device, 'control')"><DeviceListIcon name="control" />控制</button>
-                    <button type="button" class="device-menu-item" role="menuitem" @click.stop="openDeviceOperation(device, 'shadow')"><DeviceListIcon name="shadow" />影子</button>
-                  </div>
-                </div>
-                <div class="device-menu-group">
-                  <span class="device-menu-group-label">运行与维护</span>
-                  <div class="device-menu-grid">
-                    <button type="button" class="device-menu-item" role="menuitem" :disabled="deviceStore.isDeviceOperating(device.normalizedId)" @click.stop="startSelectedDevice(device.normalizedId)"><DeviceListIcon name="play" />启动</button>
-                    <button type="button" class="device-menu-item" role="menuitem" :disabled="deviceStore.isDeviceOperating(device.normalizedId)" @click.stop="stopSelectedDevice(device.normalizedId)"><DeviceListIcon name="stop" />停止</button>
-                  </div>
-                  <button type="button" class="device-menu-item" role="menuitem" :disabled="deviceStore.isDeviceOperating(device.normalizedId)" @click.stop="operateDeviceConfig(device.normalizedId, 'refresh')"><DeviceListIcon name="refresh" />刷新配置<span class="device-menu-hint">确认后执行</span></button>
-                  <button type="button" class="device-menu-item is-danger" role="menuitem" :disabled="deviceStore.isDeviceOperating(device.normalizedId)" @click.stop="operateDeviceConfig(device.normalizedId, 'clear')"><DeviceListIcon name="trash" />清理缓存<span class="device-menu-hint">仅配置缓存</span></button>
-                  <button v-if="isLocalDevice(device)" type="button" class="device-menu-item is-danger" role="menuitem" :disabled="deviceStore.isDeviceOperating(device.normalizedId)" @click.stop="deleteLocal(device.normalizedId)"><DeviceListIcon name="trash" />删除本地<span class="device-menu-hint">仅本地配置</span></button>
-                </div>
-              </div>
-            </ElPopover>
+          <div class="device-cell device-actions" :role="deviceView === 'table' ? 'cell' : undefined" @click.stop>
+            <span v-if="deviceView === 'table'" class="device-action-id">{{ target.id }}</span>
+            <button type="button" class="device-button" :class="{ primary: deviceView === 'cards' }" :disabled="!!reason" @click="runRowAction(target, 'config')">工作台</button>
+            <button type="button" class="device-button" :disabled="!!reason" @click="runRowAction(target, 'runtime')">运行状态</button>
+            <button type="button" class="device-button" :disabled="!!reason || deviceStore.isDeviceOperating(target.id)" @click="runRowAction(target, 'edit')">编辑</button>
+            <button
+              type="button" class="device-button device-more" :aria-label="`${target.name}（${target.id}）更多操作`" aria-haspopup="menu"
+              :aria-expanded="activeMenu?.target.id === target.id" :aria-controls="activeMenu?.target.id === target.id ? activeMenu.menuId : undefined"
+              :aria-disabled="!!reason" @click="toggleDeviceMenu(target, $event)"
+              @keydown.down.prevent="toggleDeviceMenu(target, $event)" @keydown.up.prevent="toggleDeviceMenu(target, $event, true)"
+            ><DeviceListIcon v-if="deviceView === 'cards'" name="more" /><template v-else>更多</template></button>
           </div>
+          <div v-if="reason" class="device-row-notice"><DeviceListIcon name="info" /><span>{{ reason }}</span></div>
           <div v-if="device.runtimeError || devicePresentation(device).noticeReason || (device.runtimeStale && device.runtime)" class="device-row-notice" :class="device.runtimeStale ? 'is-stale' : statusBadgeClass(device)">
             <DeviceListIcon name="alert" /><span>{{ device.runtimeError || devicePresentation(device).noticeReason }}<template v-if="device.runtimeStale && device.runtime"> {{ deviceView === 'table' ? '最近有效时间来自旧快照，不表示当前健康。' : '运行快照已过期，当前采集健康未知。' }}</template></span>
           </div>
@@ -182,7 +159,7 @@
         <details class="device-list-help">
           <summary><DeviceListIcon name="info" />操作与状态说明</summary>
           <div class="device-list-help-content">
-            <p>点击设备选择；配置与运行分别读取，更多菜单包含监测与维护操作。</p>
+            <p>选择设备后可进入工作台或查看运行状态。更多菜单中用方向键移动，按回车执行，按 Esc 返回原设备。</p>
             <p>运行阶段、通信就绪与采集健康是独立状态。设备已连接或启动请求已受理，不代表当前点位有效。</p>
           </div>
         </details>
@@ -190,20 +167,34 @@
     </div>
 
     <input ref="configImportInput" class="hidden-file-input" type="file" accept="application/json,.json" @change="handleConfigImportFile" />
+    <DeviceListMenu
+      v-if="activeMenu" :key="activeMenu.menuId" :menu-id="activeMenu.menuId" :trigger="activeMenu.trigger"
+      :name="activeMenu.target.name" :device-id="activeMenu.target.id" :focus-last="activeMenu.focusLast"
+      :groups="menuGroups" @choose="runMenuAction" @close="closeDeviceMenu"
+    />
+    <DeviceWriteConfirmation ref="configConfirmation" />
+    <LocalDeviceDeleteDialog v-if="deleteTargetId" :key="deleteTargetId" :device-id="deleteTargetId" @close="closeDeleteDialog" @deleted="applyRouteDeviceContext" />
     <LocalDeviceEditor v-model="localEditorVisible" :editing-bundle="editingBundle" :protocols="protocolStore.protocols" @saved="handleLocalSaved" />
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ElMessage, ElMessageBox, ElPopover } from "element-plus";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { Grid, List } from "@element-plus/icons-vue";
 import { useRoute, useRouter } from "vue-router";
 
 import { clearDeviceConfig, exportConfigs, getLocalDevice, importConfigs, refreshDeviceConfig } from "@/api/config.api";
+import LocalDeviceDeleteDialog from "@/features/device/components/LocalDeviceDeleteDialog.vue";
 import LocalDeviceEditor from "@/features/device/components/LocalDeviceEditor.vue";
 import DeviceListIcon from "@/features/device/components/DeviceListIcon.vue";
+import DeviceListMenu from "@/features/device/components/DeviceListMenu.vue";
+import DeviceWriteConfirmation from "@/features/device/components/DeviceWriteConfirmation.vue";
+import { deviceListSource, deviceMenuGroups, type DeviceMenuAction } from "@/features/device/utils/device-list-menu";
+import { resolveOperationTarget } from "@/features/device/utils/resolve-operation-target";
 import { deviceListPresentation } from "@/features/device/utils/device-list-presentation";
+import { verifiedLocalReadback, type LocalSaveOutcome } from "@/features/device/utils/local-save-outcome";
+import { resolveEditorDeviceId } from "@/features/device/utils/local-device-editor-utils";
 import { extractLocalDeviceBundle, type LocalDeviceBundle } from "@/features/device/utils/local-device-utils";
 import { buildConfigExportFilename, buildConfigImportRequest, countConfigImportBundles, normalizeConfigExportText, parseConfigImportText } from "@/features/config/utils/config-transfer-utils";
 import { DEVICE_CONFIG_ACTIONS, buildDeviceConfigActionMessage, normalizeDeviceConfigActionResult, type DeviceConfigActionType } from "@/features/device/utils/device-config-actions-utils";
@@ -225,8 +216,15 @@ const deviceView = ref<"cards" | "table">("cards");
 const devicePage = ref(1);
 const devicePageSize = ref(20);
 const deviceListBody = ref<HTMLElement | null>(null);
+const deviceListTitle = ref<HTMLElement | null>(null);
 const protocolFilter = ref("");
 const statusFilter = ref("");
+const menuPrefix = useId();
+let menuSequence = 0;
+const activeMenu = shallowRef<{ menuId: string; target: ListTarget; trigger: HTMLButtonElement; focusLast: boolean } | null>(null);
+const configConfirmation = ref<InstanceType<typeof DeviceWriteConfirmation> | null>(null);
+const pendingConfig = shallowRef<ListTarget | null>(null);
+const deleteTargetId = ref("");
 const localEditorVisible = ref(false);
 const editingBundle = ref<LocalDeviceBundle | null>(null);
 const configImportInput = ref<HTMLInputElement | null>(null);
@@ -234,7 +232,14 @@ const configFileExporting = ref(false);
 const configFileImporting = ref(false);
 const detailError = ref("");
 let editorSession = 0;
-onBeforeUnmount(() => { ++editorSession; });
+let active = true;
+const contextEpoch = ref(0);
+const awaitingCatalog = ref(true);
+onBeforeUnmount(() => {
+  active = false;
+  ++editorSession;
+  configConfirmation.value?.cancel();
+});
 
 watch(localEditorVisible, (visible) => { if (!visible) ++editorSession; });
 watch(() => deviceStore.selectedDeviceId, () => { ++editorSession; }, { flush: "sync" });
@@ -258,6 +263,61 @@ const visibleDevices = computed(() => {
   return filteredDevices.value.slice(start, start + devicePageSize.value);
 });
 
+// 使用完整清单分桶，筛选或分页不能把重复身份变成唯一匹配。仅缓存投影引用，不复制设备数据。
+const devicesById = computed(() => {
+  const index = new Map<string, DeviceViewModel[]>();
+  for (const device of deviceStore.devices) {
+    const bucket = index.get(device.normalizedId);
+    if (bucket) bucket.push(device);
+    else index.set(device.normalizedId, [device]);
+  }
+  return index;
+});
+
+function verifiedDevice(id: string) {
+  if (awaitingCatalog.value) return null;
+  return resolveOperationTarget(id, deviceStore.catalogState, devicesById.value.get(id) || [],
+    deviceStore.unverifiedDeviceIds, deviceStore.remoteUnavailable).device;
+}
+
+function rowTarget(device: DeviceViewModel) {
+  const id = device.normalizedId;
+  return {
+    id, name: device.displayName || id, source: device.configSource, temporary: device.temporaryConfig,
+    context: contextEpoch.value, catalog: deviceStore.refreshGeneration, epoch: deviceStore.deviceEpochs[id],
+    runtimeStartedAt: device.runtime?.runtimeStartedAt,
+    generation: device.runtime?.generation
+  };
+}
+type ListTarget = ReturnType<typeof rowTarget>;
+
+const visibleRows = computed(() => visibleDevices.value.map((device, index) => {
+  const target = rowTarget(device);
+  const duplicate = (devicesById.value.get(target.id)?.length || 0) > 1;
+  const reason = verifiedDevice(target.id) === device ? ""
+    : awaitingCatalog.value || deviceStore.catalogState === "loading" ? "清单刷新中，暂不可操作"
+      : deviceStore.catalogState === "failed" ? "清单读取失败，请刷新后操作"
+        : duplicate ? "设备 ID 重复，无法确认操作对象" : "当前清单无法核实设备身份，请刷新后操作";
+  return { device, target, key: duplicate ? `duplicate:${index}:${target.id}` : `device:${target.id}`, reason };
+}));
+
+// 仅用原行的目标快照复核，不按选中项、行号或默认设备重定向。
+function currentDevice(target: ListTarget) {
+  if (!active || target.context !== contextEpoch.value || target.catalog !== deviceStore.refreshGeneration
+    || target.epoch !== deviceStore.deviceEpochs[target.id]) return null;
+  const device = verifiedDevice(target.id);
+  if (!device || !visibleDevices.value.includes(device) || device.configSource !== target.source
+    || device.runtime?.runtimeStartedAt !== target.runtimeStartedAt
+    || device.temporaryConfig !== target.temporary || device.runtime?.generation !== target.generation
+    || (device.displayName || device.normalizedId) !== target.name) return null;
+  return device;
+}
+
+const menuGroups = computed(() => {
+  const device = activeMenu.value && currentDevice(activeMenu.value.target);
+  return device ? deviceMenuGroups(device, appStore.capabilities, deviceStore.isDeviceOperating(device.normalizedId)) : [];
+});
+
 const deviceListEmptyText = computed(() => buildDeviceListEmptyText({
   loading: deviceStore.loading,
   errorMessage: deviceStore.error,
@@ -274,17 +334,20 @@ const deviceErrorMessage = computed(() => {
 
 onMounted(async () => {
   await appStore.initialize();
-  await refreshDeviceListContext();
+  if (active) await refreshDeviceListContext();
 });
 
+let pendingRouteSelection = true;
 watch(() => route.query.deviceId, () => {
   ++editorSession;
+  pendingRouteSelection = true;
   applyRouteDeviceContext();
 });
 
 async function refreshDeviceListContext() {
-  await Promise.allSettled([deviceStore.refresh(), protocolStore.refresh()]);
-  applyRouteDeviceContext();
+  const refresh = deviceStore.refresh();
+  awaitingCatalog.value = false;
+  await Promise.allSettled([refresh, protocolStore.refresh()]);
 }
 
 function selectDevice(deviceId: string) {
@@ -293,27 +356,23 @@ function selectDevice(deviceId: string) {
 }
 
 function applyRouteDeviceContext() {
-  const deviceId = routeDeviceId();
-  if (!deviceId) {
-    ensureSelectedDevice();
-    return;
-  }
-  if (deviceStore.devices.some((device) => device.normalizedId === deviceId)) {
-    deviceStore.selectDevice(deviceId);
-    const index = filteredDevices.value.findIndex((device) => device.normalizedId === deviceId);
-    if (index >= 0) devicePage.value = Math.floor(index / devicePageSize.value) + 1;
-  }
+  if (!pendingRouteSelection || awaitingCatalog.value || deviceStore.catalogState !== "ready") return;
+  pendingRouteSelection = false;
+  const id = route.query.deviceId;
+  if (id === undefined) return;
+  const device = typeof id === "string" && verifiedDevice(id);
+  deviceStore.selectDevice(device ? device.normalizedId : "");
+  if (!device) return;
+  const index = filteredDevices.value.indexOf(device);
+  if (index >= 0) devicePage.value = Math.floor(index / devicePageSize.value) + 1;
 }
 
-function ensureSelectedDevice() {
-  if (deviceStore.selectedDevice) {
-    return;
-  }
-  const firstDeviceId = deviceStore.devices[0]?.normalizedId || "";
-  if (firstDeviceId) {
-    deviceStore.selectDevice(firstDeviceId);
-  }
-}
+// 选中项的保留与移除由 Store 负责；旧路由不能在每次刷新后抢回用户刚选的设备。
+watch(() => deviceStore.refreshGeneration, () => {
+  configConfirmation.value?.cancel();
+  closeDeviceMenu();
+}, { flush: "sync" });
+watch(() => deviceStore.catalogState, applyRouteDeviceContext);
 
 async function syncDevices() {
   const result = await deviceStore.syncRemoteDevices();
@@ -321,7 +380,6 @@ async function syncDevices() {
     ElMessage.error(result.error || "远端配置同步失败");
     return;
   }
-  applyRouteDeviceContext();
   if (result.refreshError) ElMessage.warning(`远端同步已触发，列表暂不可用：${result.refreshError}`);
   else ElMessage.success("已触发远端配置同步并刷新设备列表");
 }
@@ -346,50 +404,52 @@ async function stopSelectedDevice(deviceId: string) {
   else ElMessage.success(`设备 ${deviceId}：${runtimeOperationMessage(result.runtime, "STOP")}`);
 }
 
-async function deleteLocal(deviceId: string) {
-  try {
-    await ElMessageBox.confirm(`确认删除本地临时设备 ${deviceId}？该操作不会删除远端配置。`, "删除本地设备", {
-      confirmButtonText: "删除",
-      cancelButtonText: "取消",
-      customClass: "device-list-confirmation",
-      customStyle: deviceConfirmationStyle,
-      confirmButtonType: "danger",
-      type: "warning"
-    });
-  } catch {
-    return;
-  }
-  const result = await deviceStore.deleteLocal(deviceId);
-  if (!result.ok) {
-    ElMessage.error(result.error || "本地设备删除失败");
-    return;
-  }
-  applyRouteDeviceContext();
-  ElMessage.success("本地临时设备已删除");
+function closeDeleteDialog() {
+  const id = deleteTargetId.value;
+  deleteTargetId.value = "";
+  void nextTick(() => restoreDeviceFocus(id));
 }
 
-async function operateDeviceConfig(deviceId: string, type: DeviceConfigActionType) {
-  if (!deviceId) {
-    ElMessage.warning("请先选择设备");
-    return;
-  }
-  const option = DEVICE_CONFIG_ACTIONS.find((item) => item.type === type);
-  const label = option?.label || "配置操作";
-  const confirmText = option?.confirmText || "该操作只影响本地配置缓存。";
-  try {
-    await ElMessageBox.confirm(`确认对设备 ${deviceId} 执行${label}？${confirmText}`, "确认配置操作", {
-      confirmButtonText: "确认执行",
-      cancelButtonText: "取消",
-      customClass: "device-list-confirmation",
-      customStyle: deviceConfirmationStyle,
-      type: "warning"
+function invalidateActions() {
+  ++contextEpoch.value;
+  ++editorSession;
+  closeDeviceMenu(false);
+  configConfirmation.value?.cancel();
+  deleteTargetId.value = "";
+}
+
+watch(() => route.fullPath, invalidateActions, { flush: "sync" });
+watch([() => appStore.serverUrl, () => appStore.token, () => appStore.hasCredential], () => {
+  invalidateActions();
+  awaitingCatalog.value = true;
+  pendingRouteSelection = true;
+  // 旧服务清单上的同名设备不能授权新会话。等连接参数同步完成再刷新。
+  if (appStore.initialized) {
+    void nextTick(() => {
+      if (active && awaitingCatalog.value) void refreshDeviceListContext();
     });
-  } catch {
-    return;
   }
+}, { flush: "sync" });
+
+async function operateDeviceConfig(target: ListTarget, type: DeviceConfigActionType) {
+  const deviceId = target.id;
+  const owner = configConfirmation.value;
+  const option = DEVICE_CONFIG_ACTIONS.find((item) => item.type === type);
+  if (!owner || !option || pendingConfig.value || !currentDevice(target) || deviceStore.isDeviceOperating(deviceId)) return;
+  pendingConfig.value = target;
+  const confirmed = await owner.confirm(`${target.name}\n设备 ID：${deviceId}\n${option.confirmText}`, `确认${option.label}？`, option.label);
+  pendingConfig.value = null;
+  if (target.context !== contextEpoch.value || owner !== configConfirmation.value) return;
+  restoreDeviceFocus(deviceId);
+  if (!confirmed || !currentDevice(target) || deviceStore.isDeviceOperating(deviceId)) return;
   const operation = await deviceStore.operate(() => type === "clear" ? clearDeviceConfig(deviceId) : refreshDeviceConfig(deviceId), deviceId);
+  if (!active || target.context !== contextEpoch.value) return;
   if (!operation.ok) {
     ElMessage.error(`设备 ${deviceId}：${operation.error}`);
+    return;
+  }
+  if (operation.result?.deviceId !== deviceId) {
+    ElMessage.warning(`设备 ${deviceId}：配置操作回执身份无法核实，请刷新后核对`);
     return;
   }
   const result = normalizeDeviceConfigActionResult(operation.result, deviceId);
@@ -404,10 +464,11 @@ function openLocalEditor() {
   localEditorVisible.value = true;
 }
 
-async function handleLocalSaved() {
-  ++editorSession;
-  localEditorVisible.value = false;
-  await refreshDeviceListContext();
+async function handleLocalSaved(deviceId: string, outcome: LocalSaveOutcome) {
+  if (!active || !deviceId || deviceId !== deviceId.trim() || outcome?.kind !== "saved" || outcome.deviceId !== deviceId
+    || (editingBundle.value && editingBundle.value.device?.deviceId !== deviceId)) return;
+  // 保存回执、修订和启动结果由编辑器持有。清单刷新不替换协议、编辑包或 v-model。
+  await deviceStore.refresh();
 }
 
 async function exportDeviceConfigData() {
@@ -476,22 +537,29 @@ async function handleConfigImportFile(event: Event) {
   }
 }
 
-async function editDevice(device: DeviceViewModel) {
+async function editDevice(device: DeviceViewModel, target: ListTarget) {
+  if (deviceStore.isDeviceOperating(target.id) || localEditorVisible.value) return;
   selectDevice(device.normalizedId);
   const session = editorSession;
   detailError.value = "";
   if (isLocalDevice(device)) {
+    const isCurrent = () => session === editorSession && deviceStore.selectedDeviceId === target.id
+      && !!currentDevice(target) && !deviceStore.isDeviceOperating(target.id);
     try {
-      const detail = await getLocalDevice(device.normalizedId);
-      if (session !== editorSession || deviceStore.selectedDeviceId !== device.normalizedId) return;
-      const bundle = extractLocalDeviceBundle(detail);
-      if (!bundle) {
-        throw new Error("本地设备详情缺少可编辑配置");
+      const detail = await getLocalDevice(target.id);
+      if (!isCurrent()) return;
+      const bundle = detail.bundle ? verifiedLocalReadback(detail, target.id) : extractLocalDeviceBundle(detail);
+      if (!bundle || bundle.device?.deviceId !== target.id || resolveEditorDeviceId(bundle, target.id) !== target.id
+        || (detail.deviceId !== undefined && detail.deviceId !== target.id)
+        || (detail.configSource !== undefined && detail.configSource !== "local") || detail.temporaryConfig === false
+        || (bundle.device.configSource !== undefined && bundle.device.configSource !== "local") || bundle.device.temporaryConfig === false
+        || detail.reloadRequired || detail.committed === "UNKNOWN") {
+        throw new Error("本地配置身份或状态无法核实，请刷新后重试");
       }
       editingBundle.value = bundle;
       localEditorVisible.value = true;
     } catch (caught) {
-      if (session !== editorSession || deviceStore.selectedDeviceId !== device.normalizedId) return;
+      if (!isCurrent()) return;
       detailError.value = `设备 ${device.normalizedId}：${caught instanceof Error ? caught.message : "本地设备详情加载失败"}`;
     }
     return;
@@ -544,15 +612,6 @@ function deviceFilterStatus(device: DeviceViewModel): string {
   return status;
 }
 
-function routeDeviceId(): string {
-  const value = route.query.deviceId;
-  if (Array.isArray(value)) {
-    return String(value[0] || "");
-  }
-  return String(value || "");
-}
-
-// 仅新增呈现与菜单状态；以上业务逻辑不变，确认窗只增加局部样式选项。
 const deviceConfirmationStyle = {
   width: "500px",
   maxWidth: "calc(100vw - 40px)",
@@ -562,7 +621,7 @@ const deviceConfirmationStyle = {
   "--app-overlay-shadow": "var(--app-confirmation-shadow)",
   fontFamily: "var(--app-font-family)"
 };
-const activeMenuDeviceId = ref("");
+
 const hasDeviceFilters = computed(() => Boolean(deviceKeyword.value.trim() || protocolFilter.value || statusFilter.value));
 const hasLoadedDeviceList = computed(() => deviceStore.lastUpdatedAt > 0 || deviceStore.devices.length > 0);
 const deviceSummaryItems = computed(() => {
@@ -596,28 +655,77 @@ const deviceResultLabel = computed(() => {
   return `共 ${filteredDevices.value.length} 台，本页 ${visibleDevices.value.length} 台${retained}`;
 });
 const deviceEmptyTitle = computed(() => deviceStore.error ? "设备配置暂不可用" : hasDeviceFilters.value ? "没有符合筛选条件的设备" : "当前没有设备配置");
-const devicePresentations = computed(() => new Map(filteredDevices.value.map((device) => [device.normalizedId, deviceListPresentation(device, deviceFilterStatus(device))])));
-const deviceMenuPopoverStyle = {
-  padding: "5px",
-  borderRadius: "8px",
-  fontFamily: "var(--app-font-family)"
-};
+const devicePresentations = computed(() => new Map(visibleDevices.value.map((device) => [device, deviceListPresentation(device, deviceFilterStatus(device))])));
 
 function devicePresentation(device: DeviceViewModel) {
-  return devicePresentations.value.get(device.normalizedId) || deviceListPresentation(device, deviceFilterStatus(device));
+  return devicePresentations.value.get(device) || deviceListPresentation(device, deviceFilterStatus(device));
 }
 
-function closeDeviceMenu() { activeMenuDeviceId.value = ""; }
-function toggleDeviceMenu(deviceId: string) { activeMenuDeviceId.value = activeMenuDeviceId.value === deviceId ? "" : deviceId; }
-function dismissDeviceMenuOutside(event: PointerEvent) {
-  if (!(event.target instanceof Element) || !event.target.closest(".device-action-menu, .device-more")) closeDeviceMenu();
+function runRowAction(target: ListTarget, action: "select" | "edit" | "config" | "runtime") {
+  const device = currentDevice(target);
+  if (!device) return;
+  switch (action) {
+    case "select": return selectDevice(target.id);
+    case "edit": return editDevice(device, target);
+    case "config": return openDeviceOperation(device, "config");
+    case "runtime": return openDeviceRuntimeStatus(device);
+  }
 }
-function dismissDeviceMenuKey(event: KeyboardEvent) {
-  if (event.key !== "Escape" || !activeMenuDeviceId.value) return;
-  const trigger = document.querySelector<HTMLButtonElement>('.device-more[aria-expanded="true"]');
+
+function restoreDeviceFocus(id: string) {
+  if (!active || activeMenu.value || localEditorVisible.value || deleteTargetId.value) return;
+  const rows = Array.from(deviceListBody.value?.querySelectorAll<HTMLElement>(".device-row") || []);
+  const matches = rows.filter(row => row.dataset.deviceId === id);
+  const trigger = matches.length === 1 && matches[0].querySelector<HTMLButtonElement>(".device-more");
+  (trigger || deviceListTitle.value)?.focus({ preventScroll: true });
+}
+
+function closeDeviceMenu(restore = true) {
+  const menu = activeMenu.value;
+  if (!menu) return;
+  activeMenu.value = null;
+  if (restore) restoreDeviceFocus(menu.target.id);
+}
+
+function toggleDeviceMenu(target: ListTarget, event: Event, focusLast = false) {
+  const trigger = event.currentTarget;
+  if (!(trigger instanceof HTMLButtonElement) || !currentDevice(target)) return;
+  if (activeMenu.value?.trigger === trigger) return closeDeviceMenu();
+  selectDevice(target.id);
+  activeMenu.value = { menuId: `${menuPrefix}-${++menuSequence}`, target, trigger, focusLast };
+}
+
+function runMenuAction(menuId: string, action: DeviceMenuAction) {
+  if (activeMenu.value?.menuId !== menuId) return;
+  const { target } = activeMenu.value;
+  const item = menuGroups.value.flatMap(group => group.items).find(entry => entry.action === action);
+  if (!item || item.reason) return;
   closeDeviceMenu();
-  trigger?.focus();
+  const device = currentDevice(target);
+  if (!device) return;
+  switch (action) {
+    case "alarms": return openDeviceAlarmHistory(device);
+    case "diff": return openDeviceDiff(device);
+    case "control": case "shadow": return openDeviceOperation(device, action);
+    case "start": return startSelectedDevice(target.id);
+    case "stop": return stopSelectedDevice(target.id);
+    case "refresh": case "clear": return operateDeviceConfig(target, action);
+    case "delete":
+      if (!deleteTargetId.value && !deviceStore.isDeviceOperating(target.id)
+        && device.configSource === "local" && device.temporaryConfig === true) deleteTargetId.value = target.id;
+  }
 }
+
+watch(visibleRows, rows => {
+  if (pendingConfig.value && !currentDevice(pendingConfig.value)) configConfirmation.value?.cancel();
+  const menu = activeMenu.value;
+  if (menu && !currentDevice(menu.target)) closeDeviceMenu();
+  // 清单刷新开始时已还焦；若返回后原行被移除，不能把焦点留在 body 或交给替补行。
+  const focused = document.activeElement;
+  if (!(focused instanceof HTMLElement) || !deviceListBody.value?.contains(focused)) return;
+  const id = focused.closest<HTMLElement>(".device-row")?.dataset.deviceId;
+  if (id && rows.filter(row => row.target.id === id).length !== 1) deviceListTitle.value?.focus();
+});
 
 function resetDeviceListScroll() {
   if (deviceListBody.value) deviceListBody.value.scrollTop = 0;
@@ -635,17 +743,7 @@ watch([devicePage, deviceView], () => {
   closeDeviceMenu();
   resetDeviceListScroll();
 });
-watch(() => route.fullPath, closeDeviceMenu);
-onMounted(() => {
-  document.addEventListener("pointerdown", dismissDeviceMenuOutside);
-  document.addEventListener("keydown", dismissDeviceMenuKey);
-  window.addEventListener("resize", closeDeviceMenu);
-});
-onBeforeUnmount(() => {
-  document.removeEventListener("pointerdown", dismissDeviceMenuOutside);
-  document.removeEventListener("keydown", dismissDeviceMenuKey);
-  window.removeEventListener("resize", closeDeviceMenu);
-});
+
 </script>
 
 <style scoped src="@/features/device/components/device-list.css"></style>

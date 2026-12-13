@@ -1,6 +1,8 @@
+import type { AlarmHistoryDataResponse, AlarmRow } from "@/types/monitor";
 import { shouldDisableLatestRequestSubmit } from "../../request/utils/latest-request-owner";
 
-import { buildAlarmIdentity } from "./alarm-utils";
+import { normalizeAlarmHistoryRows } from "./alarm-history-utils";
+import { alarmLevelText, buildAlarmIdentity } from "./alarm-utils";
 
 export interface AlarmQueryContext {
   deviceId: string;
@@ -13,6 +15,23 @@ export interface AlarmQueryContext {
 export interface AlarmAcknowledgementRefreshContext {
   alarmIds: string[];
   identityKey: string;
+}
+
+export function describeAlarmScope(context: AlarmQueryContext): string {
+  const level = context.level ? alarmLevelText(context.level) : "全部级别";
+  const match = context.keyword ? ` · 结果内查找“${context.keyword}”` : "";
+  return `${context.deviceId || "全部设备"} · ${level} · 最近 ${context.hours} 小时 · 上限 ${context.limit} 条${match}`;
+}
+
+export function readAlarmResult(response: AlarmHistoryDataResponse, context: AlarmQueryContext) {
+  const rows = normalizeAlarmHistoryRows(response, context.deviceId);
+  const keyword = context.keyword.toLowerCase();
+  const matches = (row: AlarmRow) => !keyword || [row.pointCode, row.ruleId]
+    .some((value) => String(value ?? "").toLowerCase().includes(keyword));
+  return {
+    returned: rows.length,
+    rows: rows.filter(matches).map((row) => row.deviceId || !context.deviceId ? row : { ...row, deviceId: context.deviceId })
+  };
 }
 
 export function buildAlarmQueryContext(input: {
@@ -72,7 +91,9 @@ export function isSameAlarmAcknowledgementRefreshContext(
   if (!left || !right) {
     return false;
   }
-  return left.identityKey === right.identityKey;
+  return left.identityKey === right.identityKey
+    && left.alarmIds.length === right.alarmIds.length
+    && left.alarmIds.every((id, index) => right.alarmIds[index] === id);
 }
 
 function normalizeInteger(value: unknown): number {

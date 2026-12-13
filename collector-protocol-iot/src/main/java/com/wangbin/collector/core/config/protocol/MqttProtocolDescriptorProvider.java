@@ -19,9 +19,10 @@ public class MqttProtocolDescriptorProvider implements ProtocolDescriptorProvide
 
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(new ProtocolBatchPolicy(30, 50, 50, 50), registry.descriptor("MQTT", "MQTT",
+        LegacyProtocolAlias ssl = LegacyProtocolAlias.MQTT_SSL;
+        registry.registerPrimary(new ProtocolBatchPolicy(30, 50, 50, 50), registry.descriptor(ssl.primaryCode(), "MQTT",
                 "MQTT 默认使用 SUBSCRIPTION 接收实时遥测；显式旧 SUBSCRIBE 保持兼容，POLLING 仅读取已接收缓存。",
-                List.of("MQTT_SSL"), MqttCollector.class, "MQTT", 1883,
+                List.of(ssl.alias()), MqttCollector.class, "MQTT", 1883,
                 ProtocolAddressingMode.SYMBOLIC,
                 true, true, true,
                 List.of("devices/${deviceId}/temperature", "factory/line1/+/status"),
@@ -75,7 +76,7 @@ public class MqttProtocolDescriptorProvider implements ProtocolDescriptorProvide
                         registry.field("authParams", "object", "Extended auth params", false, "{}", null, "security")))
                 .withPointFields(pointFields(registry)));
 
-        registry.registerAlias("MQTT_SSL", "MQTT", cfg -> {
+        registry.registerAlias(ssl.alias(), ssl.primaryCode(), cfg -> {
             cfg.setSslEnabled(true);
             ProtocolDescriptorRegistry.applyDefaultPort(cfg, 8883);
             if (cfg.getUrl() != null) {

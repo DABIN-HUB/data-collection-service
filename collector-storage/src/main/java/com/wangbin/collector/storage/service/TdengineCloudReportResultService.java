@@ -153,17 +153,15 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
         }
         int safeLimit = limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT);
         String pattern = deviceId == null || deviceId.isBlank() ? null : devicePattern(deviceId);
-        long pending = 0;
-        long missing = processMissing.get();
-        boolean redisReady = false;
+        Long pending = null;
+        Long missing = null;
         try {
             Long pendingValue = redis.opsForZSet().zCard(pendingKey());
             Long missingValue = redis.opsForSet().size(missingKey());
             String overflow = redis.opsForValue().get(overflowKey());
-            if (pendingValue != null && missingValue != null) {
+            if (pendingValue != null && pendingValue >= 0 && missingValue != null && missingValue >= 0) {
                 pending = pendingValue;
-                missing += missingValue + (overflow == null ? 0 : 1);
-                redisReady = true;
+                missing = processMissing.get() + missingValue + (overflow == null ? 0 : 1);
             }
         } catch (RuntimeException exception) {
             log.warn("云上报结果 Redis 完整性状态不可用");
@@ -177,19 +175,19 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
             }
             Long total = repository.count(db, pattern, startTs, endTs, false);
             Long ackCount = repository.count(db, pattern, startTs, endTs, true);
-            if (total == null || ackCount == null) {
+            if (total == null || ackCount == null || total < 0 || ackCount < 0) {
                 throw new IllegalStateException("TDengine 未返回有效计数");
             }
             // 双存储故障时没有跨进程落盘的缺口证据；重启后无法证明过去无丢失，绝不声称历史完整。
             // Redis 当前不可用或有已知待补写/缺口时，累计计数也不能代表全部终态。
-            boolean countsKnown = redisReady && pending == 0 && missing == 0;
+            boolean countsKnown = Long.valueOf(0).equals(pending) && Long.valueOf(0).equals(missing)
+                    && ackCount <= total && total >= rows.size();
             return new CloudReportResultPage(rows, countsKnown ? total : null,
-                    countsKnown ? ackCount : null, false,
-                    redisReady ? pending : null, redisReady ? missing : null);
+                    countsKnown ? ackCount : null, false, pending, missing, CloudReportResultPage.ReadStatus.SUCCESS);
         } catch (RuntimeException | JsonProcessingException exception) {
             log.warn("云上报结果 TDengine 查询不可用或记录格式不兼容");
             return new CloudReportResultPage(List.of(), null, null, false,
-                    redisReady ? pending : null, redisReady ? missing : null);
+                    pending, missing, CloudReportResultPage.ReadStatus.UNAVAILABLE);
         }
     }
 
@@ -273,7 +271,8 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
                 List<Map<String, Object>> ddlRows = repository.showCreateTable(db);
                 String ddl = ddlRows == null ? "" : ddlRows.stream()
                         .flatMap(row -> row.values().stream())
-                        .filter(String.class::isInstance).map(String.class::cast)
+                        .map(TdengineCloudReportResultService::decodeText)
+                        .filter(value -> value != null)
                         .filter(value -> value.toUpperCase(Locale.ROOT).contains("CREATE TABLE"))
                         .findFirst().orElse("").toUpperCase(Locale.ROOT)
                         .replace("`", "").replaceAll("\\s+", " ");
@@ -351,8 +350,18 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
     }
 
     private String text(Map<String, Object> row, String key) {
-        Object value = row.get(key);
-        return value == null ? null : value.toString();
+        return decodeText(row.get(key));
+    }
+
+    /** TDengine 驱动可能将建表语句和 VARCHAR 列返回为字节数组，须在校验和解析前统一解码。 */
+    private static String decodeText(Object value) {
+        if (value instanceof byte[] bytes) {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+        if (value == null || value instanceof String) {
+            return (String) value;
+        }
+        throw new IllegalStateException("云上报结果文本字段类型无效");
     }
 
     private long number(Map<String, Object> row, String key) {

@@ -1,9 +1,9 @@
 <template>
   <Teleport to="body">
-    <div v-if="modelValue" id="localEditorBackdrop" class="local-editor-backdrop" aria-hidden="true" @click="close(false)"></div>
+    <div v-if="opened" id="localEditorBackdrop" class="local-editor-backdrop" aria-hidden="true" @click="requestClose()"></div>
 
     <div
-      v-if="modelValue"
+      v-if="opened"
       id="localDevicePanel"
       ref="editorPanel"
       class="local-editor local-device-panel local-device-web-dialog"
@@ -13,7 +13,7 @@
       :aria-label="editingDeviceId ? '编辑本地临时设备' : '新增本地临时设备'"
       @click.stop
     >
-      <header class="local-editor-title">
+      <header class="local-editor-title" :inert="!!prompt">
         <div class="local-title-copy">
           <div class="local-title-line"><span class="device-symbol"><LocalDeviceEditorIcon name="device" /></span><h3 id="localEditorTitle">{{ editingDeviceId ? "编辑本地临时设备" : "新增本地临时设备" }}</h3><span class="pill">本地临时配置</span></div>
 
@@ -29,11 +29,11 @@
               <span>点位数</span>
             </div>
           </div>
-          <button id="cancelLocalDeviceBtn" type="button" class="ghost-button" @click="close(false)">关闭 <LocalDeviceEditorIcon name="close" /></button>
+          <button id="cancelLocalDeviceBtn" :disabled="busy" type="button" class="ghost-button" @click="requestClose()">关闭 <LocalDeviceEditorIcon name="close" /></button>
         </div>
       </header>
 
-      <div class="local-editor-workspace">
+      <div class="local-editor-workspace" :inert="!!prompt || busy || !!loadError">
       <nav class="local-editor-tabs" role="tablist" aria-label="新增设备配置分区">
         <button
           v-for="(step, index) in localEditorSteps"
@@ -42,10 +42,10 @@
           class="local-editor-tab"
           :data-local-editor-section="step.key"
           role="tab"
-          :aria-selected="activeStep === index"
+          :aria-selected="!showReceipt && activeStep === index"
           :aria-controls="`localEditorPane-${step.key}`"
-          :class="{ 'is-active': activeStep === index, 'is-complete': completedSteps.has(index) }"
-          @click="setActiveStep(index)"
+          :class="{ 'is-active': !showReceipt && activeStep === index, 'is-complete': completedSteps.has(index) }"
+          @click="requestStep(index)"
         >
           <LocalDeviceEditorIcon :name="step.key" />
           <span class="local-tab-copy"><strong>{{ step.label }}</strong><small>{{ step.desc }}</small></span>
@@ -54,26 +54,33 @@
 
       <main class="local-editor-main">
         <header class="local-editor-chapter-header">
-          <h2>{{ localEditorSteps[activeStep].label }}</h2>
+          <h2>{{ showReceipt ? '保存结果' : localEditorSteps[activeStep].label }}</h2>
           <div class="local-editor-chapter-context">
-            <span v-if="activeStep === 0">{{ currentProtocolDisplay }}<template v-if="currentProtocolDisplay !== protocol"> ({{ protocol }})</template></span>
+            <span v-if="showReceipt">提交已结束</span>
+            <span v-else-if="activeStep === 0">{{ currentProtocolDisplay }}<template v-if="currentProtocolDisplay !== protocol"> ({{ protocol }})</template></span>
             <span v-else-if="activeStep === 1">共 {{ points.length }} 个点位</span>
             <span v-else-if="activeStep === 2">{{ alarmRuleRows.length }} 条规则 · {{ enabledAlarmRuleCount }} 条已启用</span>
             <span v-else-if="activeStep === 3">{{ totalReportFieldCount }} 个上报属性</span>
-            <div v-else class="inline-actions table-actions local-json-actions"><button type="button" @click="formatConfigJson">格式化</button><button type="button" class="primary-soft" @click="applyConfigJson">校验并应用</button><button type="button" @click="syncJsonFromState">恢复当前配置</button></div>
+            <div v-else class="inline-actions table-actions local-json-actions"><span v-if="jsonPending" class="check-warn">未应用</span><button type="button" @click="formatConfigJson">格式化</button><button type="button" class="primary-soft" @click="applyConfigJson">校验并应用</button><button type="button" @click="restoreJson">恢复当前配置</button></div>
           </div>
         </header>
         <div ref="editorBody" class="local-editor-body">
-        <el-alert v-if="error" :title="error" type="warning" :closable="false" />
+        <LocalSaveReceipt v-if="showReceipt && receipt" :outcome="receipt" :name="savedName" @edit="requestStep(0)" @logs="visitResult('/log')" />
+        <template v-else>
+        <el-alert v-if="editError" :title="editError" type="warning" :closable="false" />
+        <div v-if="showIssues && issues.length" class="local-issues" role="alert">
+          <strong>请修正以下配置（{{ issues.length }}）</strong>
+          <button v-for="item in issues" :key="issueKey(item)" type="button" @click="locate(item)">{{ localEditorSteps[item.step].label }} · {{ item.reason }}</button>
+        </div>
 
         <section v-show="activeStep === 0" id="localEditorPane-setup" role="tabpanel" class="local-editor-pane" data-local-editor-pane="setup">
           <div class="step-grid step-grid-setup">
             <div class="local-setup-stable-column">
               <section class="local-section-card local-setup-card">
                 <div class="form-grid setup-identity-grid">
-                  <label class="identity-id-field">设备 ID *<input id="localDeviceId" v-model="deviceId" type="text" readonly placeholder="自动生成 UUID" @change="syncDeviceIdToPoints"><small class="field-description">自动生成；本次编辑不可修改。</small></label>
+                  <label class="identity-id-field">设备 ID *<input id="localDeviceId" v-model="deviceId" type="text" readonly placeholder="自动生成 UUID"><small class="field-description">自动生成；本次编辑不可修改。</small></label>
                   <label class="identity-name-field">设备名称 *<input id="localDeviceName" v-model="deviceName" type="text" placeholder="本地测试设备"></label>
-                  <label class="identity-protocol-field"><span class="protocol-label"><span id="localProtocolMetaHelp" class="protocol-meta-anchor"></span><span>协议 *</span></span><select id="localProtocolSelect" v-model="protocol" :disabled="saving || protocolSwitching" @change="onProtocolChanged"><option v-for="item in visibleProtocols" :key="item.protocol" :value="item.protocol">{{ item.title || item.protocol }} ({{ item.protocol }})</option></select></label>
+                  <label class="identity-protocol-field"><span class="protocol-label"><span id="localProtocolMetaHelp" class="protocol-meta-anchor"></span><span>协议 *</span></span><select id="localProtocolSelect" v-model="protocol" :disabled="saving || protocolSwitching" @change="onProtocolChanged"><option v-if="!visibleProtocols.some(item => item.protocol === protocol)" :value="protocol" disabled>{{ protocol || '请选择协议' }}（无定义）</option><option v-for="item in visibleProtocols" :key="item.protocol" :value="item.protocol">{{ item.title || item.protocol }} ({{ item.protocol }})</option></select></label>
                 </div>
                 <div class="setup-adaptive-group">
                   <h3>自适应采集</h3>
@@ -89,7 +96,9 @@
               <EditorSectionHeader title="协议通信参数"><template #actions><span class="pill">{{ connectionFields.length }} 个字段</span></template></EditorSectionHeader>
               <div class="local-connection-body">
                 <form id="localConnectionForm" class="dynamic-form" @submit.prevent>
-                  <ProtocolDynamicForm v-model="connectionModel" :protocol="protocol" :fields="connectionFields" @validate="connectionErrors = $event" />
+                  <ProtocolDynamicForm v-if="schemaReady" :key="protocol" v-model="connectionModel" :protocol="protocol" :fields="connectionFields" @validate="connectionErrors = $event" />
+                  <span v-else-if="schemaLoading" role="status">正在加载协议字段…</span>
+                  <button v-else type="button" @click="ensureProtocolSchema(protocol)">重新读取协议字段</button>
                 </form>
               </div>
               </section>
@@ -117,28 +126,30 @@
                   <colgroup><col class="point-index-column"><col class="point-identity-column"><col span="4" class="point-value-column"><col class="point-ops-column"></colgroup>
                   <thead><tr><th>#</th><th>点位名称 / 标识 *</th><th v-for="field in matrixValueFields" :key="field.path" :data-matrix-field="field.path">{{ field.label }}<span v-if="field.required" class="field-required"> *</span></th><th>操作</th></tr></thead>
                   <tbody id="localPointRows">
-                    <tr v-for="row in filteredPoints" :key="points.indexOf(row)" :class="{ 'is-selected': points.indexOf(row) === selectedPointIndex }" @click="selectPoint(row)" @dblclick="selectPoint(row)">
-                      <td class="point-index-cell">{{ points.indexOf(row) + 1 }}</td>
-                      <td><div class="point-identity-cell"><component v-for="field in matrixIdentityFields" :is="fieldComponent(field)" :key="field.path" :data-matrix-field="field.path" v-bind="fieldProps(field, row)" :aria-label="`点位 ${points.indexOf(row) + 1} ${field.label}`" :title="String(getPointFieldValue(field.path, row) ?? '')" :placeholder="field.label" @update:model-value="updateRowPointField(row, field, $event)" /></div></td>
+                    <tr v-for="{ point: row, rowKey, sourceIndex } in visibleRows" :key="rowKey" :data-row-key="rowKey" :class="{ 'is-selected': rowKey === selectedKey }" @click="selectPoint(rowKey)">
+                      <td class="point-index-cell">{{ sourceIndex + 1 }}</td>
+
+                      <td><div class="point-identity-cell"><component v-for="field in matrixIdentityFields" :is="fieldComponent(field)" :key="field.path" :data-matrix-field="field.path" v-bind="fieldProps(field, row)" :aria-label="`点位 ${sourceIndex + 1} ${field.label}`" :title="String(getPointFieldValue(field.path, row) ?? '')" :placeholder="field.label" @update:model-value="updateRowPointField(rowKey, field, $event)" /></div></td>
                       <td v-for="field in matrixValueFields" :key="field.path" :data-matrix-field="field.path">
-                        <component :is="fieldComponent(field)" v-bind="fieldProps(field, row)" :aria-label="`点位 ${points.indexOf(row) + 1} ${field.label}`" :title="String(getPointFieldValue(field.path, row) ?? '')" @update:model-value="updateRowPointField(row, field, $event)">
+                        <component :is="fieldComponent(field)" v-bind="fieldProps(field, row)" :aria-label="`点位 ${sourceIndex + 1} ${field.label}`" :title="String(getPointFieldValue(field.path, row) ?? '')" @update:model-value="updateRowPointField(rowKey, field, $event)">
                           <el-option v-for="option in field.options || []" :key="String(option.value)" :label="option.label" :value="option.value" />
                         </component>
                       </td>
-                      <td class="action-cell"><div class="row-actions"><button type="button" class="text-action" :data-select-local-point="points.indexOf(row)" @click.stop="openPointDetails(row)">详情</button><button type="button" class="text-action" @click.stop="duplicatePoint(row)">复制</button><button type="button" class="text-action danger" @click.stop="removePoint(row)">删除</button></div></td>
+                      <td class="action-cell"><div class="row-actions"><button type="button" class="text-action" :data-select-local-point="rowKey" @click.stop="openPointDetails(rowKey)">详情</button><button type="button" class="text-action" @click.stop="duplicatePoint(rowKey)">复制</button><button type="button" class="text-action danger" @click.stop="removePoint(rowKey)">删除</button></div></td>
                     </tr>
-                    <tr v-if="filteredPoints.length === 0"><td colspan="7">{{ points.length ? '没有匹配的点位' : '暂无点位，请新增点位' }}</td></tr>
+                    <tr v-if="visibleRows.length === 0"><td colspan="7">{{ points.length ? '没有匹配的点位' : '暂无点位，请新增点位' }}</td></tr>
                   </tbody>
                 </table>
               </div>
               <div class="modeling-list-footer">
                 <div class="modeling-checks"><span>必填项 <strong :class="pointCompletenessText === '100%' ? 'check-ok' : 'check-warn'">{{ pointCompletenessText }}</strong></span><span :class="duplicatePointCode ? 'check-error' : 'check-ok'" :title="duplicatePointCode || undefined">{{ duplicatePointCode ? `编码重复：${duplicatePointCode}` : '编码无重复' }}</span><span :class="missingPointAddressCount ? 'check-warn' : 'check-ok'">{{ missingPointAddressCount ? `${missingPointAddressCount} 个地址待完善` : '地址已填写' }}</span></div>
-                <span>{{ selectedPoint && !filteredPoints.includes(selectedPoint) ? '当前点位不在筛选结果中' : '选择点位后编辑下方参数' }}</span>
+                <button v-if="revealedRow" class="text-action" type="button" @click="revealKey = ''">已临时显示筛选外的点位 · 恢复筛选</button>
+                <span v-else>{{ selectedPoint && !filteredPoints.some(row => row.rowKey === selectedKey) ? '当前点位不在筛选结果中' : '选择点位后编辑下方参数' }}</span>
               </div>
             </section>
             <section ref="pointDetails" tabindex="-1" class="local-section-card editor-card point-detail-panel" aria-label="点位参数">
               <header v-if="selectedPoint" class="modeling-detail-heading"><h3>点位参数 <strong>{{ selectedPoint.pointCode || selectedPoint.pointName || '未命名点位' }}</strong></h3><span>{{ selectedPoint.dataType || '-' }} / {{ selectedPoint.address || '-' }} / {{ selectedPoint.readWrite || '-' }}</span></header>
-              <div v-if="selectedPoint" class="point-detail-stack">
+              <div v-if="selectedPoint" :key="selectedKey" class="point-detail-stack">
                 <nav class="point-detail-tabs" role="tablist" aria-label="点位参数分组"><button v-for="tab in pointDetailTabs" :key="tab.key" type="button" role="tab" :aria-selected="pointDetailTab === tab.key" :aria-controls="`localPointDetail-${tab.key}`" :class="{ 'is-active': pointDetailTab === tab.key }" @click="pointDetailTab = tab.key">{{ tab.label }}</button></nav>
                 <div v-show="pointDetailTab === 'base'" id="localPointDetail-base" class="modeling-fields" role="tabpanel">
                   <PointFieldGrid layout="four-column" :fields="collectionPointFields" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" />
@@ -162,27 +173,27 @@
           <div class="step-grid step-grid-alarm">
             <section class="local-section-card list-card alarm-list-card" :class="{ 'is-empty': alarmRuleRows.length === 0 }">
               <div class="inline-actions table-actions modeling-toolbar alarm-filter-actions">
-                <select v-model="alarmPointFilter" class="compact-select alarm-point-filter" aria-label="筛选关联点位" @change="selectAlarmPointFilter"><option value="">全部点位</option><option v-for="point in points" :key="point.pointId" :value="point.pointId">{{ point.pointName || point.pointCode }}（{{ point.pointCode }}）</option></select>
+                <select v-model="alarmPointFilter" class="compact-select alarm-point-filter" aria-label="筛选关联点位" @change="selectAlarmPointFilter"><option value="">全部点位</option><option v-for="{ point, rowKey } in pointRows" :key="rowKey" :value="rowKey">{{ point.pointName || point.pointCode }}（{{ point.pointCode }}）</option></select>
                 <select v-model="alarmLevelFilter" aria-label="筛选告警级别" class="compact-select"><option value="">全部级别</option><option v-for="level in alarmLevels" :key="level.value" :value="level.value">{{ level.label }}</option></select>
                 <select v-model="alarmEnabledFilter" aria-label="筛选规则状态" class="compact-select"><option value="">全部状态</option><option value="true">启用</option><option value="false">禁用</option></select>
-                <span class="modeling-filter-count" :title="selectedPoint?.pointCode">新增至：{{ selectedPoint?.pointName || selectedPoint?.pointCode || (points.length ? '首个点位' : '暂无点位') }}</span><button type="button" class="primary-soft" :disabled="!points.length" @click="addAlarmRuleForCurrent">＋ 新增规则</button>
+                <span class="modeling-filter-count" :title="selectedPoint?.pointCode">新增至：{{ selectedPoint?.pointName || selectedPoint?.pointCode || '请先选择点位' }}</span><button type="button" class="primary-soft" :disabled="!selectedPoint" @click="addAlarmRuleForCurrent">＋ 新增规则</button>
               </div>
               <div v-if="alarmRuleRows.length === 0" class="empty-state alarm-empty-state">
                 <LocalDeviceEditorIcon name="alarm" />
                 <strong>暂无告警规则</strong>
                 <span>选择关联点位后新增规则，即可配置触发条件与告警级别。</span>
-                <button type="button" class="primary-soft" :disabled="!points.length" @click="addAlarmRuleForCurrent">新增规则</button>
+                <button type="button" class="primary-soft" :disabled="!selectedPoint" @click="addAlarmRuleForCurrent">新增规则</button>
               </div>
               <div v-else class="table-wrap compact alarm-table-wrap">
                 <table class="point-table editor-table modeling-table">
                   <colgroup><col class="alarm-point-column"><col class="alarm-name-column"><col class="alarm-condition-column"><col class="alarm-level-column"><col class="alarm-state-column"><col class="alarm-ops-column"></colgroup>
                   <thead><tr><th>关联点位</th><th>规则名称</th><th>触发条件</th><th>告警级别</th><th>规则状态</th><th>操作</th></tr></thead>
                   <tbody>
-                    <tr v-for="row in filteredAlarmRows" :key="`${row.pointIndex}-${row.ruleIndex}`" :class="{ 'is-selected': row.pointIndex === selectedPointIndex && row.ruleIndex === selectedAlarmRuleIndex }" @click="selectAlarmRow(row)">
+                    <tr v-for="row in filteredAlarmRows" :key="row.ruleKey" :class="{ 'is-selected': row.rowKey === selectedKey && row.ruleKey === selectedRuleKey }" @click="selectAlarmRow(row)">
                       <td><strong class="modeling-cell-title" :title="row.point.pointName || row.point.pointCode">{{ row.point.pointName || row.point.pointCode }}</strong><small class="modeling-cell-subtitle" :title="`${row.point.pointCode || '-'} / ${row.point.address || '-'}`">{{ row.point.dataType || '-' }} / {{ row.point.address || '-' }}</small></td>
                       <td><strong class="modeling-cell-title" :title="row.rule.ruleName || row.rule.ruleId || '未命名规则'">{{ row.rule.ruleName || row.rule.ruleId || '未命名规则' }}</strong><small class="modeling-cell-subtitle" :title="String(row.rule.ruleId || '-')">ID: {{ row.rule.ruleId || '-' }}</small></td>
                       <td><strong class="modeling-cell-title" :title="`${row.rule.operator || '-'} ${alarmThresholdText(row)}`">{{ row.rule.operator || '-' }} {{ alarmThresholdText(row) }}</strong><small class="modeling-cell-subtitle">持续 {{ row.rule.duration ?? '-' }} s</small></td>
-                      <td><span class="level-badge" :class="alarmLevelClass(row.rule.level)">{{ alarmLevelLabel(row.rule.level) }}</span></td><td><span class="state-badge" :class="row.rule.enabled === false ? 'is-off' : 'is-on'">{{ row.rule.enabled === false ? '禁用' : '启用' }}</span></td><td class="action-cell"><div class="row-actions"><button type="button" class="text-action" @click.stop="selectAlarmRow(row)">编辑</button><button type="button" class="text-action danger" @click.stop="removeAlarmRuleAt(row.pointIndex, row.ruleIndex)">删除</button></div></td>
+                      <td><span class="level-badge" :class="alarmLevelClass(row.rule.level)">{{ alarmLevelLabel(row.rule.level) }}</span></td><td><span class="state-badge" :class="row.rule.enabled === false ? 'is-off' : 'is-on'">{{ row.rule.enabled === false ? '禁用' : '启用' }}</span></td><td class="action-cell"><div class="row-actions"><button type="button" class="text-action" @click.stop="selectAlarmRow(row)">编辑</button><button type="button" class="text-action danger" @click.stop="removeAlarmRule(row)">删除</button></div></td>
                     </tr>
                     <tr v-if="filteredAlarmRows.length === 0"><td colspan="6">没有匹配的告警规则</td></tr>
                   </tbody>
@@ -192,24 +203,24 @@
             </section>
             <section v-if="alarmRuleRows.length" class="local-section-card editor-card alarm-editor-card">
               <header class="modeling-detail-heading"><h3>规则配置 <strong>{{ currentAlarmRule?.ruleName || currentAlarmRule?.ruleId || '未选择规则' }}</strong></h3><span>当前配置草稿</span></header>
-              <div v-if="selectedPoint && currentAlarmRule" class="alarm-rule-form">
+              <div v-if="selectedPoint && currentAlarmRule" :key="selectedRuleKey" class="alarm-rule-form">
                 <div class="alarm-point-scope">
                   <div><strong>关联点位</strong><small>{{ selectedPoint.pointName || selectedPoint.pointCode || '-' }} · {{ selectedPoint.pointCode || '-' }} / {{ selectedPoint.dataType || '-' }} / {{ selectedPoint.address || '-' }}</small></div>
                   <label class="alarm-scope-toggle"><span><strong>启用该点位告警</strong><small>作用于当前点位的告警规则</small></span><el-switch aria-label="启用该点位告警" :model-value="Boolean(selectedPoint.alarmEnabled)" @update:model-value="updateSelectedPath('alarmEnabled', $event ? 1 : 0)" /></label>
                 </div>
                 <h3 class="modeling-subheading">规则基本信息</h3>
                 <div class="form-grid alarm-rule-grid">
-                  <label class="alarm-identifier-field">规则 ID<el-input :model-value="String(currentAlarmRule.ruleId || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'ruleId', $event)" /></label>
-                  <label class="alarm-name-field">规则名称<el-input :model-value="String(currentAlarmRule.ruleName || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'ruleName', $event)" /></label>
-                  <label>告警级别<el-select :model-value="String(currentAlarmRule.level || '')" clearable @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'level', $event)"><el-option v-for="level in alarmLevels" :key="level.value" :label="level.label" :value="level.value" /></el-select></label>
-                  <label>单条规则启用<el-select :model-value="currentAlarmRule.enabled === undefined ? '' : String(Boolean(currentAlarmRule.enabled))" clearable @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'enabled', parseBooleanOption($event))"><el-option label="是" value="true" /><el-option label="否" value="false" /></el-select></label>
+                  <label data-rule-field="ruleId" class="alarm-identifier-field">规则 ID<el-input :model-value="String(currentAlarmRule.ruleId || '')" @update:model-value="updateAlarmRule('ruleId', $event)" /></label>
+                  <label data-rule-field="ruleName" class="alarm-name-field">规则名称<el-input :model-value="String(currentAlarmRule.ruleName || '')" @update:model-value="updateAlarmRule('ruleName', $event)" /></label>
+                  <label data-rule-field="level">告警级别<el-select :model-value="String(currentAlarmRule.level || '')" clearable @update:model-value="updateAlarmRule('level', $event)"><el-option v-for="level in alarmLevels" :key="level.value" :label="level.label" :value="level.value" /></el-select></label>
+                  <label data-rule-field="enabled">单条规则启用<el-select :model-value="currentAlarmRule.enabled === undefined ? '' : String(Boolean(currentAlarmRule.enabled))" clearable @update:model-value="updateAlarmRule('enabled', parseBooleanOption($event))"><el-option label="是" value="true" /><el-option label="否" value="false" /></el-select></label>
                 </div>
                 <h3 class="modeling-subheading alarm-trigger-heading">触发条件</h3>
                 <div class="form-grid alarm-rule-grid alarm-trigger-grid">
-                  <label>运算符<el-select :model-value="String(currentAlarmRule.operator || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'operator', $event)"><el-option v-for="operator in alarmOperators" :key="operator" :label="operator" :value="operator" /></el-select></label>
-                  <label>阈值<el-input-number :model-value="toNumber(currentAlarmRule.threshold)" controls-position="right" :step="0.0001" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'threshold', $event)" /></label>
-                  <label>持续时间(s)<el-input-number :model-value="toNumber(currentAlarmRule.duration)" controls-position="right" :step="1" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'duration', $event)" /></label>
-                  <label>描述<el-input :model-value="String(currentAlarmRule.description || '')" @update:model-value="updateAlarmRule(selectedAlarmRuleIndex, 'description', $event)" /></label>
+                  <label data-rule-field="operator">运算符<el-select :model-value="String(currentAlarmRule.operator || '')" @update:model-value="updateAlarmRule('operator', $event)"><el-option v-for="operator in alarmOperators" :key="operator" :label="operator" :value="operator" /></el-select></label>
+                  <label data-rule-field="threshold">阈值<el-input-number :model-value="toNumber(currentAlarmRule.threshold)" controls-position="right" :step="0.0001" @update:model-value="updateAlarmRule('threshold', $event)" /></label>
+                  <label data-rule-field="duration">持续时间(s)<el-input-number :model-value="toNumber(currentAlarmRule.duration)" controls-position="right" :step="1" @update:model-value="updateAlarmRule('duration', $event)" /></label>
+                  <label data-rule-field="description">描述<el-input :model-value="String(currentAlarmRule.description || '')" @update:model-value="updateAlarmRule('description', $event)" /></label>
                 </div>
                 <div class="alarm-condition-hint" :title="alarmTriggerHint"><span>触发预览</span><template v-for="(part, partIndex) in alarmLogicParts" :key="partIndex"><span v-if="partIndex" aria-hidden="true">›</span><strong :class="partIndex === alarmLogicParts.length - 1 ? alarmLevelClass(currentAlarmRule.level) : ''">{{ part }}</strong></template><small>仅描述条件，不执行告警</small></div>
 
@@ -244,18 +255,18 @@
                   <table class="point-table editor-table cloud-point-table">
                     <thead><tr><th>序号</th><th>点位名称</th><th>本地标识</th><th>云端属性编码</th><th>上报类型</th><th>转换规则</th><th>单位</th><th>启用状态</th><th>操作</th></tr></thead>
                     <tbody id="localCloudRows">
-                      <tr v-for="(row, index) in points" :key="row.pointCode || row.address || index" :class="{ 'is-selected': index === selectedPointIndex }" @click="selectPoint(row)">
-                        <td>{{ index + 1 }}</td><td :title="row.pointName || row.pointCode || '-'">{{ row.pointName || row.pointCode || '-' }}</td><td :title="row.pointCode || '-'">{{ row.pointCode || '-' }}</td><td :title="String(row.additionalConfig?.reportField || '-')">{{ row.additionalConfig?.reportField || '-' }}</td><td>{{ row.additionalConfig?.eventEnabled ? '属性+事件' : '属性' }}</td><td :title="transformRuleText(row)">{{ transformRuleText(row) }}</td><td :title="row.unit || '-'">{{ row.unit || '-' }}</td><td :title="cloudPointStatus(row, cloudTarget)"><span class="state-badge" :class="cloudPointStatus(row, cloudTarget) === '可上报' ? 'is-on' : 'is-off'">{{ cloudPointStatus(row, cloudTarget) }}</span></td><td class="action-cell"><div class="row-actions"><button type="button" class="text-action" @click.stop="selectPoint(row)">编辑</button></div></td>
+                      <tr v-for="{ point: row, rowKey, sourceIndex } in pointRows" :key="rowKey" :class="{ 'is-selected': rowKey === selectedKey }" @click="selectPoint(rowKey)">
+                        <td>{{ sourceIndex + 1 }}</td><td :title="row.pointName || row.pointCode || '-'">{{ row.pointName || row.pointCode || '-' }}</td><td :title="row.pointCode || '-'">{{ row.pointCode || '-' }}</td><td :title="String(row.additionalConfig?.reportField || '-')">{{ row.additionalConfig?.reportField || '-' }}</td><td>{{ row.additionalConfig?.eventEnabled ? '属性+事件' : '属性' }}</td><td :title="transformRuleText(row)">{{ transformRuleText(row) }}</td><td :title="row.unit || '-'">{{ row.unit || '-' }}</td><td :title="cloudPointStatus(row, cloudTarget)"><span class="state-badge" :class="cloudPointStatus(row, cloudTarget) === '可上报' ? 'is-on' : 'is-off'">{{ cloudPointStatus(row, cloudTarget) }}</span></td><td class="action-cell"><div class="row-actions"><button type="button" class="text-action" @click.stop="openMapping(rowKey)">编辑</button></div></td>
                       </tr>
                       <tr v-if="points.length === 0"><td colspan="9">暂无点位</td></tr>
                     </tbody>
                   </table>
                 </div>
               </section>
-                <details class="local-section-card editor-card cloud-mapping-details supplement-collapse" open>
+                <details ref="mappingDetails" class="local-section-card editor-card cloud-mapping-details supplement-collapse" open>
                   <summary>当前点位映射详情<span>{{ selectedPoint?.pointName || selectedPoint?.pointCode || '未选择点位' }}</span></summary>
                   <PointEditorHeader :point="selectedPoint" title="属性映射编辑" />
-                  <FieldGroup v-if="selectedPoint" title="云端属性映射"><PointFieldGrid layout="four-column" :fields="cloudReportFields" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></FieldGroup>
+                  <FieldGroup v-if="selectedPoint" :key="selectedKey" title="云端属性映射"><PointFieldGrid layout="four-column" :fields="cloudReportFields" :field-component="fieldComponent" :field-props="fieldProps" :update-point-field="updatePointField" /></FieldGroup>
                   <FieldGroup title="事件预览"><ul class="hint-list"><li v-for="item in eventMappingPreview" :key="item">{{ item }}</li><li v-if="eventMappingPreview.length === 0">暂无事件上报配置</li></ul></FieldGroup>
                 </details>
             </div>
@@ -271,9 +282,9 @@
         <section v-show="activeStep === 4" id="localEditorPane-json" role="tabpanel" class="local-editor-pane" data-local-editor-pane="json">
           <div class="step-grid step-grid-json">
             <section class="local-section-card json-editor-card">
-              <p class="json-edit-note">先编辑草稿，再校验并应用；保存不会自动应用未应用草稿。</p>
+              <p class="json-edit-note">{{ jsonPending ? '有未应用的 JSON 修改，请先校验并应用，或放弃本次文本修改。' : '编辑完整配置，校验通过后才会替换表单。' }}</p>
               <div class="json-editor-toolbar"><span>完整 JSON / {{ jsonSections.find(item => item.key === jsonSection)?.label }}</span><span>UTF-8</span></div>
-              <textarea id="localPointsJson" aria-label="完整设备配置 JSON" v-model="configJson" class="point-json-textarea" spellcheck="false"></textarea>
+              <textarea id="localPointsJson" aria-label="完整设备配置 JSON" v-model="configJson" class="point-json-textarea" spellcheck="false" autocomplete="off"></textarea>
               <label class="change-note-label">变更说明（仅用于本次编辑备注）<textarea v-model="changeDescription" class="change-note" placeholder="可选：记录本次配置调整目的"></textarea></label>
             </section>
             <details class="local-section-card json-sections supplement-collapse">
@@ -290,8 +301,8 @@
               <summary>配置校验<span>{{ jsonValidation.errors.length }} 错误 · {{ jsonValidation.warnings.length }} 警告</span></summary>
               <EditorSectionHeader title="配置校验" subtitle="已应用结构化配置的校验，不代表设备连通。" />
               <div class="json-validation-metrics"><MetricItem label="错误" :value="String(jsonValidation.errors.length)" :tone="jsonValidation.errors.length ? 'error' : 'ok'" /><MetricItem label="警告" :value="String(jsonValidation.warnings.length)" :tone="jsonValidation.warnings.length ? 'warn' : 'ok'" /><MetricItem label="章节" :value="String(jsonSections.length)" /><MetricItem label="点位" :value="String(points.length)" /></div>
-              <ul class="validation-list"><li v-for="item in jsonValidation.errors" :key="item" class="is-error">{{ item }}</li><li v-for="item in jsonValidation.warnings" :key="item" class="is-warn">{{ item }}</li><li v-if="!jsonValidation.errors.length && !jsonValidation.warnings.length" class="is-ok">已应用结构化配置校验通过</li></ul>
-              <p class="json-validation-note">统计与提示只反映已应用状态，未应用的 JSON 草稿不计入。保存不会自动应用草稿；再次进入本页会从当前配置恢复内容。</p>
+              <ul class="validation-list"><li v-for="item in jsonValidation.errors" :key="issueKey(item)" class="is-error"><button class="text-action" type="button" @click="locate(item)">{{ localEditorSteps[item.step].label }} · {{ item.reason }}</button></li><li v-for="item in jsonValidation.warnings" :key="item" class="is-warn">{{ item }}</li><li v-if="!jsonValidation.errors.length && !jsonValidation.warnings.length" class="is-ok">已应用结构化配置校验通过</li></ul>
+              <p class="json-validation-note">统计与提示只反映已应用状态，未应用的 JSON 草稿不计入。</p>
               </details>
               <details class="json-summary-details supplement-collapse">
               <summary>配置摘要<span>{{ currentProtocolDisplay }} · {{ points.length }} 个点位</span></summary>
@@ -300,39 +311,81 @@
             </aside>
           </div>
         </section>
+        </template>
         </div>
       </main>
       </div>
 
-      <footer class="local-options local-editor-footer">
-        <div class="local-footer-options"><label class="check-line"><input id="localOverwrite" v-model="overwrite" type="checkbox"> 覆盖已有本地临时设备</label>
-        <label class="check-line"><input id="localStartAfterSave" v-model="startAfterSave" type="checkbox"> 保存后立即本地启动</label></div>
-        <div class="local-step-actions">
-          <button id="localEditorPrevBtn" type="button" :disabled="activeStep === 0" @click="moveStep(-1)">上一步</button>
-          <button id="localEditorNextBtn" type="button" :disabled="saving || (activeStep === localEditorSteps.length - 1 && (saveBlocked || !schemaReady || protocolSwitching))" @click="activeStep === localEditorSteps.length - 1 ? save() : moveStep(1)">{{ activeStep === localEditorSteps.length - 1 ? "完成配置" : "下一步" }}</button>
-          <button id="saveLocalDeviceBtn" type="button" class="primary" :disabled="saving || saveBlocked || !schemaReady || protocolSwitching" @click="save">{{ saving ? "保存中..." : "保存并测试" }}</button>
-        </div>
-        <p v-if="saveBlocked" id="localSaveBlockedHint" class="local-footer-note" role="status">草稿已保留，当前会话不可重复保存；请关闭编辑器并显式刷新权威配置，核对后重新打开编辑。</p>
-        <p class="local-footer-note">“保存并测试”保存完整配置；仅勾选“保存后立即本地启动”才请求启动。启动受理不等于采集就绪，也不执行独立连接测试。</p>
+      <footer class="local-options local-editor-footer" :inert="!!prompt">
+        <template v-if="showReceipt && receipt">
+          <span>配置已保存，无需重复新增设备。</span>
+          <div class="local-step-actions">
+            <button type="button" @click="requestClose()">完成</button>
+            <button type="button" class="primary" @click="visitResult('/diagnostic')">查看运行状态</button>
+          </div>
+        </template>
+        <template v-else>
+          <div class="local-footer-options">
+            <label class="check-line"><input id="localStartAfterSave" v-model="startAfterSave" :disabled="busy || saveBlocked" type="checkbox"> 保存后立即本地启动</label>
+            <button v-if="receipt && !review && !jsonPending" type="button" class="text-action" :disabled="busy" @click="displayReceipt">上次保存结果</button>
+          </div>
+          <div class="local-step-actions">
+            <button type="button" :disabled="busy" @click="requestClose()">取消</button>
+            <button id="localEditorPrevBtn" type="button" :disabled="busy || activeStep === 0" @click="requestStep(activeStep - 1)">上一步</button>
+            <button id="localEditorNextBtn" type="button" :disabled="busy || activeStep >= localEditorSteps.length - 1" @click="requestStep(activeStep + 1)">下一步</button>
+            <button id="saveLocalDeviceBtn" type="button" class="primary" :disabled="!canSave" @click="save">{{ saving ? '保存中…' : startAfterSave ? '保存并启动' : '保存配置' }}</button>
+          </div>
+          <div v-if="loadError" class="local-footer-note check-error" role="alert">{{ error }}</div>
+          <div v-else-if="review" id="localSaveBlockedHint" class="local-footer-note check-warn" role="status">
+            {{ error }} 草稿已保留，不可重复保存。
+            <button type="button" :disabled="busy || targetChanged" @click="readBack">{{ reading ? '回读中…' : '回读配置' }}</button>
+            <span v-if="readbackError">{{ readbackError }}</span>
+            <template v-if="readback">当前修订 {{ readback.persistedRevision }} · {{ readback.points?.length }} 个点位
+              <button type="button" :disabled="busy || targetChanged" @click="adoptReadback">放弃草稿并加载回读配置</button>
+            </template>
+          </div>
+          <p v-else class="local-footer-note" role="status">{{ saving ? '正在提交，请等待保存结果。' : jsonPending ? '有未应用的 JSON 修改' : dirty ? '配置有未保存的修改' : '保存不会独立测试连接。' }}</p>
+        </template>
+        <div v-if="targetChanged" class="local-footer-note check-warn" role="alert">编辑目标已变化，当前草稿不能提交。<button type="button" :disabled="busy" @click="switchTarget">切换设备</button></div>
       </footer>
+      <div v-if="prompt" class="draft-mask" @click.self="answer('stay')">
+        <section role="alertdialog" aria-modal="true" aria-labelledby="localPromptTitle" class="draft-prompt">
+          <h3 id="localPromptTitle">{{ prompt.title }}</h3>
+          <p>{{ prompt.message }}</p>
+          <div class="draft-actions">
+            <button ref="stayButton" type="button" @click="answer('stay')">继续编辑</button>
+            <button v-if="prompt.json" type="button" @click="answer('discard')">放弃本次 JSON</button>
+            <button type="button" :class="prompt.json ? 'primary' : 'check-error'" @click="answer('confirm')">{{ prompt.confirm }}</button>
+          </div>
+        </section>
+      </div>
+
     </div>
   </Teleport>
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, nextTick, onBeforeUnmount, reactive, ref, watch, type PropType } from "vue";
-import { ElInput, ElInputNumber, ElSelect, ElSwitch, ElOption, ElMessage, ElMessageBox } from "element-plus";
+import { computed, defineComponent, h, inject, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch, type PropType } from "vue";
+import { ElInput, ElInputNumber, ElSelect, ElSwitch, ElOption } from "element-plus";
 
-import { classifyConfigCommitResponse, createLocalDevice, updateLocalDevice } from "@/api/config.api";
-import { ApiRequestError } from "@/api/http";
+import { getActivePinia } from "pinia";
+import { matchedRouteKey, onBeforeRouteLeave, onBeforeRouteUpdate, routerKey } from "vue-router";
+import { createLocalDevice, getLocalDevice, updateLocalDevice } from "@/api/config.api";
+import { useAppStore } from "@/stores/app.store";
+import { useDeviceStore } from "@/stores/device.store";
+import LocalSaveReceipt from "./LocalSaveReceipt.vue";
+import { localSaveFailure, resolveLocalSave, validRevision, verifiedLocalReadback, type LocalSaveOutcome, type LocalSaveReview } from "../utils/local-save-outcome";
+import { useLocalDeviceDraft, useLocalPointRows } from "../utils/useLocalDeviceDraft";
+import { localIssues, protocolPointFieldPath, type LocalIssue } from "../utils/local-device-validation";
+
 import { getProtocol } from "@/api/protocol.api";
 import ProtocolDynamicForm from "./LocalDeviceProtocolForm.vue";
 import CloudTargetForm from "./LocalDeviceCloudTargetForm.vue";
 import PointFieldGrid from "./LocalDevicePointFieldGrid.vue";
 import LocalDeviceEditorIcon from "./LocalDeviceEditorIcon.vue";
-import { buildConnectionPayload, buildProtocolInitialModel, displayProtocolFieldDescription, extractProtocolModel, getPathValue, setPathValue, validateProtocolModel, type ConnectionPayload, type ProtocolFormModel } from "@/components/protocol/protocol-form-utils";
-import { buildLocalDevicePayload, buildProtocolPointNotes, createLocalPointId, DEFAULT_ADAPTIVE_CONFIG, validateLocalDeviceDraft, type AdaptiveConfig, type CloudTargetConfig, type LocalDeviceBundle } from "@/features/device/utils/local-device-utils";
-import { buildReadonlyItems, createUniqueCode, alarmRules, supportsAlarmRuleEditing, parseBooleanOption, parseFieldValue, parsePointsJson, serializeAlarmRules, statusLabel, toNumber, type AlarmRule, type FieldValueType } from "@/features/point/utils/point-draft-utils";
+import { buildConnectionPayload, buildProtocolInitialModel, displayProtocolFieldDescription, extractProtocolModel, getPathValue, setPathValue, type ConnectionPayload, type ProtocolFormModel } from "@/components/protocol/protocol-form-utils";
+import { buildLocalDevicePayload, buildProtocolPointNotes, createLocalPointId, DEFAULT_ADAPTIVE_CONFIG, type AdaptiveConfig, type CloudTargetConfig, type LocalDeviceBundle } from "@/features/device/utils/local-device-utils";
+import { buildReadonlyItems, createUniqueCode, alarmRules, supportsAlarmRuleEditing, parseBooleanOption, parseFieldValue, serializeAlarmRules, statusLabel, toNumber, type AlarmRule, type FieldValueType } from "@/features/point/utils/point-draft-utils";
 import { buildLocalEditorChecklist, createLocalDeviceId, resolveEditorDeviceId, buildPointModelingOverview, cloneData, cloudPointStatus, cloudTargetSummary, countReportFields, defaultPointTemplate, firstPointValue, hasValue, isOpcUaProtocol, isPlainObject, normalizeCloudTarget, normalizeInitialPoints, sanitizePointForSave } from "@/features/device/utils/local-device-editor-utils";
 import type { DataPoint } from "@/types/point";
 import type { ProtocolFieldConfig, ProtocolSchema } from "@/types/protocol";
@@ -344,7 +397,7 @@ type SchemaTabKey = "protocol" | "point" | "report" | "alarm" | "metadata";
 
 interface SelectOption { label: string; value: string | number | boolean }
 interface PointEditorField { path: string; label: string; control?: FieldControl; valueType?: FieldValueType; options?: SelectOption[]; required?: boolean; description?: string; fullWidth?: boolean; disabled?: boolean; step?: number; span?: number }
-interface AlarmRuleRow { point: DataPoint; pointIndex: number; rule: AlarmRule; ruleIndex: number }
+interface AlarmRuleRow { point: DataPoint; rowKey: string; ruleKey: string; rule: AlarmRule; ruleIndex: number }
 interface SchemaRow { field: string; type: string; required: boolean; description: string }
 
 const EditorSectionHeader = defineComponent({
@@ -409,8 +462,8 @@ const PointEditorHeader = defineComponent({
   }
 });
 
-const props = defineProps<{ modelValue: boolean; editingBundle?: LocalDeviceBundle | null; protocols: ProtocolSchema[] }>();
-const emit = defineEmits<{ "update:modelValue": [value: boolean]; saved: [deviceId: string] }>();
+const props = defineProps<{ modelValue: boolean; editingBundle?: LocalDeviceBundle | null; protocols: ProtocolSchema[]; initialProtocol?: string }>();
+const emit = defineEmits<{ "update:modelValue": [value: boolean]; saved: [deviceId: string, outcome: LocalSaveOutcome] }>();
 
 const editorPanel = ref<HTMLElement | null>(null);
 const editorBody = ref<HTMLElement | null>(null);
@@ -437,10 +490,36 @@ const localEditorSteps = [
 const activeStep = ref(0);
 const completedSteps = ref(new Set<number>());
 const saving = ref(false);
-const saveBlocked = ref(false);
+// 独立挂载只使用当前编辑会话；工作台额外绑定服务器、认证、运行代次及路由。
+const pinia = getActivePinia();
+const appStore = pinia ? useAppStore(pinia) : undefined;
+const deviceStore = pinia ? useDeviceStore(pinia) : undefined;
+const router = inject(routerKey, null);
+const opened = ref(false);
+const reading = ref(false);
+const receipt = shallowRef<LocalSaveOutcome>();
+const savedName = ref("");
+const showReceipt = ref(false);
+const review = ref<LocalSaveReview>();
+const reviewMessages: Record<LocalSaveReview, string> = {
+  conflict: "配置版本冲突，请重新加载并核对修改。",
+  unknown: "提交状态、设备身份或版本未确认，请回读核对，勿重复提交。",
+  reconciled: "配置已提交，已完成权威对账，请刷新配置。",
+  recovery: "配置已提交，运行态待恢复，请刷新配置并核对运行状态。"
+};
+const readback = shallowRef<LocalDeviceBundle>();
+const readbackError = ref("");
+const loadError = ref("");
+const showIssues = ref(false);
+const revealKey = ref("");
+const busy = computed(() => saving.value || reading.value);
+const saveBlocked = computed(() => !!review.value || !!loadError.value || targetChanged.value);
+const canSave = computed(() => opened.value && props.modelValue && !busy.value && !prompt.value && !showReceipt.value
+  && !saveBlocked.value && schemaReady.value && !protocolSwitching.value && protocol.value === acceptedProtocol.value);
 let editorSession = 0;
 let schemaGeneration = 0;
-let savedInSession = false;
+let targetGeneration = 0;
+
 const schemaReady = ref(false);
 const schemaLoading = ref(false);
 const protocolSwitching = ref(false);
@@ -449,26 +528,31 @@ const deviceBase = ref<Record<string, unknown>>({});
 const connectionBase = ref<ConnectionPayload>({});
 const baseVersion = ref<number | undefined>();
 const baseRevision = ref<number | undefined>();
-const error = ref("");
+const editError = ref("");
+// 字段反馈可以被下一次编辑清除，提交结果必须保留到显式回读或离开。
+const error = computed(() => loadError.value || (review.value ? reviewMessages[review.value] : editError.value));
 const editingDeviceId = ref("");
 const deviceId = ref("");
 const deviceName = ref("");
 const protocol = ref("MODBUS_TCP");
-const overwrite = ref(false);
+
 const startAfterSave = ref(false);
 const connectionModel = ref<ProtocolFormModel>({});
 const connectionErrors = ref<string[]>([]);
 const protocolDetails = ref<Record<string, ProtocolSchema>>({});
 const points = ref<DataPoint[]>([]);
-const selectedPointIndex = ref(0);
-const selectedAlarmRuleIndex = ref(0);
+const { pointRows, byKey, selectedPoint, selectedKey, resetKeys, rowKeyFor } = useLocalPointRows(points);
+const selectedRuleKey = ref("");
+const ruleKeys = new Map<string, string[]>();
+let ruleSequence = 0;
+
 const pointKeyword = ref("");
 const pointDataTypeFilter = ref("");
 const pointReadWriteFilter = ref("");
 const alarmPointFilter = ref("");
 const alarmLevelFilter = ref("");
 const alarmEnabledFilter = ref("");
-const configJson = ref("{}");
+
 const changeDescription = ref("");
 const jsonSection = ref<JsonSectionKey>("connection");
 const schemaTab = ref<SchemaTabKey>("protocol");
@@ -476,6 +560,28 @@ const payloadPreviewMode = ref<"property" | "event" | "full">("property");
 
 const adaptive = reactive<AdaptiveConfig>({ ...DEFAULT_ADAPTIVE_CONFIG });
 const cloudTarget = reactive<CloudTargetConfig>({ enabled: false, deviceType: "SUB_DEVICE", topologyEnabled: true });
+const { configJson, jsonPending, dirty, confirmBaseline, syncJson, clearDraft } = useLocalDeviceDraft(() => {
+  // 表单尚未通过校验时也必须识别修改。对无效连接保留原模型以阻止静默丢弃。
+  try {
+    const payload = buildPayload(false);
+    // 构造请求会补齐空地址和编码；用户主动清空它们仍要触发离开保护。
+    const incomplete = points.value.filter(point => !hasValue(point.pointCode) || !hasValue(point.pointName) || !hasValue(point.address));
+    return { device: payload.device, connection: payload.connection, points: payload.points, adaptive: { ...adaptive }, incomplete };
+  } catch {
+    return { deviceBase: deviceBase.value, deviceName: deviceName.value, protocol: protocol.value, connectionBase: connectionBase.value,
+      model: connectionModel.value, adaptive, cloudTarget, points: points.value };
+  }
+});
+const requestedId = computed(() => {
+  if (!props.editingBundle) return "";
+  try { return resolveEditorDeviceId(props.editingBundle, "") || null; }
+  catch { return null; }
+});
+const boundId = ref<string | null>("");
+const targetChanged = computed(() => requestedId.value !== boundId.value && requestedId.value !== editingDeviceId.value);
+function owns(session: number, targetId = deviceId.value) {
+  return opened.value && props.modelValue && editorSession === session && targetId === deviceId.value && !targetChanged.value;
+}
 
 const booleanOptions: SelectOption[] = [{ label: "是", value: true }, { label: "否", value: false }];
 const enableOptions: SelectOption[] = [{ label: "启用", value: 1 }, { label: "禁用", value: 0 }];
@@ -491,20 +597,23 @@ const connectionFields = computed<ProtocolFieldConfig[]>(() => protocolSchema.va
 const pointFields = computed<ProtocolFieldConfig[]>(() => protocolSchema.value?.pointFields || []);
 const pointDataTypes = computed(() => protocolSchema.value?.dataTypes?.length ? protocolSchema.value.dataTypes : ["BOOLEAN", "INT", "FLOAT", "DOUBLE", "STRING"]);
 const currentProtocolDisplay = computed(() => protocolSchema.value?.title || protocol.value.replace(/_/g, " ").replace(/\bTcp\b/i, "TCP"));
-const selectedPoint = computed<DataPoint | null>(() => points.value[selectedPointIndex.value] || null);
+
 const pointModelingOverview = computed(() => buildPointModelingOverview(points.value));
 const duplicatePointCode = computed(() => pointModelingOverview.value.duplicatePointCode);
 const missingPointAddressCount = computed(() => pointModelingOverview.value.missingPointAddressCount);
 const pointCompletenessText = computed(() => pointModelingOverview.value.completenessText);
 const filteredPoints = computed(() => {
   const keyword = pointKeyword.value.trim().toLowerCase();
-  return points.value.filter((point) => {
+  return pointRows.value.filter(({ point }) => {
     const keywordOk = !keyword || [point.pointCode, point.pointName, point.address].some((value) => String(value || "").toLowerCase().includes(keyword));
     const typeOk = !pointDataTypeFilter.value || point.dataType === pointDataTypeFilter.value;
     const rwOk = !pointReadWriteFilter.value || point.readWrite === pointReadWriteFilter.value;
     return keywordOk && typeOk && rwOk;
   });
 });
+const revealedRow = computed(() => revealKey.value && !filteredPoints.value.some(row => row.rowKey === revealKey.value)
+  ? byKey.value.get(revealKey.value) : undefined);
+const visibleRows = computed(() => revealedRow.value ? [revealedRow.value, ...filteredPoints.value] : filteredPoints.value);
 const cloudTopicPreview = computed(() => cloudTarget.enabled && cloudTarget.productKey && cloudTarget.deviceName ? `/sys/${cloudTarget.productKey}/${cloudTarget.deviceName}/thing/property/post` : "未启用云上报或云身份不完整");
 const totalReportFieldCount = computed(() => countReportFields(points.value));
 const localEditorChecklist = computed<Array<{ label: string; state: ChecklistState }>>(() => {
@@ -552,11 +661,20 @@ const cloudReportFields = computed<PointEditorField[]>(() => [{ path: "additiona
 const protocolPointFields = computed<PointEditorField[]>(() => pointFields.value.map((field) => ({ path: protocolPointFieldPath(field), label: field.label || field.name, required: field.required, control: field.type === "boolean" ? "switch" : field.options?.length ? "select" : (field.type === "number" || field.type === "integer") ? "number" : "text", valueType: field.type === "boolean" ? "boolean" : field.type === "number" ? "number" : field.type === "integer" ? "integer" : "string", options: field.options?.map((option) => ({ label: option, value: option })), description: displayProtocolFieldDescription(field.description), span: protocolPointFieldSpan(field) })));
 const protocolPointTitle = computed(() => protocol.value === "MODBUS_TCP" || protocol.value === "MODBUS_RTU" ? "协议扩展（Modbus 的 dataType 会直接影响取值长度和解码）" : "协议扩展");
 const protocolPointNotes = computed(() => buildProtocolPointNotes(protocol.value, protocolSchema.value?.pointAddressHints || [], pointFields.value.length));
-const alarmRuleRows = computed<AlarmRuleRow[]>(() => points.value.flatMap((point, pointIndex) => alarmRules(point).map((rule, ruleIndex) => ({ point, pointIndex, rule, ruleIndex }))));
-const filteredAlarmRows = computed(() => alarmRuleRows.value.filter((row) => (!alarmPointFilter.value || row.point.pointId === alarmPointFilter.value) && (!alarmLevelFilter.value || row.rule.level === alarmLevelFilter.value) && (!alarmEnabledFilter.value || String(row.rule.enabled !== false) === alarmEnabledFilter.value)));
+// 规则是嵌在点位内的序列化数组。字段编辑不改变键，结构增删同步维护对应的键序列。
+const alarmRuleRows = computed<AlarmRuleRow[]>(() => pointRows.value.flatMap(({ point, rowKey }) => {
+  const keys = ruleKeys.get(rowKey) ?? [];
+  ruleKeys.set(rowKey, keys);
+  return alarmRules(point).map((rule, ruleIndex) => {
+    const ruleKey = keys[ruleIndex] ??= `rule:${++ruleSequence}`;
+    return { point, rowKey, rule, ruleKey, ruleIndex };
+  });
+}));
+const filteredAlarmRows = computed(() => alarmRuleRows.value.filter((row) => (!alarmPointFilter.value || row.rowKey === alarmPointFilter.value) && (!alarmLevelFilter.value || row.rule.level === alarmLevelFilter.value) && (!alarmEnabledFilter.value || String(row.rule.enabled !== false) === alarmEnabledFilter.value)));
 const enabledAlarmRuleCount = computed(() => alarmRuleRows.value.filter((row) => row.rule.enabled !== false).length);
 const alarmLevelCounts = computed<Record<string, number>>(() => alarmRuleRows.value.reduce<Record<string, number>>((acc, row) => { const level = String(row.rule.level || "UNSET"); acc[level] = (acc[level] || 0) + 1; return acc; }, {}));
-const currentAlarmRule = computed(() => selectedPoint.value ? alarmRules(selectedPoint.value)[selectedAlarmRuleIndex.value] || null : null);
+const selectedAlarm = computed(() => alarmRuleRows.value.find(row => row.rowKey === selectedKey.value && row.ruleKey === selectedRuleKey.value));
+const currentAlarmRule = computed(() => selectedAlarm.value?.rule ?? null);
 const alarmLogicParts = computed(() => {
   if (!currentAlarmRule.value || !selectedPoint.value) return ["未选择规则"];
   const unit = selectedPoint.value.unit ? String(selectedPoint.value.unit) : "";
@@ -579,7 +697,17 @@ const jsonSections = computed(() => [
   { key: "debug" as const, label: "调试开关", status: "未配置" },
   { key: "metadata" as const, label: "自定义元数据", status: changeDescription.value ? "有修改" : "未配置" }
 ]);
-const jsonValidation = computed(() => validateConfigSnapshot(buildConfigSnapshot()));
+const issues = computed(() => localIssues({
+  deviceId: deviceId.value, deviceName: deviceName.value, protocol: protocol.value, adaptive,
+  connection: connectionModel.value, connectionFields: connectionFields.value, pointFields: pointFields.value,
+  points: points.value, cloudTarget
+}, rowKeyFor));
+const jsonValidation = computed(() => {
+  const warnings: string[] = [];
+  if (!points.value.some(point => point.alarmEnabled)) warnings.push("尚未启用点位告警规则");
+  if (!totalReportFieldCount.value) warnings.push("尚未配置上报属性");
+  return { errors: issues.value, warnings };
+});
 const activeSchemaRows = computed<SchemaRow[]>(() => {
   if (schemaTab.value === "protocol") return connectionFields.value.map((field) => ({ field: field.name, type: field.type || "string", required: Boolean(field.required), description: displayProtocolFieldDescription(field.description || field.label || "ProtocolDescriptor 字段") }));
   if (schemaTab.value === "point") return ["pointName", "pointCode", "dataType", "address", "readWrite", "scalingFactor", "offset", "unit", "precision", "collectionMode", "cacheEnabled", "cacheDuration", "priority", "remark"].map((field) => ({ field, type: "DataPoint", required: ["pointName", "pointCode", "address"].includes(field), description: "来自 DataPoint 类型" }));
@@ -592,42 +720,85 @@ const connectionAddressSummary = computed(() => String(connectionModel.value.hos
 function normalizePointsForEditor(rawPoints: DataPoint[], currentDeviceId: string, currentProtocol: string): DataPoint[] { return normalizeInitialPoints(rawPoints, currentDeviceId, currentProtocol, { adaptive: { ...adaptive }, pointDataTypes: pointDataTypes.value }); }
 function buildDefaultPoint(currentDeviceId: string, currentProtocol: string, overrides: Partial<DataPoint> = {}): DataPoint { return defaultPointTemplate(currentDeviceId, currentProtocol, overrides, { adaptive: { ...adaptive }, pointDataTypes: pointDataTypes.value }); }
 function setActiveStep(index: number) {
+  showReceipt.value = false;
   completedSteps.value = new Set([...completedSteps.value, activeStep.value]);
-  activeStep.value = Math.max(0, Math.min(localEditorSteps.length - 1, index));
-  if (activeStep.value === 2 && alarmPointFilter.value && selectedPoint.value?.pointId !== alarmPointFilter.value) selectAlarmPointFilter();
-  if (activeStep.value === 4) syncJsonFromState();
-  void nextTick(() => {
-    if (editorBody.value) {
-      editorBody.value.scrollTop = 0;
-    }
-  });
+  activeStep.value = index;
+  if (index === 2 && alarmPointFilter.value && selectedKey.value !== alarmPointFilter.value) selectAlarmPointFilter();
+  if (index === 4 && !jsonPending.value) syncJsonFromState();
+  const session = editorSession;
+  void nextTick(() => { if (session === editorSession && editorBody.value) editorBody.value.scrollTop = 0; });
 }
-function moveStep(delta: number) { setActiveStep(activeStep.value + delta); }
+async function requestStep(index: number) {
+  if (busy.value || prompt.value || index < 0 || index >= localEditorSteps.length) return;
+  if (!showReceipt.value && index === activeStep.value) return;
+  const session = editorSession;
+  if (jsonPending.value && !(await resolveJson())) return;
+  if (session === editorSession && !busy.value) setActiveStep(index);
+}
+function clearSession() {
+  editorSession++;
+  schemaGeneration++;
+  targetGeneration++;
+  answer("stay");
+  clearDraft();
+  resetKeys([]);
+  ruleKeys.clear();
+  points.value = [];
+  selectedRuleKey.value = revealKey.value = "";
+  deviceBase.value = connectionBase.value = {};
+  connectionModel.value = {};
+  connectionErrors.value = [];
+  protocolDetails.value = {};
+  deviceName.value = deviceId.value = editingDeviceId.value = savedName.value = "";
+  Object.assign(cloudTarget, { enabled: false, deviceType: "SUB_DEVICE", productKey: "", deviceName: "", topologyEnabled: true });
+  baseVersion.value = baseRevision.value = undefined;
+  readback.value = receipt.value = review.value = undefined;
+  editError.value = loadError.value = readbackError.value = pointKeyword.value = changeDescription.value = "";
+  showReceipt.value = saving.value = reading.value = showIssues.value = false;
+  schemaReady.value = schemaLoading.value = protocolSwitching.value = startAfterSave.value = false;
+}
 function reset(bundle: LocalDeviceBundle | null = null) {
-  editorSession += 1;
-  schemaGeneration += 1;
-  saving.value = false;
-  saveBlocked.value = false;
-  savedInSession = false;
-  protocolChanged.value = false;
+  clearSession();
+  boundId.value = requestedId.value;
+  try { initializeDraft(bundle); }
+  catch {
+    clearSession();
+    loadError.value = "无法核实本地配置的设备、点位或修订，请关闭并重新读取。";
+  }
+}
+function initializeDraft(bundle: LocalDeviceBundle | null) {
+
   pointDetailTab.value = "base";
   alarmPointFilter.value = ""; alarmLevelFilter.value = ""; alarmEnabledFilter.value = "";
-  activeStep.value = 0; completedSteps.value = new Set(); error.value = ""; pointKeyword.value = ""; pointDataTypeFilter.value = ""; pointReadWriteFilter.value = ""; changeDescription.value = "";
+  activeStep.value = 0; completedSteps.value = new Set(); editError.value = ""; pointKeyword.value = ""; pointDataTypeFilter.value = ""; pointReadWriteFilter.value = ""; changeDescription.value = "";
   const device = bundle?.device || {}; const connection = bundle?.connection || {};
   deviceBase.value = cloneData(device);
   connectionBase.value = cloneData(connection);
   baseVersion.value = bundle?.configVersion;
   baseRevision.value = bundle?.persistedRevision;
   editingDeviceId.value = bundle ? resolveEditorDeviceId(bundle, "") : "";
-  deviceId.value = editingDeviceId.value || createLocalDeviceId();
-  deviceName.value = String(device.deviceName || ""); protocol.value = String(device.protocolType || connection.connectionType || visibleProtocols.value[0]?.protocol || "MODBUS_TCP"); overwrite.value = Boolean(editingDeviceId.value); startAfterSave.value = false;
+  const id = editingDeviceId.value;
+  if (bundle && (!id || id !== id.trim() || !bundle.device || !bundle.connection || !Array.isArray(bundle.points)
+    || !validRevision(baseVersion.value) || !validRevision(baseRevision.value)
+    || (device.configSource != null && device.configSource !== "local") || device.temporaryConfig === false
+    || (connection.deviceId != null && connection.deviceId !== id))) throw new Error("本地设备归属或修订未确认");
+  deviceId.value = id || createLocalDeviceId();
+
+  deviceName.value = String(device.deviceName || "");
+  protocol.value = bundle ? String(device.protocolType || connection.connectionType || "")
+    : props.initialProtocol?.trim() || visibleProtocols.value.find(item => item.implemented !== false)?.protocol || "";
   acceptedProtocol.value = protocol.value;
   adaptive.baseCollectionInterval = Number(device.collectionInterval ?? DEFAULT_ADAPTIVE_CONFIG.baseCollectionInterval); adaptive.minCollectionInterval = Number(firstPointValue(bundle?.points, "minCollectionInterval") ?? DEFAULT_ADAPTIVE_CONFIG.minCollectionInterval); adaptive.maxCollectionInterval = Number(firstPointValue(bundle?.points, "maxCollectionInterval") ?? DEFAULT_ADAPTIVE_CONFIG.maxCollectionInterval); adaptive.pointChangeThreshold = Number(firstPointValue(bundle?.points, "pointChangeThreshold") ?? DEFAULT_ADAPTIVE_CONFIG.pointChangeThreshold);
   Object.assign(cloudTarget, { enabled: false, deviceType: "SUB_DEVICE", productKey: "", deviceName: "", topologyEnabled: true }, normalizeCloudTarget(bundle?.cloudTarget ?? device.cloudTarget));
-  points.value = normalizePointsForEditor(bundle?.points || [], deviceId.value || "local-device", protocol.value); if (points.value.length === 0) addPoint(); selectedPointIndex.value = points.value.length ? 0 : -1; selectedAlarmRuleIndex.value = 0;
-  connectionModel.value = connectionFields.value.length ? extractProtocolModel(connectionFields.value, connection as ConnectionPayload) : buildProtocolInitialModel(connectionFields.value); syncJsonFromState(); void ensureProtocolSchema(protocol.value);
+  resetKeys(bundle?.points || []);
+  points.value = normalizePointsForEditor(bundle?.points || [], deviceId.value, protocol.value);
+  if (!bundle) addPoint();
+  if (pointRows.value.length) selectPoint(pointRows.value[0].rowKey);
+  connectionModel.value = extractProtocolModel(connectionFields.value, connectionBase.value);
+  confirmBaseline();
+  void ensureProtocolSchema(protocol.value);
 }
-const protocolChanged = ref(false);
+
 async function onProtocolChanged() {
   const nextProtocol = protocol.value;
   protocol.value = acceptedProtocol.value;
@@ -635,70 +806,133 @@ async function onProtocolChanged() {
   const session = editorSession;
   protocolSwitching.value = true;
   try {
-    await ElMessageBox.confirm("切换协议将重建连接参数。点位身份、地址、告警、通用参数和已有扩展均保留，请按新协议检查地址、类型及扩展的兼容性。", "切换设备协议", { confirmButtonText: "确认切换", cancelButtonText: "取消", type: "warning" });
-    if (!props.modelValue || session !== editorSession) return;
+    const choice = await ask({ title: "切换设备协议", message: "将重建连接参数。已有点位、地址、规则和扩展保留，请检查新协议的兼容性。", confirm: "确认切换" });
+    if (choice !== "confirm" || !owns(session)) return;
+
     protocol.value = nextProtocol;
     acceptedProtocol.value = nextProtocol;
-    protocolChanged.value = true;
+
     connectionBase.value = {};
     connectionModel.value = {};
     await ensureProtocolSchema(nextProtocol);
-  } catch { /* 取消切换时维持原协议与完整草稿。 */ }
+  }
   finally { if (session === editorSession) protocolSwitching.value = false; }
 }
 async function ensureProtocolSchema(protocolCode: string) {
   const normalizedProtocol = protocolCode.trim();
   schemaReady.value = false;
   schemaLoading.value = Boolean(normalizedProtocol);
-  if (!normalizedProtocol) return;
+  if (!normalizedProtocol || visibleProtocols.value.filter(item => item.protocol === normalizedProtocol).length !== 1) {
+    schemaLoading.value = false;
+    editError.value = "协议字段不可用，请重新加载协议清单或手动选择已支持的协议。";
+    return;
+  }
   const session = editorSession;
   const generation = ++schemaGeneration;
   const draftAtStart = JSON.stringify(connectionModel.value);
-  const canCommit = () => props.modelValue && session === editorSession && generation === schemaGeneration && protocol.value === normalizedProtocol;
+  const canCommit = () => owns(session) && generation === schemaGeneration && protocol.value === normalizedProtocol;
   const applySchema = (detail: ProtocolSchema) => {
     if (!canCommit()) return;
+    if (detail.protocol !== normalizedProtocol || !hasRenderableProtocolFields(detail)) throw new Error("协议字段无法核实");
+    if (detail.implemented === false || detail.implementationState === "UNSUPPORTED") {
+      editError.value = "该协议暂未支持，无法保存配置。";
+      return;
+    }
+    const pristine = !dirty.value;
     protocolDetails.value = { ...protocolDetails.value, [normalizedProtocol]: detail };
     // Schema 迟到只补缺省字段，绝不重置已加载连接或用户修改后的草稿。
     if (JSON.stringify(connectionModel.value) === draftAtStart) {
       const loaded = extractProtocolModel(detail.connectionFields || [], connectionBase.value);
       connectionModel.value = { ...buildProtocolInitialModel(detail.connectionFields || []), ...loaded, ...connectionModel.value };
     }
-    protocolChanged.value = false;
+    if (pristine) confirmBaseline();
     schemaReady.value = true;
     schemaLoading.value = false;
-    syncJsonFromState();
+    editError.value = "";
+    if (activeStep.value === 4 && !jsonPending.value) syncJsonFromState();
   };
   const existing = protocolDetails.value[normalizedProtocol] || props.protocols.find((item) => item.protocol === normalizedProtocol);
-  if (hasRenderableProtocolFields(existing)) {
-    applySchema(existing);
+  if (existing?.implemented === false || existing?.implementationState === "UNSUPPORTED") {
+    editError.value = "该协议暂未支持，无法保存配置。";
+    schemaLoading.value = false;
     return;
   }
   try {
-    const detail = await getProtocol(normalizedProtocol);
-    applySchema(detail);
-  } catch (caught) {
-    if (canCommit()) { schemaLoading.value = false; error.value = caught instanceof Error ? `协议字段加载失败：${caught.message}` : "协议字段加载失败"; }
+    applySchema(hasRenderableProtocolFields(existing) ? existing : await getProtocol(normalizedProtocol));
+  } catch {
+    if (canCommit()) editError.value = "协议字段加载失败，请返回基础连接重新读取。";
+  } finally {
+    if (session === editorSession && generation === schemaGeneration) schemaLoading.value = false;
   }
 }
-function hasRenderableProtocolFields(schema: ProtocolSchema | null | undefined): schema is ProtocolSchema { return Boolean(schema && Array.isArray(schema.connectionFields)); }
-function addPoint() { const pointCode = createUniqueCode(points.value, "point"); const point = buildDefaultPoint(deviceId.value || "local-device", protocol.value, { pointCode, pointName: `点位 ${points.value.length + 1}` }); points.value = [...points.value, point]; selectedPointIndex.value = points.value.length - 1; syncJsonFromState(); }
-function duplicatePoint(row?: DataPoint) { const source = row || selectedPoint.value; const sourceIndex = row ? points.value.indexOf(row) : selectedPointIndex.value; if (!source) return; const clone = cloneData(source); delete clone.id; clone.pointId = createLocalPointId(); delete clone.createTime; delete clone.updateTime; delete clone.stableCount; delete clone.lastValue; delete clone.changeRate; delete clone.lastAdjustTime; delete clone.reportFieldConflict; clone.pointCode = createUniqueCode(points.value, `${source.pointCode || "point"}_copy`); clone.pointName = `${source.pointName || source.pointCode || "点位"} 副本`; if (isPlainObject(clone.additionalConfig) && hasValue(clone.additionalConfig.reportField)) clone.additionalConfig.reportField = `${clone.additionalConfig.reportField}_copy`; points.value.splice(Math.max(0, sourceIndex) + 1, 0, clone); selectedPointIndex.value = Math.max(0, sourceIndex) + 1; syncJsonFromState(); }
-async function removePoint(row?: DataPoint) { const index = row ? points.value.indexOf(row) : selectedPointIndex.value; const point = points.value[index]; if (!point || index < 0) return; try { await ElMessageBox.confirm(`确认删除点位 ${point.pointCode || point.pointName || "当前点位"} 吗？`, "删除点位", { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" }); } catch { return; } points.value.splice(index, 1); selectedPointIndex.value = points.value.length ? Math.min(index, points.value.length - 1) : -1; selectedAlarmRuleIndex.value = 0; syncJsonFromState(); }
-function selectPoint(row: DataPoint) { selectedPointIndex.value = points.value.indexOf(row); selectedAlarmRuleIndex.value = 0; }
-async function openPointDetails(row: DataPoint) {
-  selectPoint(row);
+
+function hasRenderableProtocolFields(schema: ProtocolSchema | null | undefined): schema is ProtocolSchema {
+  return Boolean(schema && Array.isArray(schema.connectionFields) && schema.connectionFields.length > 0);
+}
+function addPoint() {
+  const pointCode = createUniqueCode(points.value, "point");
+  const point = buildDefaultPoint(deviceId.value, protocol.value, { pointCode, pointName: `点位 ${points.value.length + 1}` });
+  points.value.push(point);
+  selectPoint(rowKeyFor(point));
+  revealKey.value = selectedKey.value;
+}
+function duplicatePoint(key = selectedKey.value) {
+  const row = byKey.value.get(key);
+  if (!row) return;
+  const source = row.point;
+  const copy = cloneData(source);
+  for (const field of ["id", "createTime", "updateTime", "stableCount", "lastValue", "changeRate", "lastAdjustTime", "reportFieldConflict"]) delete copy[field];
+  copy.pointId = createLocalPointId();
+  copy.pointCode = createUniqueCode(points.value, `${source.pointCode || "point"}_copy`);
+  copy.pointName = `${source.pointName || source.pointCode || "点位"} 副本`;
+  if (copy.additionalConfig && hasValue(copy.additionalConfig.reportField)) copy.additionalConfig.reportField = `${copy.additionalConfig.reportField}_copy`;
+  points.value.splice(row.sourceIndex + 1, 0, copy);
+  selectPoint(rowKeyFor(copy));
+  revealKey.value = selectedKey.value;
+}
+async function removePoint(key: string) {
+  const point = byKey.value.get(key)?.point;
+  const session = editorSession;
+  if (!point) return;
+  const choice = await ask({ title: "删除点位", message: `确认删除点位 ${point.pointCode || point.pointName || "当前点位"} 及其规则和上报映射？`, confirm: "删除" });
+  const row = byKey.value.get(key);
+  if (choice !== "confirm" || !owns(session) || !row || row.point !== point || busy.value) return;
+  points.value.splice(row.sourceIndex, 1);
+  ruleKeys.delete(key);
+  if (selectedKey.value === key) selectedKey.value = selectedRuleKey.value = "";
+  if (alarmPointFilter.value === key) alarmPointFilter.value = "";
+  if (revealKey.value === key) revealKey.value = "";
+}
+function selectPoint(key: string) {
+  if (!byKey.value.has(key)) return;
+  selectedKey.value = key;
+  selectedRuleKey.value = alarmRuleRows.value.find(row => row.rowKey === key)?.ruleKey ?? "";
+}
+async function openPointDetails(key: string) {
+  const session = editorSession;
+  selectPoint(key);
   await nextTick();
+  if (!owns(session) || selectedKey.value !== key) return;
   pointDetails.value?.focus({ preventScroll: true });
   pointDetails.value?.scrollIntoView({ block: "nearest" });
 }
-function updatePointField(field: PointEditorField, value: unknown) { updateSelectedPath(field.path, parseFieldValue(value, field.valueType)); }
-function updateRowPointField(point: DataPoint, field: PointEditorField, value: unknown) {
-  if (!points.value.includes(point)) return;
-  updatePointPath(point, field.path, parseFieldValue(value, field.valueType));
+// 详情与映射共用这一回调。切行或替换快照后，旧控件的延后事件不再有写入权。
+const updatePointField = computed(() => {
+  const key = selectedKey.value;
+  const point = selectedPoint.value;
+  return (field: PointEditorField, value: unknown) => {
+    if (!point || key !== selectedKey.value || byKey.value.get(key)?.point !== point || busy.value) return;
+    updatePointPath(point, field.path, parseFieldValue(value, field.valueType));
+  };
+});
+function updateRowPointField(key: string, field: PointEditorField, value: unknown) {
+  const row = byKey.value.get(key);
+  if (row && !busy.value) updatePointPath(row.point, field.path, parseFieldValue(value, field.valueType));
+
 }
 function updateSelectedPath(path: string, value: unknown) {
   const point = selectedPoint.value;
-  if (!point) return;
+  if (!point || busy.value) return;
   updatePointPath(point, path, value);
 }
 // 行编辑与选中详情共用原来的路径写入及协议联动，不克隆或替换原点位对象。
@@ -718,28 +952,64 @@ function updatePointPath(point: DataPoint, path: string, value: unknown) {
   }
   if (path === "additionalConfig.topic" && protocol.value === "MQTT" && (!hasValue(previousAddress) || String(previousAddress).trim() === String(previousTopic || "").trim())) point.address = String(value || "");
   if (path === "additionalConfig.nodeId" && isOpcUaProtocol(protocol.value) && (!hasValue(previousAddress) || String(previousAddress).trim() === String(previousNodeId || "").trim())) point.address = String(value || "");
-  syncJsonFromState();
+
 }
-function updateAlarmRule(index: number, field: string, value: unknown) { const point = selectedPoint.value; if (!point || index < 0 || !canEditAlarmRules(point)) return; const rules = alarmRules(point); while (rules.length <= index) rules.push({}); if (value === undefined || value === null || value === "") delete rules[index][field]; else rules[index][field] = value; point.alarmEnabled = rules.length ? 1 : 0; point.alarmRule = serializeAlarmRules(rules); syncJsonFromState(); }
-function addAlarmRuleForCurrent() { if (!selectedPoint.value && points.value.length) selectedPointIndex.value = 0; const point = selectedPoint.value; if (!point || !canEditAlarmRules(point)) return; const rules = alarmRules(point); rules.push({ ruleId: createUniqueCode(rules.map((rule) => ({ pointCode: String(rule.ruleId || "") } as DataPoint)), "rule"), ruleName: "新告警规则", operator: ">=", enabled: true, level: "WARNING" }); point.alarmEnabled = 1; point.alarmRule = serializeAlarmRules(rules); selectedAlarmRuleIndex.value = rules.length - 1; syncJsonFromState(); }
-function removeAlarmRuleAt(pointIndex: number, ruleIndex: number) { const point = points.value[pointIndex]; if (!point || !canEditAlarmRules(point)) return; const rules = alarmRules(point); rules.splice(ruleIndex, 1); point.alarmRule = serializeAlarmRules(rules); point.alarmEnabled = rules.length ? 1 : 0; selectedPointIndex.value = pointIndex; selectedAlarmRuleIndex.value = Math.max(0, Math.min(ruleIndex, rules.length - 1)); syncJsonFromState(); }
+function updateAlarmRule(field: string, value: unknown) {
+  const row = selectedAlarm.value;
+  if (!row || busy.value || !canEditAlarmRules(row.point)) return;
+  const rules = alarmRules(row.point);
+  const rule = rules[row.ruleIndex];
+  if (!rule) return;
+  if (value == null || value === "") delete rule[field];
+  else rule[field] = value;
+  if (!Object.keys(rule).length) { removeAlarmRule(row); return; }
+  row.point.alarmRule = serializeAlarmRules(rules);
+}
+function addAlarmRuleForCurrent() {
+  const point = selectedPoint.value;
+  if (!point || !canEditAlarmRules(point)) return;
+  const rules = alarmRules(point);
+  const ruleId = createUniqueCode(rules.map(rule => ({ pointCode: String(rule.ruleId || "") })), "rule");
+  rules.push({ ruleId, ruleName: "新告警规则", operator: ">=", enabled: true, level: "WARNING" });
+  point.alarmEnabled = 1;
+  point.alarmRule = serializeAlarmRules(rules);
+  selectedRuleKey.value = ruleAt(selectedKey.value, rules.length - 1)?.ruleKey ?? "";
+}
+function ruleAt(rowKey: string, ruleIndex: number) {
+  return alarmRuleRows.value.find(row => row.rowKey === rowKey && row.ruleIndex === ruleIndex);
+}
+function removeAlarmRule(target: AlarmRuleRow) {
+  const row = alarmRuleRows.value.find(item => item.ruleKey === target.ruleKey && item.rowKey === target.rowKey);
+  if (!row || !canEditAlarmRules(row.point)) return;
+  const rules = alarmRules(row.point);
+  rules.splice(row.ruleIndex, 1);
+  ruleKeys.get(row.rowKey)?.splice(row.ruleIndex, 1);
+  if (selectedRuleKey.value === row.ruleKey) selectedRuleKey.value = "";
+  row.point.alarmRule = serializeAlarmRules(rules);
+  if (!rules.length) row.point.alarmEnabled = 0;
+}
+
 function canEditAlarmRules(point: DataPoint): boolean {
   if (supportsAlarmRuleEditing(point)) return true;
-  error.value = "原规则保留：当前告警格式不支持结构化编辑，请使用 JSON 高级编辑。";
+  editError.value = "原规则保留：当前告警格式不支持结构化编辑，请使用 JSON 高级编辑。";
   return false;
 }
-function selectAlarmRow(row: AlarmRuleRow) { selectedPointIndex.value = row.pointIndex; selectedAlarmRuleIndex.value = row.ruleIndex; }
+function selectAlarmRow(row: AlarmRuleRow) {
+  if (byKey.value.get(row.rowKey)?.point !== row.point) return;
+  selectedKey.value = row.rowKey;
+  selectedRuleKey.value = row.ruleKey;
+}
 // 点位筛选同时明确新规则的关联对象，避免新增到不可见的其他点位。
 function selectAlarmPointFilter() {
   if (!alarmPointFilter.value) return;
-  const point = points.value.find((item) => item.pointId === alarmPointFilter.value);
+  const point = byKey.value.get(alarmPointFilter.value)?.point;
   if (!point) {
     alarmPointFilter.value = "";
     return;
   }
   const firstRule = filteredAlarmRows.value.find((row) => row.point === point);
   if (firstRule) selectAlarmRow(firstRule);
-  else selectPoint(point);
+  else selectPoint(alarmPointFilter.value);
 }
 
 function updateCloudTargetField(key: keyof CloudTargetConfig, value: unknown) {
@@ -748,139 +1018,203 @@ function updateCloudTargetField(key: keyof CloudTargetConfig, value: unknown) {
   } else {
     cloudTarget[key] = String(value || "") as never;
   }
-  syncJsonFromState();
 }
 
-function syncDeviceIdToPoints() { points.value = points.value.map((point) => ({ ...point, deviceId: deviceId.value || "local-device" })); syncJsonFromState(); }
-function syncAdaptiveToPoints() { points.value = points.value.map((point) => ({ ...point, baseCollectionInterval: adaptive.baseCollectionInterval, currentCollectionInterval: adaptive.baseCollectionInterval, minCollectionInterval: adaptive.minCollectionInterval, maxCollectionInterval: adaptive.maxCollectionInterval, pointChangeThreshold: adaptive.pointChangeThreshold })); syncJsonFromState(); }
-function syncJsonFromState() { try { configJson.value = JSON.stringify(buildConfigSnapshot(), null, 2); } catch (caught) { error.value = caught instanceof Error ? caught.message : "连接参数格式错误"; } }
-function formatConfigJson() { try { configJson.value = JSON.stringify(JSON.parse(configJson.value || "{}"), null, 2); error.value = ""; } catch (caught) { error.value = caught instanceof Error ? `JSON 格式错误：${caught.message}` : "JSON 格式错误"; } }
-function applyConfigJson() { try { const parsed = JSON.parse(configJson.value || "{}"); applyConfigSnapshot(parsed); error.value = ""; syncJsonFromState(); } catch (caught) { error.value = caught instanceof Error ? `JSON 格式错误：${caught.message}` : "JSON 格式错误"; } }
-function buildConfigSnapshot() { return { device: { ...cloneData(deviceBase.value), deviceId: deviceId.value, deviceName: deviceName.value, protocolType: protocol.value, collectionInterval: adaptive.baseCollectionInterval, cloudTarget: { ...cloneData(isPlainObject(deviceBase.value.cloudTarget) ? deviceBase.value.cloudTarget : {}), ...cloudTarget } }, adaptive: { ...adaptive }, connection: buildConnectionPayload(connectionFields.value, connectionModel.value, { ...connectionBase.value, deviceId: deviceId.value, connectionType: protocol.value }), points: cloneData(points.value), cloudTarget: { ...cloudTarget }, uiSession: { changeDescription: changeDescription.value || undefined } }; }
-function applyConfigSnapshot(value: unknown) {
-  if (!isPlainObject(value)) throw new Error("配置必须是 JSON 对象");
-  const device = isPlainObject(value.device) ? value.device : {};
-  const adaptiveValue = isPlainObject(value.adaptive) ? value.adaptive : {};
-  const identity = resolveEditorDeviceId(value, deviceId.value);
-  const nextProtocol = String(value.protocol || device.protocolType || protocol.value || "MODBUS_TCP");
-  if (nextProtocol !== acceptedProtocol.value) throw new Error("请先在基础连接中确认切换协议，再应用 JSON");
-  deviceBase.value = { ...deviceBase.value, ...cloneData(device) };
-  deviceId.value = identity;
-  deviceName.value = String(value.deviceName || device.deviceName || deviceName.value || "");
-  protocol.value = String(value.protocol || device.protocolType || protocol.value || "MODBUS_TCP");
-  adaptive.baseCollectionInterval = Number(adaptiveValue.baseCollectionInterval || device.collectionInterval || adaptive.baseCollectionInterval);
-  adaptive.minCollectionInterval = Number(adaptiveValue.minCollectionInterval || adaptive.minCollectionInterval);
-  adaptive.maxCollectionInterval = Number(adaptiveValue.maxCollectionInterval || adaptive.maxCollectionInterval);
-  adaptive.pointChangeThreshold = Number(adaptiveValue.pointChangeThreshold ?? adaptive.pointChangeThreshold);
-  if (isPlainObject(value.cloudTarget) || isPlainObject(device.cloudTarget)) {
-    Object.assign(cloudTarget, { enabled: false, deviceType: "SUB_DEVICE", productKey: "", deviceName: "", topologyEnabled: true }, normalizeCloudTarget(isPlainObject(value.cloudTarget) ? value.cloudTarget : device.cloudTarget));
+function syncAdaptiveToPoints() {
+  for (const point of points.value) Object.assign(point, adaptive, { currentCollectionInterval: adaptive.baseCollectionInterval });
+}
+function syncJsonFromState() {
+  try { syncJson(buildConfigSnapshot()); }
+  catch { syncJson({}); editError.value = "请先修正基础连接中的参数格式，再恢复当前配置。"; }
+}
+function formatConfigJson() {
+  try { configJson.value = JSON.stringify(JSON.parse(configJson.value), null, 2); editError.value = ""; }
+  catch { editError.value = "JSON 格式错误，请检查括号、引号和逗号。"; }
+}
+async function restoreJson() {
+  if (!jsonPending.value) { syncJsonFromState(); return; }
+  await resolveJson();
+}
+function applyConfigJson(): boolean {
+  if (busy.value || prompt.value || protocolSwitching.value) return false;
+  if (!schemaReady.value) { editError.value = "请先在基础连接中加载有效的协议定义。"; return false; }
+  try {
+    const candidate = prepareSnapshot(JSON.parse(configJson.value));
+    if (typeof candidate === "string") { editError.value = candidate; return false; }
+    const selected = selectedKey.value;
+    deviceBase.value = candidate.device;
+    deviceName.value = candidate.deviceName;
+    Object.assign(adaptive, candidate.adaptive);
+    Object.assign(cloudTarget, candidate.cloudTarget);
+    connectionBase.value = candidate.connection;
+    connectionModel.value = candidate.model;
+    changeDescription.value = candidate.note;
+    ruleKeys.clear();
+    points.value = candidate.points;
+    selectedRuleKey.value = "";
+    if (!byKey.value.has(selected)) selectedKey.value = "";
+    if (!byKey.value.has(alarmPointFilter.value)) alarmPointFilter.value = "";
+    editError.value = "";
+    syncJsonFromState();
+    return true;
+  } catch {
+    editError.value = "JSON 格式或字段类型错误，原表单未修改。";
+    return false;
   }
-  if (isPlainObject(value.connection)) {
-    connectionBase.value = cloneData(value.connection);
-    connectionModel.value = extractProtocolModel(connectionFields.value, connectionBase.value);
-  }
-  if (Array.isArray(value.points)) {
-    const currentCode = selectedPoint.value?.pointCode || null;
-    const normalized = normalizePointsForEditor(parsePointsJson(JSON.stringify(value.points)), identity, protocol.value);
-    points.value = normalized;
-    const nextIndex = currentCode ? normalized.findIndex((item) => item.pointCode === currentCode) : -1;
-    selectedPointIndex.value = nextIndex >= 0 ? nextIndex : (normalized.length ? 0 : -1);
-  }
-  if (isPlainObject(value.uiSession) && hasValue(value.uiSession.changeDescription)) {
-    changeDescription.value = String(value.uiSession.changeDescription);
-  }
-  void ensureProtocolSchema(protocol.value);
 }
 
-function validateConfigSnapshot(value: ReturnType<typeof buildConfigSnapshot>) { const warnings: string[] = []; const errors = [...validateLocalDeviceDraft({ deviceId: value.device.deviceId, deviceName: value.device.deviceName, protocol: value.device.protocolType, points: value.points, cloudTarget: value.cloudTarget }), ...validateProtocolModel(connectionFields.value, value.connection as ProtocolFormModel)]; if (!value.points.some((point) => point.alarmEnabled)) warnings.push("尚未启用点位告警规则"); if (!totalReportFieldCount.value) warnings.push("尚未配置 reportField 上报属性"); return { errors, warnings }; }
+function buildConfigSnapshot() { return { device: { ...cloneData(deviceBase.value), connectionType: protocol.value, deviceId: deviceId.value, deviceName: deviceName.value, protocolType: protocol.value, collectionInterval: adaptive.baseCollectionInterval, cloudTarget: { ...cloneData(isPlainObject(deviceBase.value.cloudTarget) ? deviceBase.value.cloudTarget : {}), ...cloudTarget } }, adaptive: { ...adaptive }, connection: buildConnectionPayload(connectionFields.value, connectionModel.value, { ...connectionBase.value, deviceId: deviceId.value, connectionType: protocol.value }), points: cloneData(points.value), cloudTarget: { ...cloudTarget }, uiSession: { changeDescription: changeDescription.value || undefined } }; }
+// 先校验完整候选快照，再一次性替换。此处不得写入响应式表单、修订或选中行。
+function prepareSnapshot(value: unknown) {
+  if (!isPlainObject(value) || !isPlainObject(value.device) || !isPlainObject(value.connection)
+    || !isPlainObject(value.adaptive) || !isPlainObject(value.cloudTarget) || !Array.isArray(value.points)
+    || !value.points.every(isPlainObject)) return "请提供完整的设备、连接、采集周期、云身份和点位数组。";
+  const { device, connection, points: raw } = value;
+  const historical = new Map<unknown, string | undefined>(points.value.filter(point => point.id != null).map(point => [point.id, point.pointId]));
+  if (raw.some(point => point.id != null && (!historical.has(point.id) || historical.get(point.id) !== point.pointId))) {
+    return "历史点位的身份不能修改，请检查点位 ID。";
+  }
+  const id = deviceId.value;
+  if (device.deviceId !== id || (device.id != null && device.id !== id) || (value.deviceId != null && value.deviceId !== id)
+    || connection.deviceId !== id) return "设备或连接身份冲突，禁止修改当前设备 ID。";
+  if ([value.protocol, device.protocolType, device.connectionType, connection.connectionType].some(code => code != null && code !== acceptedProtocol.value)) {
+    return "请先在基础连接中确认切换协议，再应用 JSON。";
+  }
+  if (typeof device.deviceName !== "string" || (connection.extJson != null && !isPlainObject(connection.extJson))
+    || raw.some(point => (point.additionalConfig != null && !isPlainObject(point.additionalConfig)) || "rowKey" in point || "sourceIndex" in point)) {
+    return "设备名称、连接扩展或点位字段格式错误。";
+  }
+  const { baseCollectionInterval, minCollectionInterval, maxCollectionInterval, pointChangeThreshold } = value.adaptive;
+  if (typeof baseCollectionInterval !== "number" || typeof minCollectionInterval !== "number" || typeof maxCollectionInterval !== "number"
+    || typeof pointChangeThreshold !== "number") return "采集周期和变化阈值必须是数字。";
+  const nextAdaptive = { baseCollectionInterval, minCollectionInterval, maxCollectionInterval, pointChangeThreshold };
+  if (typeof value.cloudTarget.enabled !== "boolean" || typeof value.cloudTarget.topologyEnabled !== "boolean"
+    || (value.cloudTarget.productKey != null && typeof value.cloudTarget.productKey !== "string")
+    || (value.cloudTarget.deviceName != null && typeof value.cloudTarget.deviceName !== "string")) return "请检查云平台身份及开关类型。";
+  const nextCloud = { ...cloudTarget, ...normalizeCloudTarget(value.cloudTarget) };
+  const model = extractProtocolModel(connectionFields.value, connection);
+  for (const field of connectionFields.value) {
+    const rawValue = getPathValue(field.storage === "extJson" ? connection.extJson : connection, field.name);
+    if (rawValue == null) continue;
+    if (((field.type === "number" || field.type === "integer") && (!hasValue(rawValue) || model[field.name] == null))
+      || (field.type === "boolean" && ![true, false, 0, 1, "true", "false", "0", "1"].includes(rawValue as string | number | boolean))) {
+      return `基础连接 · ${field.label || field.name} 类型错误，原表单未修改。`;
+    }
+  }
+  const problems = localIssues({ deviceId: id, deviceName: device.deviceName, protocol: protocol.value,
+    adaptive: nextAdaptive, connection: model, connectionFields: connectionFields.value, pointFields: pointFields.value,
+    cloudTarget: nextCloud, points: raw });
+  if (problems.length) return `${localEditorSteps[problems[0].step].label} · ${problems[0].reason}，原表单未修改。`;
+  const normalized = normalizeInitialPoints(raw, id, protocol.value, { adaptive: nextAdaptive, pointDataTypes: pointDataTypes.value });
+  const nextConnection = buildConnectionPayload(connectionFields.value, model, connection);
+  const note = isPlainObject(value.uiSession) && typeof value.uiSession.changeDescription === "string" ? value.uiSession.changeDescription : changeDescription.value;
+  return { device, deviceName: device.deviceName, adaptive: nextAdaptive, connection: nextConnection, model, points: normalized, cloudTarget: nextCloud, note };
+}
+
+function buildPayload(requestedStart: boolean) {
+  const connection = buildConnectionPayload(connectionFields.value, connectionModel.value,
+    { ...connectionBase.value, deviceId: deviceId.value, connectionType: protocol.value });
+  return buildLocalDevicePayload({ deviceBase: deviceBase.value, baseVersion: baseVersion.value, baseRevision: baseRevision.value,
+    deviceId: deviceId.value, deviceName: deviceName.value, protocol: protocol.value, adaptive: { ...adaptive }, connection,
+    points: points.value.map(sanitizePointForSave), cloudTarget: { ...cloudTarget }, overwrite: Boolean(editingDeviceId.value), startAfterSave: requestedStart });
+}
+
 async function save() {
-  if (saving.value) return;
-  if (saveBlocked.value) return;
-  if (!schemaReady.value || protocolSwitching.value) { error.value = schemaLoading.value ? "协议字段正在加载，请稍后保存" : "协议字段未就绪，请重新打开编辑器后保存"; return; }
+  if (!canSave.value) return;
   const session = editorSession;
-  const targetId = editingDeviceId.value || deviceId.value;
-  const targetEditingId = editingDeviceId.value;
-  const requestedStart = startAfterSave.value;
-  const canCommit = () => props.modelValue && session === editorSession && deviceId.value === targetId;
-  error.value = "";
-  const mergedConnectionModel = { ...buildProtocolInitialModel(connectionFields.value), ...connectionModel.value };
-  const normalizedPoints = normalizePointsForEditor(points.value, targetId, protocol.value).map(sanitizePointForSave);
-  const errors = [...validateLocalDeviceDraft({ deviceId: targetId, deviceName: deviceName.value, protocol: protocol.value, points: normalizedPoints, cloudTarget: { ...cloudTarget } }), ...validateProtocolModel(connectionFields.value, mergedConnectionModel)];
-  if (deviceId.value !== targetId) errors.push("禁止修改编辑中的设备身份");
-  if (errors.length > 0) { error.value = errors.join("；"); return; }
-  const connection = buildConnectionPayload(connectionFields.value, mergedConnectionModel, { ...connectionBase.value, deviceId: targetId, connectionType: protocol.value });
-  const payload = buildLocalDevicePayload({ deviceBase: deviceBase.value, baseVersion: baseVersion.value, baseRevision: baseRevision.value, deviceId: targetId, deviceName: deviceName.value, protocol: protocol.value, adaptive: { ...adaptive }, connection, points: normalizedPoints, cloudTarget: { ...cloudTarget }, overwrite: overwrite.value || Boolean(targetEditingId) || savedInSession, startAfterSave: requestedStart });
+  const generation = targetGeneration;
+  const id = deviceId.value;
+  const editing = editingDeviceId.value;
+  const current = () => owns(session, id) && generation === targetGeneration;
+  if (jsonPending.value && !(await resolveJson())) return;
+  if (!current() || !canSave.value || (editing && editing !== id)) return;
+  editError.value = "";
+  showIssues.value = true;
+  if (issues.value.length) { await locate(issues.value[0]); return; }
+  const target = { deviceId: id, baseRevision: baseRevision.value, startRequested: startAfterSave.value,
+    submittedAt: Date.now(), previousGeneration: deviceStore?.runtimeMap[id]?.generation };
+  let payload: ReturnType<typeof buildPayload>;
+  try { payload = buildPayload(target.startRequested); }
+  catch { editError.value = "配置构建失败，请核对连接和点位身份。"; return; }
+  if (!current() || !canSave.value || payload.device.deviceId !== id || editing !== editingDeviceId.value) return;
   saving.value = true;
   try {
-    const response = targetEditingId ? await updateLocalDevice(targetEditingId, payload) : await createLocalDevice(payload);
-    if (!canCommit()) return;
-    let outcome: ReturnType<typeof classifyConfigCommitResponse>;
-    try { outcome = classifyConfigCommitResponse(response, targetId); }
-    catch (invalid) { saveBlocked.value = true; throw invalid; }
-    if (outcome !== "normal") {
-      saveBlocked.value = true;
-      error.value = outcome === "reconciled"
-        ? `设备 ${targetId} 配置已提交，已完成权威对账；草稿已保留，请关闭并显式刷新配置后核对，勿重复提交`
-        : `设备 ${targetId} 配置已提交，运行态待恢复；草稿已保留，请关闭并显式刷新配置、检查恢复状态，勿重复提交`;
-      ElMessage.warning(error.value);
-      return;
-    }
-    const responseId = targetId;
-    savedInSession = true;
-    if (response.configVersion !== undefined) baseVersion.value = response.configVersion;
-    if (response.persistedRevision !== undefined) baseRevision.value = response.persistedRevision;
+    const response = editing ? await updateLocalDevice(id, payload) : await createLocalDevice(payload);
+    if (!current()) return;
+    const result = resolveLocalSave(response, target);
+    if (typeof result === "string") { review.value = result; return; }
+    // 即使启动失败，新增也已经完成；先切换到带修订的更新模式，再让父页刷新。
+    editingDeviceId.value = id;
+    baseVersion.value = result.configVersion;
+    baseRevision.value = result.persistedRevision;
     startAfterSave.value = false;
-    if (response.reloadRequired === true || response.reconciled === false) {
-      error.value = `设备 ${responseId} 配置已持久化，但运行态尚未确认应用；草稿已保留，请刷新配置并检查服务恢复状态，避免重复提交`;
-      ElMessage.warning(error.value);
-      return;
-    }
-    if (response.committed === true && response.reconciled === true) {
-      ElMessage.info(`设备 ${responseId} 配置已持久化并完成恢复对齐，请刷新查看运行状态`);
-    } else {
-      ElMessage.success(`设备 ${responseId} 配置已保存${response.changed === false ? "（配置未变化）" : ""}`);
-    }
-    emit("saved", responseId);
-    if (requestedStart && response.startStatus === "RESTART_PENDING") {
-      ElMessage.success("配置重启待完成，沿用已有启动意图，等待新一代有效数据");
-      close(false);
-      return;
-    }
-    if (requestedStart && response.startStatus === "STOP_SUPERSEDED") {
-      ElMessage.info("配置已保存，已遵循停止请求，设备保持停止");
-      close(false);
-      return;
-    }
-    if (requestedStart && !response.started) {
-      error.value = `设备 ${responseId} 配置已保存，但启动失败：${response.startError || "请检查运行状态"}`;
-      ElMessage.warning(error.value);
-      return;
-    }
-    if (requestedStart) {
-      ElMessage.success(response.runtime?.ready ? "设备已就绪" : response.startStatus === "ALREADY_RUNNING" ? "设备已在运行，无需重复启动" : "启动请求已接受，等待首批有效数据");
-    }
-    close(false);
+    showIssues.value = false;
+    savedName.value = String(payload.device.deviceName);
+    receipt.value = Object.freeze(result);
+    confirmBaseline();
+    displayReceipt();
+    emit("saved", id, result);
   } catch (caught) {
-    if (canCommit()) {
-      const conflict = caught instanceof ApiRequestError && (caught.httpStatus === 409 || caught.machineCode === "CONFIG_VERSION_CONFLICT" || caught.machineCode === "CONFIG_PERSISTENCE_CONFLICT");
-      const uncertain = caught instanceof ApiRequestError && caught.machineCode === "CONFIG_COMMIT_UNCONFIRMED";
-      if (conflict || uncertain) saveBlocked.value = true;
-      error.value = conflict ? "设备持久配置已变化，草稿已保留；请显式重新加载配置，核对修改后再保存"
-        : uncertain ? "数据库提交结果待核对，草稿已保留；请勿重复提交，显式刷新配置后核对"
-          : caught instanceof Error ? caught.message : "本地设备保存失败";
-    }
+    if (!current()) return;
+    const failure = localSaveFailure(caught);
+    if (failure === "rejected") {
+      editError.value = "保存请求被拒绝，请核对配置和操作权限。";
+      editorBody.value?.scrollTo({ top: 0 });
+    } else review.value = failure;
   } finally {
     if (session === editorSession) saving.value = false;
   }
 }
-function close(value: boolean) {
-  if (!value) { editorSession += 1; schemaGeneration += 1; saving.value = false; }
-  emit("update:modelValue", value);
+function displayReceipt() {
+  if (!receipt.value || review.value || jsonPending.value) return;
+  showReceipt.value = true;
+  const session = editorSession;
+  void nextTick(() => {
+    if (owns(session) && showReceipt.value) editorBody.value?.querySelector<HTMLElement>(".local-receipt")?.focus();
+  });
 }
+async function visitResult(path: "/diagnostic" | "/log") {
+  const result = receipt.value;
+  if (!router || !result || !owns(editorSession, result.deviceId) || busy.value || prompt.value) return;
+  const session = editorSession;
+  try {
+    const failed = await router.push({ path, query: { deviceId: result.deviceId } });
+    if (!failed && owns(session)) finishClose();
+  } catch {
+    if (owns(session)) { showReceipt.value = false; editError.value = "无法跳转，请稍后重试。"; }
+  }
+}
+async function readBack() {
+  const session = editorSession;
+  const generation = targetGeneration;
+  const id = deviceId.value;
+  if (!review.value || busy.value || !owns(session, id)) return;
+  reading.value = true;
+  readback.value = undefined;
+  readbackError.value = "";
+  try {
+    const result = await getLocalDevice(id);
+    if (!owns(session, id) || generation !== targetGeneration) return;
+    const bundle = verifiedLocalReadback(result, id);
+    normalizePointsForEditor(bundle.points ?? [], id, String(bundle.device?.protocolType || protocol.value));
+    readback.value = bundle;
+  } catch {
+    if (owns(session, id) && generation === targetGeneration) readbackError.value = "回读未能核实配置，仍不能重提。";
+  } finally { if (session === editorSession) reading.value = false; }
+}
+async function adoptReadback() {
+  const session = editorSession;
+  const snapshot = readback.value;
+  if (!snapshot || !owns(session) || busy.value || !(await resolveJson())) return;
+  if (!owns(session) || snapshot !== readback.value || busy.value) return;
+  const choice = await ask({ title: "加载回读配置", message: `设备 ${deviceId.value} 当前持久修订为 ${snapshot.persistedRevision}。回读不证明原请求结果。替换将丢弃本次草稿，不会自动保存或启动。`, confirm: "放弃草稿并加载" });
+  if (choice === "confirm" && owns(session) && snapshot === readback.value && !busy.value) reset(snapshot);
+}
+
 function fieldComponent(field: PointEditorField) { if (field.control === "switch") return ElSwitch; if (field.control === "select") return ElSelect; if (field.control === "number") return ElInputNumber; return ElInput; }
 function fieldProps(field: PointEditorField, point: DataPoint | null = selectedPoint.value) { const value = getPointFieldValue(field.path, point); if (field.control === "switch") return { modelValue: Boolean(value), disabled: field.disabled }; if (field.control === "select") return { modelValue: value ?? "", clearable: true, filterable: true, disabled: field.disabled }; if (field.control === "number") return { modelValue: toNumber(value), controlsPosition: "right", step: field.step || 1, disabled: field.disabled }; return { modelValue: value === undefined || value === null ? "" : String(value), disabled: field.disabled }; }
 function getPointFieldValue(path: string, point: DataPoint | null = selectedPoint.value): unknown { return point ? getPathValue(point, path) : undefined; }
-function protocolPointFieldPath(field: ProtocolFieldConfig): string { return field.name.startsWith("additionalConfig.") ? field.name : `additionalConfig.${field.name}`; }
+
 function protocolPointFieldSpan(field: ProtocolFieldConfig): number | undefined {
   if (field.type === "boolean" || field.type === "number" || field.type === "integer" || field.options?.length) {
     return undefined;
@@ -911,11 +1245,130 @@ function editorFocusableElements(): HTMLElement[] {
     return true;
   });
 }
+const mappingDetails = ref<HTMLDetailsElement>();
+async function openMapping(key: string) {
+  const session = editorSession;
+  if (!byKey.value.has(key)) return;
+  selectPoint(key);
+  await nextTick();
+  if (session !== editorSession || selectedKey.value !== key || !mappingDetails.value) return;
+  mappingDetails.value.open = true;
+  focusControl(mappingDetails.value.querySelector('[data-point-field="additionalConfig.reportField"]'));
+}
+function focusControl(element: Element | null | undefined) {
+  const control = element?.matches("input, select, textarea, button") ? element : element?.querySelector("input:not(:disabled), select, textarea, button");
+  if (!(control instanceof HTMLElement)) return;
+  control.focus({ preventScroll: true });
+  control.scrollIntoView({ block: "center", inline: "nearest" });
+}
+const setupControls: Record<string, string> = {
+  deviceId: "localDeviceId", deviceName: "localDeviceName", protocol: "localProtocolSelect", points: "addLocalPointBtn",
+  baseCollectionInterval: "localCollectionInterval", minCollectionInterval: "localMinCollectionInterval",
+  maxCollectionInterval: "localMaxCollectionInterval", pointChangeThreshold: "localPointChangeThreshold",
+  productKey: "cloud-localCloudProductKey", cloudDeviceName: "cloud-localCloudDeviceName", pointId: "localPointsJson"
+};
+function issueKey(issue: LocalIssue) { return JSON.stringify([issue.step, issue.rowKey, issue.ruleIndex, issue.path, issue.reason]); }
+async function locate(issue: LocalIssue) {
+  const session = editorSession;
+  if (busy.value || (jsonPending.value && !(await resolveJson())) || session !== editorSession) return;
+  if (!issues.value.some(item => issueKey(item) === issueKey(issue))) return;
+  const { rowKey, step, path } = issue;
+  if (rowKey) {
+    if (!byKey.value.has(rowKey)) return;
+    selectPoint(rowKey);
+    if (step === 1) {
+      revealKey.value = rowKey;
+      pointDetailTab.value = path.startsWith("additionalConfig.") ? "protocol" : "base";
+    } else if (step === 2 && issue.ruleIndex !== undefined) {
+      const row = ruleAt(rowKey, issue.ruleIndex);
+      if (!row) return;
+      if (!filteredAlarmRows.value.includes(row)) {
+        alarmPointFilter.value = alarmLevelFilter.value = alarmEnabledFilter.value = "";
+        editError.value = "为定位规则，已清除告警筛选。";
+      }
+      selectAlarmRow(row);
+    }
+  }
+  setActiveStep(step);
+  await nextTick();
+  if (session !== editorSession || step !== activeStep.value || (rowKey && selectedKey.value !== rowKey)) return;
+  let selector = `#${setupControls[path]}`;
+  if (path.startsWith("connection.")) selector = `[data-field="${CSS.escape(path.slice("connection.".length))}"]`;
+  if (step === 1 && rowKey) selector = path.startsWith("additionalConfig.")
+    ? `#localPointDetail-protocol [data-point-field="${CSS.escape(path)}"]`
+    : `[data-row-key="${CSS.escape(rowKey)}"] [data-matrix-field="${CSS.escape(path)}"]`;
+  if (step === 2) selector = `[data-rule-field="${CSS.escape(path)}"]`;
+  focusControl(editorBody.value?.querySelector(selector));
+}
+
+interface DraftPrompt { title: string; message: string; confirm: string; json?: boolean }
+type Answer = "confirm" | "discard" | "stay";
+const prompt = shallowRef<DraftPrompt>();
+const stayButton = ref<HTMLButtonElement>();
+let resolvePrompt: ((value: Answer) => void) | undefined;
+function ask(options: DraftPrompt): Promise<Answer> {
+  if (prompt.value || busy.value || !opened.value) return Promise.resolve("stay");
+  const previous = document.activeElement;
+  const session = editorSession;
+  prompt.value = options;
+  void nextTick(() => stayButton.value?.focus());
+  return new Promise<Answer>(resolve => {
+    resolvePrompt = decision => {
+      resolve(decision);
+      void nextTick(() => {
+        if (session === editorSession && !prompt.value && previous instanceof HTMLElement && previous.isConnected) previous.focus();
+      });
+    };
+  });
+}
+function answer(decision: Answer) {
+  const resolve = resolvePrompt;
+  resolvePrompt = undefined;
+  prompt.value = undefined;
+  resolve?.(decision);
+}
+async function resolveJson() {
+  if (!jsonPending.value) return true;
+  const session = editorSession;
+  const choice = await ask({ title: "有未应用的 JSON 修改", message: "放弃本次 JSON 只恢复当前表单，不会清除已编辑的配置。", confirm: "校验并应用", json: true });
+  if (session !== editorSession || choice === "stay") return false;
+  if (choice === "discard") { editError.value = ""; syncJsonFromState(); return true; }
+  if (applyConfigJson()) return true;
+  editorBody.value?.scrollTo({ top: 0 });
+  return false;
+}
+async function mayLeave() {
+  if (!opened.value) return true;
+  const session = editorSession;
+  if (busy.value || prompt.value || !(await resolveJson()) || session !== editorSession || busy.value) return false;
+  if (!dirty.value && !review.value) return true;
+  const message = review.value ? `${reviewMessages[review.value]}请先回读核对，离开将丢弃本次草稿。` : "离开将丢弃尚未保存的配置。";
+  const choice = await ask({ title: "确认离开编辑器？", message, confirm: "放弃草稿并离开" });
+  return choice === "confirm" && session === editorSession && !busy.value;
+}
+function finishClose() {
+  opened.value = false;
+  clearSession();
+  emit("update:modelValue", false);
+}
+async function requestClose() {
+  if (!opened.value || busy.value || prompt.value) return;
+  const session = editorSession;
+  if (await mayLeave() && session === editorSession && !busy.value) finishClose();
+}
+async function switchTarget() {
+  const generation = targetGeneration;
+  if (targetChanged.value && await mayLeave() && generation === targetGeneration && targetChanged.value) reset(props.editingBundle ?? null);
+}
 function handleLocalEditorKeydown(event: KeyboardEvent) {
-  if (!props.modelValue || event.defaultPrevented) return;
-  // 确认弹层自行处理键盘，避免关闭编辑器或抢走删除确认的焦点。
-  if (Array.from(document.querySelectorAll<HTMLElement>(".el-message-box")).some((element) => element.getClientRects().length > 0)) return;
-  if (event.key === "Escape") { close(false); return; }
+  if (!opened.value || event.defaultPrevented) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    if (prompt.value) answer("stay");
+    else void requestClose();
+    return;
+  }
+
   if (event.key !== "Tab") return;
   const candidates = editorFocusableElements();
   const first = candidates[0];
@@ -928,20 +1381,20 @@ function handleLocalEditorKeydown(event: KeyboardEvent) {
   }
 }
 
-// 独立的 UI 焦点归属；不改既有草稿 reset、请求会话与 Schema 生命周期监听。
-watch(() => props.modelValue, async (visible) => {
+// 焦点只跟随真正打开或关闭，不跟随父页同目标刷新。
+watch(opened, async (visible) => {
   const generation = ++focusGeneration;
   if (visible) {
     editorReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     await nextTick();
-    if (generation !== focusGeneration || !props.modelValue) return;
+    if (generation !== focusGeneration || !opened.value) return;
     const initial = editorPanel.value?.querySelector<HTMLElement>("#localDeviceName");
     (initial || editorFocusableElements()[0] || editorPanel.value)?.focus();
   } else {
     const target = editorReturnFocus;
     editorReturnFocus = null;
     await nextTick();
-    if (generation === focusGeneration && !props.modelValue && target?.isConnected) target.focus();
+    if (generation === focusGeneration && !opened.value && target?.isConnected) target.focus();
   }
 }, { immediate: true });
 onBeforeUnmount(() => {
@@ -951,11 +1404,66 @@ onBeforeUnmount(() => {
   void nextTick(() => { if (target?.isConnected) target.focus(); });
 });
 
-watch(() => props.modelValue, (visible) => { document.body.classList.toggle("modal-active", visible); if (visible) { reset(props.editingBundle || null); document.addEventListener("keydown", handleLocalEditorKeydown); } else { editorSession += 1; schemaGeneration += 1; saving.value = false; document.removeEventListener("keydown", handleLocalEditorKeydown); } }, { immediate: true });
-watch(() => props.editingBundle, (bundle) => { if (props.modelValue) reset(bundle || null); });
-watch(connectionFields, (fields) => { if (props.modelValue && Object.keys(connectionModel.value).length === 0) connectionModel.value = buildProtocolInitialModel(fields); });
-watch([deviceId, deviceName, protocol, () => ({ ...adaptive }), () => ({ ...cloudTarget }), connectionModel, points], () => { if (activeStep.value === 4) syncJsonFromState(); }, { deep: true });
-onBeforeUnmount(() => { editorSession += 1; schemaGeneration += 1; document.body.classList.remove("modal-active"); document.removeEventListener("keydown", handleLocalEditorKeydown); });
+watch(() => props.modelValue, visible => {
+  if (visible && !opened.value) {
+    opened.value = true;
+    reset(props.editingBundle ?? null);
+  } else if (!visible && opened.value) {
+    if (!busy.value && !prompt.value && !jsonPending.value && !dirty.value && !review.value) {
+      opened.value = false;
+      clearSession();
+      return;
+    }
+    // 父页请求关闭也必须先经过同一离开保护，不能靠隐藏弹窗丢弃草稿。
+    emit("update:modelValue", true);
+    if (saving.value) { targetGeneration++; review.value = "unknown"; }
+    void requestClose();
+  }
+}, { immediate: true });
+watch(opened, visible => {
+  document.body.classList.toggle("modal-active", visible);
+  if (visible) document.addEventListener("keydown", handleLocalEditorKeydown);
+  else document.removeEventListener("keydown", handleLocalEditorKeydown);
+}, { immediate: true });
+watch(requestedId, () => {
+  if (!opened.value) return;
+  if (!targetChanged.value) {
+    if (requestedId.value && requestedId.value === editingDeviceId.value) boundId.value = requestedId.value;
+    return;
+  }
+  targetGeneration++;
+  answer("stay");
+  readback.value = undefined;
+  if (saving.value) review.value = "unknown";
+  if (!busy.value) void switchTarget();
+});
+watch([pointKeyword, pointDataTypeFilter, pointReadWriteFilter], () => { revealKey.value = ""; });
+if (appStore) {
+  watch([() => appStore.serverUrl, () => appStore.hasCredential, () => appStore.token], () => {
+    if (opened.value) finishClose();
+  }, { flush: "sync" });
+  // 桌面端替换凭据时布尔值可能不变；在认证动作开始时即失效旧会话。
+  appStore.$onAction(({ name }) => {
+    if (opened.value && (name === "logout" || name === "setToken" || name === "updateServerUrl")) finishClose();
+  });
+}
+if (inject(matchedRouteKey, null)) {
+  onBeforeRouteLeave(mayLeave);
+  onBeforeRouteUpdate(async (to, from) => {
+    if (!opened.value) return true;
+    if (busy.value) return false;
+    if (to.query.deviceId === from.query.deviceId) return true;
+    if (!(await mayLeave())) return false;
+    finishClose();
+    return true;
+  });
+}
+onBeforeUnmount(() => {
+  clearSession();
+  document.body.classList.remove("modal-active");
+  document.removeEventListener("keydown", handleLocalEditorKeydown);
+});
+
 </script>
 
 <style scoped src="./local-device-editor.css"></style>

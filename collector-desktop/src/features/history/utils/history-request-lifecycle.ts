@@ -122,9 +122,9 @@ export function shouldDisableHistorySubmit(
 }
 
 function normalizeComparePointRefs(values: string[], pointRef: string): string[] {
-  return values
+  return [...new Set(values
     .map((value) => normalizeText(value))
-    .filter((value) => value && value !== pointRef);
+    .filter((value) => value && value !== pointRef))];
 }
 
 function isSameTextArray(left: string[], right: string[]): boolean {

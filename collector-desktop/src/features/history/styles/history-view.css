@@ -178,53 +178,6 @@
   font-size: 12px;
 }
 
-.history-view .history-compare-row {
-  display: grid;
-  padding: 11px 19px;
-  grid-template-columns: minmax(210px, 250px) minmax(150px, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  border-top: 1px solid var(--history-line);
-  background: var(--history-soft);
-}
-
-.history-view .history-compare-field {
-  width: 230px;
-  flex-shrink: 0;
-  flex-direction: row;
-  align-items: center;
-  gap: 14px;
-}
-
-.history-view .history-compare-field > span {
-  white-space: nowrap;
-}
-
-.history-view .history-compare-field select {
-  width: 157px;
-  height: 52px;
-  padding: 4px 7px;
-  font-size: 11px;
-}
-
-.history-view .history-compare-field option {
-  padding: 2px 7px;
-  border-radius: 3px;
-}
-
-.history-view .history-compare-field option:checked {
-  color: var(--history-text);
-  background: var(--app-color-info-soft);
-}
-
-.history-view .history-compare-row p {
-  margin: 0;
-  color: var(--history-muted);
-  font-size: 11px;
-  line-height: 1.9;
-}
-
-
 .history-view .history-query-actions {
   display: flex;
   margin-left: auto;
@@ -393,10 +346,11 @@
 
 .history-view .history-legend i {
   width: 15px;
-  height: 3px;
   flex-shrink: 0;
-  border-radius: 2px;
+  border-top: 3px solid currentcolor;
 }
+
+.history-view .history-legend i.is-compare { border-top-style: dashed; }
 
 .history-view .history-legend b {
   color: var(--history-text);
@@ -405,19 +359,20 @@
   font-variant-numeric: tabular-nums;
 }
 
-.history-view .history-chart-note,
-.history-view .history-compare-note {
-  margin: 12px 0 0;
-  padding: 0 15px 12px;
-  color: var(--history-dim);
-  font-size: 10px;
-  text-align: center;
+.history-view .history-chart-note {
+  margin: 4px 0 0;
+  color: var(--history-text);
+  font-size: var(--app-font-size-secondary);
 }
 
 .history-view .history-compare-note {
-  margin: 0;
-  padding: 0 16px 12px;
-  color: var(--app-color-warning);
+  margin: 10px 14px;
+  padding: 6px 10px;
+  border-left: 3px solid currentcolor;
+  color: var(--app-color-warning-text);
+  background: var(--app-color-warning-soft);
+  font-size: var(--app-font-size-secondary);
+  overflow-wrap: anywhere;
 }
 
 .history-view .history-chart-empty {
@@ -788,10 +743,6 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .history-view .history-compare-row {
-    grid-template-columns: minmax(200px, 1fr) minmax(180px, 1fr);
-  }
-
   .history-view .history-trend-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -843,17 +794,6 @@
 
   .history-view .history-query-fields input[type="datetime-local"] {
     max-width: 248px;
-  }
-
-  .history-view .history-compare-row {
-    padding: 13px 14px;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-  }
-
-  .history-view .history-compare-field {
-    width: auto;
-    max-width: 100%;
   }
 
   .history-view .history-query-actions {
@@ -915,11 +855,7 @@
     min-height: 150px;
   }
 
-  .history-view .history-chart-note {
-    padding: 0 12px 12px;
-    line-height: 1.8;
-    text-align: left;
-  }
+
 
   .history-view .history-json-body {
     padding: 12px;
@@ -930,12 +866,7 @@
   .exact-page.history-view { padding: 20px 14px; }
   .history-view .history-query-fields { gap: 15px; }
   .history-view .history-field input[type="datetime-local"] { max-width: 100%; }
-  .history-view .history-compare-field {
-    flex-direction: column;
-    align-items: stretch;
-    width: 100%;
-  }
-  .history-view .history-compare-field select { width: 100%; }
+
   .history-view .history-query-actions {
     flex-wrap: wrap;
     justify-content: flex-start;
@@ -944,7 +875,7 @@
   .history-view .history-stat-row { gap: 10px 16px; }
 }
 
-/* Approved history-trend direction: query first, chart-led work area, bounded raw-data regions. */
+/* 历史趋势先查询再展示，以图表为主，原始数据区域限制高度。 */
 .app-shell__main .exact-page.history-view {
   width: 100%;
   max-width: 1460px;
@@ -1032,31 +963,6 @@
 
 .app-shell__main .history-view .history-query-actions {
   margin-left: 0;
-}
-
-.app-shell__main .history-view .history-compare-row {
-  display: flex;
-  min-width: 0;
-  padding: 10px 18px 12px;
-  align-items: center;
-  gap: 12px;
-}
-
-.app-shell__main .history-view .history-compare-field {
-  width: auto;
-  flex: 0 1 430px;
-}
-
-.app-shell__main .history-view .history-compare-field select {
-  width: 220px;
-  min-width: 0;
-  height: 52px;
-  border-radius: 4px;
-}
-
-.app-shell__main .history-view .history-compare-row p {
-  min-width: 0;
-  margin-left: auto;
 }
 
 .app-shell__main .history-view .history-notice {
@@ -1229,27 +1135,6 @@
     flex: 1 1 0;
   }
 
-  .app-shell__main .history-view .history-compare-row {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 7px;
-  }
-
-  .app-shell__main .history-view .history-compare-field {
-    width: 100%;
-    flex-basis: auto;
-    flex-direction: row;
-    align-items: center;
-  }
-
-  .app-shell__main .history-view .history-compare-field select {
-    width: 100%;
-  }
-
-  .app-shell__main .history-view .history-compare-row p {
-    margin-left: 0;
-  }
-
   .app-shell__main .history-view .history-workspace {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "metrics" "curve" "context" "extra";
@@ -1271,11 +1156,6 @@
 
   .app-shell__main .history-view .history-query-actions {
     grid-column: auto;
-  }
-
-  .app-shell__main .history-view .history-compare-field {
-    align-items: stretch;
-    flex-direction: column;
   }
 
   .app-shell__main .history-view .history-heading-meta {

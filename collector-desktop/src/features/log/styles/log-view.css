@@ -306,6 +306,29 @@
   border-top: 1px solid var(--log-line-soft);
 }
 
+.log-view .log-lookup {
+  display: grid;
+  min-width: 0;
+  margin-top: 12px;
+  padding: 12px 14px;
+  gap: 8px;
+  border-left: 3px solid var(--app-color-primary);
+  background: var(--app-color-bg-soft);
+  font-size: var(--app-font-size-secondary);
+  overflow-wrap: anywhere;
+}
+
+.log-view .log-draft-notice {
+  margin: 8px 0;
+  color: var(--app-color-warning-text);
+  font-size: var(--app-font-size-secondary);
+  overflow-wrap: anywhere;
+}
+
+.log-view .log-lookup p { margin: 0; }
+.log-view .log-lookup > * { min-width: 0; }
+.log-view .log-stream-heading span { overflow-wrap: anywhere; }
+
 .log-view .log-read-status {
   overflow-wrap: anywhere;
 }
@@ -387,9 +410,9 @@
 .log-view .modao-log-row {
   box-sizing: border-box;
   display: grid;
-  min-width: 960px;
+  min-width: 1070px;
   padding: 10px 14px;
-  grid-template-columns: 155px 62px 180px 150px minmax(330px, 1fr);
+  grid-template-columns: 155px 62px 135px 170px 140px minmax(330px, 1fr);
   align-items: start;
   gap: 10px;
   border-bottom: 1px solid var(--log-line-soft);
@@ -419,6 +442,7 @@
 }
 
 .log-view .modao-log-time,
+.log-view .modao-log-device,
 .log-view .modao-log-name,
 .log-view .modao-log-thread {
   min-width: 0;

@@ -106,8 +106,8 @@
           <p v-if="writeNotice" class="write-notice" :class="{ 'is-warning': writeFailed }" role="status">{{ writeNotice }}</p>
         </div>
         <footer class="desired-footer">
-          <button type="button" class="clear-button" :disabled="!deviceId || !shadowCapabilityAvailable || savingDesired || currentShadowVersion === null" @click="clearDesired">清理期望状态</button>
-          <button type="button" class="primary" :disabled="!deviceId || !shadowCapabilityAvailable || savingDesired || currentShadowVersion === null" @click="saveDesired">保存期望状态</button>
+          <button type="button" class="clear-button" :disabled="!canWriteDesired" @click="clearDesired">清理期望状态</button>
+          <button type="button" class="primary" :disabled="!canWriteDesired" @click="saveDesired">保存期望状态</button>
         </footer>
       </aside>
     </div>
@@ -173,7 +173,7 @@ import {
 import { useAppStore } from "@/stores/app.store";
 import type { DeviceShadowDeltaResponse, DeviceShadowResponse, ShadowDesiredUpdateRequest, ShadowDynamicMap } from "@/types/shadow";
 
-const props = defineProps<{ deviceId: string }>();
+const props = defineProps<{ deviceId: string; isCurrent: (id: string) => boolean }>();
 const appStore = useAppStore();
 
 const shadow = ref<DeviceShadowResponse | ShadowPanelStateMessage>({ message: "选择设备后读取影子" });
@@ -211,6 +211,16 @@ const shadowCapabilityAvailable = computed(() => appStore.capabilities?.shadow.a
 const currentDocument = computed<DeviceShadowResponse | null>(() => "version" in shadow.value ? shadow.value : null);
 const deltaDocument = computed<DeviceShadowDeltaResponse | null>(() => "version" in shadowDelta.value ? shadowDelta.value : null);
 const currentShadowVersion = computed(() => currentDocument.value?.version ?? null);
+const canWriteDesired = computed(() => props.isCurrent(props.deviceId) && shadowCapabilityAvailable.value
+  && !loadingShadow.value && !shadowError.value && !savingDesired.value
+  && currentDocument.value?.deviceId === props.deviceId && currentShadowVersion.value !== null
+  && Number.isSafeInteger(currentShadowVersion.value) && currentShadowVersion.value >= 0);
+
+function checkShadowIdentity(response: DeviceShadowResponse, id: string) {
+  if (response?.deviceId !== id || !Number.isSafeInteger(response.version) || response.version < 0) {
+    throw new Error("影子设备或版本不匹配，请重新读取当前设备影子");
+  }
+}
 const stateView = ref<"table" | "json">("table");
 const fieldPage = ref(1);
 const historyPage = ref(1);
@@ -314,7 +324,7 @@ function formatDesired() {
 }
 
 function canCommitWrite(targetDeviceId: string, generation: number): boolean {
-  return componentActive && generation === contextGeneration && shouldCommitShadowWrite(targetDeviceId, props.deviceId);
+  return componentActive && props.isCurrent(targetDeviceId) && generation === contextGeneration && shouldCommitShadowWrite(targetDeviceId, props.deviceId);
 }
 
 function commitWrittenShadow(response: DeviceShadowResponse) {
@@ -370,6 +380,7 @@ async function loadShadow() {
   loadingShadow.value = true;
   try {
     const response = await getShadow(targetDeviceId);
+    checkShadowIdentity(response, targetDeviceId);
     if (shouldCommitShadowRequest(shadowReadOwner, ticket, props.deviceId)) {
       shadow.value = response;
       fieldPage.value = 1;
@@ -461,17 +472,7 @@ function downloadShadowPackage() {
 }
 
 async function saveDesired() {
-  if (!props.deviceId) {
-    return;
-  }
-  if (!shadowCapabilityAvailable.value) {
-    ElMessage.warning("当前后端未提供设备影子能力");
-    return;
-  }
-  if (!("version" in shadow.value)) {
-    ElMessage.warning("请先读取当前设备影子，再提交 desired");
-    return;
-  }
+  if (!canWriteDesired.value || !("version" in shadow.value)) return;
   const targetDeviceId = props.deviceId;
   const targetGeneration = contextGeneration;
   let payload: ShadowDesiredUpdateRequest;
@@ -480,6 +481,7 @@ async function saveDesired() {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       throw new Error("期望状态提交内容须为 JSON 对象");
     }
+    if (payload.deviceId !== undefined && payload.deviceId !== targetDeviceId) throw new Error("草稿中的设备 ID 与当前设备不一致");
     if (payload.expectedVersion === undefined && payload.shadowVersion === undefined) {
       payload.expectedVersion = shadow.value.version;
       payload.shadowVersion = shadow.value.version;
@@ -495,6 +497,7 @@ async function saveDesired() {
   try {
     const response = await updateShadowDesired(targetDeviceId, payload);
     if (canCommitWrite(targetDeviceId, targetGeneration)) {
+      checkShadowIdentity(response, targetDeviceId);
       commitWrittenShadow(response);
       writeNotice.value = buildTargetedShadowActionMessage(targetDeviceId, "期望状态已保存到影子，未代表设备执行");
     }
@@ -503,6 +506,7 @@ async function saveDesired() {
     if (error instanceof ApiRequestError && (error.machineCode === "SHADOW_VERSION_CONFLICT" || error.httpStatus === 409)) {
       const message = `${buildTargetedShadowActionMessage(targetDeviceId, "影子版本已变化")}，草稿已保留；重新读取并确认后再提交`;
       if (canCommitWrite(targetDeviceId, targetGeneration)) {
+        shadowError.value = "影子版本已变化，请重新读取后核对草稿";
         writeNotice.value = message;
         writeFailed.value = true;
       }
@@ -524,13 +528,7 @@ async function saveDesired() {
 }
 
 async function clearDesired() {
-  if (!props.deviceId) {
-    return;
-  }
-  if (!shadowCapabilityAvailable.value || !("version" in shadow.value)) {
-    ElMessage.warning(!shadowCapabilityAvailable.value ? "当前后端未提供设备影子能力" : "请先读取当前设备影子，再清理 desired");
-    return;
-  }
+  if (!canWriteDesired.value || !("version" in shadow.value)) return;
   const targetDeviceId = props.deviceId;
   const targetGeneration = contextGeneration;
   writeNotice.value = "";
@@ -540,6 +538,7 @@ async function clearDesired() {
   try {
     const response = await clearShadowDesired(targetDeviceId, undefined, shadow.value.version);
     if (canCommitWrite(targetDeviceId, targetGeneration)) {
+      checkShadowIdentity(response, targetDeviceId);
       commitWrittenShadow(response);
       writeNotice.value = buildTargetedShadowActionMessage(targetDeviceId, "已保存期望状态已清理");
       desiredPayload.value = DEFAULT_SHADOW_DESIRED_PAYLOAD;
@@ -549,6 +548,7 @@ async function clearDesired() {
     if (error instanceof ApiRequestError && (error.machineCode === "SHADOW_VERSION_CONFLICT" || error.httpStatus === 409)) {
       const message = `${buildTargetedShadowActionMessage(targetDeviceId, "影子版本已变化")}，草稿已保留；重新读取并确认后再提交`;
       if (canCommitWrite(targetDeviceId, targetGeneration)) {
+        shadowError.value = "影子版本已变化，请重新读取后核对草稿";
         writeNotice.value = message;
         writeFailed.value = true;
       }

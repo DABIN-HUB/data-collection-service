@@ -11,7 +11,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Shared MQTT connection, topic and template contract for validation and transport. */
+/** 校验与传输共用的 MQTT 连接、主题及模板约定。 */
 public final class MqttConfigurationContract {
     private static final Set<String> SCHEMES = Set.of("tcp", "ssl", "ws", "wss");
     private static final Set<String> TOPIC_KEYS = Set.of("deviceId", "device_id", "pointId", "pointCode", "address");
@@ -33,7 +33,7 @@ public final class MqttConfigurationContract {
             int result = Integer.parseInt(value.toString().trim());
             if (result >= 0 && result <= 2) return result;
         } catch (NumberFormatException ignored) {
-            // A supplied invalid QoS must never silently become the default.
+            // 显式指定的无效 QoS 不得静默替换为默认值。
         }
         throw new IllegalArgumentException("MQTT " + field + " must be 0, 1 or 2");
     }
@@ -52,7 +52,7 @@ public final class MqttConfigurationContract {
             long result = Long.parseLong(value.toString().trim());
             if (result >= min && result <= max) return result;
         } catch (NumberFormatException ignored) {
-            // Reject supplied invalid numbers rather than silently clamping them.
+            // 拒绝显式提供的无效数值，不静默截断到允许范围。
         }
         throw new IllegalArgumentException("MQTT " + field + " must be between " + min + " and " + max);
     }
@@ -160,7 +160,7 @@ public final class MqttConfigurationContract {
     }
 
     /**
-     * Validates all non-transport fields while allowing provider construction fixtures to defer endpoint validation.
+     * 校验全部非传输字段，允许构造提供方的测试夹具推迟端点校验。
      */
     public static void validate(DeviceConnection config, String deviceId, boolean requireEndpoint) {
         if (requireEndpoint || hasBrokerEndpoint(config)) {

@@ -1,5 +1,6 @@
 <template>
   <div class="control-workbench">
+    <DeviceWriteConfirmation ref="confirmation" />
     <section class="control-risk" aria-label="设备控制风险" role="note">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 5v6m0 3v1" /></svg>
       <div class="control-risk-copy">
@@ -192,14 +193,15 @@
       </aside>
       </div>
     </div>
-    <p class="operation-note">切换操作标签保留草稿和结果；切换设备重置草稿，结果仍归属实际提交目标。</p>
+    <p class="operation-note">切换操作标签保留草稿和结果；切换设备时清除草稿、待确认操作和旧结果。</p>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { ElMessage, ElMessageBox } from "element-plus";
+import { ElMessage } from "element-plus";
 
+import DeviceWriteConfirmation from "@/features/device/components/DeviceWriteConfirmation.vue";
 import { executeDeviceCommand, writeDevicePoint, writeDevicePoints } from "@/api/control.api";
 import {
   buildActionExecutionView,
@@ -265,7 +267,7 @@ const pageSize = 12;
 const previewPage = ref(1);
 const fieldPage = ref(1);
 
-const props = defineProps<{ deviceId: string }>();
+const props = defineProps<{ deviceId: string; isCurrent: (id: string) => boolean }>();
 const deviceStore = useDeviceStore();
 
 const singlePointRef = ref("");
@@ -282,10 +284,15 @@ const singleWritingTarget = ref<ActionExecutionTarget | null>(null);
 const batchWritingTarget = ref<ActionExecutionTarget | null>(null);
 const commandWritingTarget = ref<ActionExecutionTarget | null>(null);
 
+const confirmation = ref<InstanceType<typeof DeviceWriteConfirmation> | null>(null);
 const canControl = computed(() => {
-  const runtime = deviceStore.runtimeMap[props.deviceId];
-  return Boolean(runtime && runtime.phase === "ONLINE" && runtime.ready && runtime.connected);
+  const id = props.deviceId;
+  const runtime = deviceStore.runtimeMap[id];
+  return props.isCurrent(id) && !deviceStore.isDeviceOperating(id) && !deviceStore.runtimeErrors[id]
+    && runtime?.deviceId === id && runtime.phase === "ONLINE" && runtime.ready === true && runtime.connected === true;
 });
+watch([canControl, () => deviceStore.runtimeMap[props.deviceId]?.generation], () => confirmation.value?.cancel(), { flush: "sync" });
+
 const completedResultText = computed(() => {
   const completed = actionResult.value;
   return completed ? formatControlJson(completed.error ? { error: completed.error } : completed.result) : formatControlJson(result.value);
@@ -419,24 +426,26 @@ async function writeSingle() {
     pointRef: targetPointRef,
     payload: { dataType: targetDataType, value: payload.value }
   });
-  try {
-    await ElMessageBox.confirm(
-      `设备：${targetDeviceId}\n点位：${targetPointRef}\n将写入值：${String(payload.value ?? "")}`,
-      "确认单点写入",
-      { type: "warning", confirmButtonText: "确认写入", cancelButtonText: "取消" }
-    );
-  } catch {
-    return;
-  }
+  const owner = confirmation.value;
+  if (!owner || !canControl.value || singleWriting.value) return;
+  const generation = deviceStore.runtimeMap[targetDeviceId]?.generation;
+  const confirmed = await owner.confirm(
+    `设备：${targetDeviceId}\n点位：${targetPointRef}\n将写入值：${String(payload.value ?? "")}`,
+    "确认单点写入",
+    "确认写入"
+  );
+  if (!confirmed || owner !== confirmation.value || !canControl.value || !props.isCurrent(targetDeviceId)
+    || generation !== deviceStore.runtimeMap[targetDeviceId]?.generation || singleWriting.value) return;
   singleWriting.value = true;
   singleWritingTarget.value = target;
   try {
     const response = await writeDevicePoint(targetDeviceId, targetPointRef, payload);
+    if (owner !== confirmation.value || !props.isCurrent(targetDeviceId)) return;
     actionResult.value = buildActionExecutionView(target, response);
     result.value = response;
     notifySingleWriteResult(response as ControlDisplayResult, targetDeviceId);
   } catch (error) {
-    handleControlError(error, "单点写入失败", target);
+    if (owner === confirmation.value && props.isCurrent(targetDeviceId)) handleControlError(error, "单点写入失败", target);
   } finally {
     singleWriting.value = false;
     singleWritingTarget.value = null;
@@ -461,24 +470,26 @@ async function writeBatch() {
     action: "batch-write",
     payload
   });
-  try {
-    await ElMessageBox.confirm(
-      `设备：${targetDeviceId}\n写入点位数量：${Object.keys(payload.values || {}).length}\n摘要：${JSON.stringify(payload.values || {}).slice(0, 240)}`,
-      "确认批量写入",
-      { type: "warning", confirmButtonText: "确认写入", cancelButtonText: "取消" }
-    );
-  } catch {
-    return;
-  }
+  const owner = confirmation.value;
+  if (!owner || !canControl.value || batchWriting.value) return;
+  const generation = deviceStore.runtimeMap[targetDeviceId]?.generation;
+  const confirmed = await owner.confirm(
+    `设备：${targetDeviceId}\n写入点位数量：${Object.keys(payload.values || {}).length}\n摘要：${JSON.stringify(payload.values || {}).slice(0, 240)}`,
+    "确认批量写入",
+    "确认写入"
+  );
+  if (!confirmed || owner !== confirmation.value || !canControl.value || !props.isCurrent(targetDeviceId)
+    || generation !== deviceStore.runtimeMap[targetDeviceId]?.generation || batchWriting.value) return;
   batchWriting.value = true;
   batchWritingTarget.value = target;
   try {
     const response = await writeDevicePoints(targetDeviceId, payload);
+    if (owner !== confirmation.value || !props.isCurrent(targetDeviceId)) return;
     actionResult.value = buildActionExecutionView(target, response);
     result.value = response;
     ElMessage.success(`设备 ${targetDeviceId} 批量写入请求已完成`);
   } catch (error) {
-    handleControlError(error, "批量写入失败", target);
+    if (owner === confirmation.value && props.isCurrent(targetDeviceId)) handleControlError(error, "批量写入失败", target);
   } finally {
     batchWriting.value = false;
     batchWritingTarget.value = null;
@@ -503,24 +514,26 @@ async function executeCommand() {
     action: "command",
     payload
   });
-  try {
-    await ElMessageBox.confirm(
-      `设备：${targetDeviceId}\n命令：${String(payload.command)}\n参数：${JSON.stringify(payload.params || {})}`,
-      "确认执行协议命令",
-      { type: "warning", confirmButtonText: "确认执行", cancelButtonText: "取消" }
-    );
-  } catch {
-    return;
-  }
+  const owner = confirmation.value;
+  if (!owner || !canControl.value || commandExecuting.value) return;
+  const generation = deviceStore.runtimeMap[targetDeviceId]?.generation;
+  const confirmed = await owner.confirm(
+    `设备：${targetDeviceId}\n命令：${String(payload.command)}\n参数：${JSON.stringify(payload.params || {})}`,
+    "确认执行协议命令",
+    "确认执行"
+  );
+  if (!confirmed || owner !== confirmation.value || !canControl.value || !props.isCurrent(targetDeviceId)
+    || generation !== deviceStore.runtimeMap[targetDeviceId]?.generation || commandExecuting.value) return;
   commandExecuting.value = true;
   commandWritingTarget.value = target;
   try {
     const response = await executeDeviceCommand(targetDeviceId, payload);
+    if (owner !== confirmation.value || !props.isCurrent(targetDeviceId)) return;
     actionResult.value = buildActionExecutionView(target, response);
     result.value = response;
     ElMessage.success(`设备 ${targetDeviceId} 协议命令执行完成`);
   } catch (error) {
-    handleControlError(error, "命令执行失败", target);
+    if (owner === confirmation.value && props.isCurrent(targetDeviceId)) handleControlError(error, "命令执行失败", target);
   } finally {
     commandExecuting.value = false;
     commandWritingTarget.value = null;
@@ -531,11 +544,11 @@ function notifySingleWriteResult(response: ControlDisplayResult, deviceId: strin
   if (response.writeSuccess === false || response.success === false) {
     ElMessage.error(`设备 ${deviceId} 写入失败`);
   } else if (response.readbackAttempted && response.readbackSuccess === false) {
-    ElMessage.warning("写入已完成，但读回验证失败");
+    ElMessage.warning(`设备 ${deviceId} 写入已完成，但读回验证失败`);
   } else if (response.readbackAttempted === false) {
-    ElMessage.success("写入成功，该点位不支持读回验证");
+    ElMessage.success(`设备 ${deviceId} 写入成功，该点位不支持读回验证`);
   } else {
-    ElMessage.success(response.readbackSuccess ? "写入成功，读回验证成功" : `设备 ${deviceId} 单点写入请求已完成`);
+    ElMessage.success(response.readbackSuccess ? `设备 ${deviceId} 写入成功，读回验证成功` : `设备 ${deviceId} 单点写入请求已完成`);
   }
 }
 
@@ -557,6 +570,9 @@ function handleControlError(error: unknown, fallback: string, target?: ActionExe
 }
 
 watch(() => props.deviceId, () => {
+  confirmation.value?.cancel();
+  actionResult.value = null;
+  result.value = { message: "等待执行结果" };
   singlePointRef.value = "";
   singleValue.value = "";
   singleDataType.value = "STRING";

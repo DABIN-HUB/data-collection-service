@@ -30,11 +30,11 @@ export function summarizeAlarms(rows: AlarmRow[]): AlarmSummary {
 }
 
 export function isAlarmAcknowledged(alarm: Partial<AlarmRow>): boolean {
+  // “未确认”和 UNACKNOWLEDGED 也含有确认字样，不能按子串判定。
   return Boolean(
-    alarm.acknowledged
+    alarm.acknowledged === true
     || alarm.acknowledgement
-    || String(alarm.status || "").toUpperCase().includes("ACK")
-    || String(alarm.status || "").includes("确认")
+    || ["ACK", "ACKED", "ACKNOWLEDGED", "已确认", "确认"].includes(String(alarm.status || "").trim().toUpperCase())
   );
 }
 
@@ -63,7 +63,7 @@ export function buildAlarmIdentity(alarm: Record<string, unknown>): string {
 export function mergeAlarmAcknowledgementStates(rows: AlarmRow[], acknowledgements: Record<string, AlarmAcknowledgement>): AlarmRow[] {
   return rows.map((row) => {
     const alarmId = buildAlarmIdentity(row);
-    const acknowledgement = normalizeAcknowledgementRecord(acknowledgements[alarmId] || row.acknowledgement);
+    const acknowledgement = normalizeAcknowledgementRecord(Object.hasOwn(acknowledgements, alarmId) ? acknowledgements[alarmId] : row.acknowledgement);
     const acknowledged = isAlarmAcknowledged({
       ...row,
       acknowledgement
@@ -84,8 +84,11 @@ export function normalizeAlarmAcknowledgementMap(value: unknown): Record<string,
   const data = readRecord(record.data);
   const source = Object.keys(data).length ? data : record;
   return Object.fromEntries(Object.entries(source)
-    .filter(([key]) => !["status", "message", "code", "success"].includes(key))
-    .map(([key, acknowledgement]) => [key, normalizeAcknowledgementRecord(acknowledgement) || { alarmId: key }]));
+    .flatMap(([key, value]): [string, AlarmAcknowledgement][] => {
+      const acknowledgement = normalizeAcknowledgementRecord(value);
+      return acknowledgement && (!acknowledgement.alarmId || acknowledgement.alarmId === key)
+        ? [[key, acknowledgement]] : [];
+    }));
 }
 
 export function describeAlarmAcknowledgement(acknowledgement: unknown): string {

@@ -6,13 +6,19 @@ import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.common.domain.ethernetip.EtherNetIpConnectionContract;
 import com.wangbin.collector.common.domain.enums.FinsTransportMode;
 import com.wangbin.collector.common.exception.CollectorException;
+import com.wangbin.collector.core.config.protocol.LegacyProtocolAlias;
+import com.wangbin.collector.core.config.protocol.ProtocolDescriptorRegistry;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
+
+import static com.wangbin.collector.core.config.protocol.ProtocolDescriptorRegistry.normalizeCode;
 
 /**
  * 在连接适配器创建前校验各协议的连接必填项和参数边界。
@@ -27,27 +33,55 @@ public class ProtocolConnectionValidator {
             "PG_OR_PC", "OS", "OTHERS"
     );
 
-    /**
-     * 校验业务条件和参数边界。
-     */
+    private final ProtocolDescriptorRegistry registry;
+
+    /** 受管校验与采集器共用同一份协议索引，不依赖具体协议实现。 */
+    @Autowired
+    public ProtocolConnectionValidator(ProtocolDescriptorRegistry registry) {
+        this.registry = Objects.requireNonNull(registry, "协议描述注册表不能为空");
+    }
+
+    /** 保留 ConfigManager 非容器装配和 MC 独立校验入口。 */
+    public ProtocolConnectionValidator() {
+        this.registry = null;
+    }
+
+    /** 配置校验不应用连接默认值，也不改写持久化协议名称。 */
     public void validate(DeviceInfo deviceInfo, DeviceConnection connection) {
+        validateInputs(deviceInfo, connection);
+        String protocol = firstNonBlank(deviceInfo.getProtocolType(), deviceInfo.getConnectionType(),
+                connection.getConnectionType());
+        validateProtocol(deviceInfo, connection, protocol, registry);
+    }
+
+    /** 工厂传入应用默认值前的原始键和同一份索引，不能用适配器类型反推协议。 */
+    public void validateForConnection(DeviceInfo deviceInfo, DeviceConnection connection, String key,
+                                      ProtocolDescriptorRegistry descriptors) {
+        validateInputs(deviceInfo, connection);
+        validateProtocol(deviceInfo, connection, key, Objects.requireNonNull(descriptors, "协议描述注册表不能为空"));
+    }
+
+    private void validateInputs(DeviceInfo deviceInfo, DeviceConnection connection) {
         if (deviceInfo == null || isBlank(deviceInfo.getDeviceId())) {
             throw CollectorException.configException("deviceId is required", null, null);
         }
         if (connection == null) {
             throw CollectorException.configException("connection config is required", deviceInfo.getDeviceId(), null);
         }
+    }
 
-        String protocol = resolveProtocol(deviceInfo, connection);
+    private void validateProtocol(DeviceInfo deviceInfo, DeviceConnection connection, String protocol,
+                                  ProtocolDescriptorRegistry descriptors) {
         if (isBlank(protocol)) {
             throw CollectorException.configException("protocolType or connectionType is required",
                     deviceInfo.getDeviceId(), null);
         }
 
-        switch (canonicalize(protocol)) {
+        String key = normalizeCode(protocol);
+        String canonical = resolveValidationCode(deviceInfo, key, descriptors);
+        switch (canonical) {
             case "HTTP" -> validateHttp(deviceInfo, connection);
-            case "MQTT" -> validateMqtt(deviceInfo, connection,
-                    "MQTT_SSL".equalsIgnoreCase(protocol.trim()));
+            case "MQTT" -> validateMqtt(deviceInfo, connection, LegacyProtocolAlias.MQTT_SSL.alias().equals(key));
             case "WEBSOCKET", "COAP" -> requireUrlOrHostPort(deviceInfo, connection, protocol);
             case "MODBUS_TCP" -> requireHostPort(deviceInfo, connection, protocol);
             case "SIEMENS_S7" -> validateS7(deviceInfo, connection);
@@ -67,17 +101,14 @@ public class ProtocolConnectionValidator {
             case "IEC61850" -> requireHost(deviceInfo, connection, protocol);
             case "DLT645_2007" -> validateDlt645(deviceInfo, connection);
             case "IEC101" -> validateIec101(deviceInfo, connection);
-            case "OPC_UA" -> validateMiloOpcUa(deviceInfo, connection);
+            case "OPC_UA", "OPC_UA_MILO" -> validateMiloOpcUa(deviceInfo, connection);
             case "OPC_UA_PLC4X" -> validatePlc4xOpcUa(deviceInfo, connection, "OPC_UA_PLC4X");
-            case "OPC_UA_MILO" -> validateMiloOpcUa(deviceInfo, connection);
             case "OPC_DA" -> validateOpcDa(deviceInfo, connection);
             case "CUSTOM_TCP", "CUSTOM_UDP" -> requireHostPort(deviceInfo, connection, protocol);
-            case "MODBUS_RTU", "MODBUS_ASCII", "TCP" -> {
+            case "MODBUS_RTU", "TCP" -> {
                 // 这些协议具备可用的默认参数，或由后续协议流程执行专项校验。
             }
-            default -> {
-                // 未知协议由采集器工厂和连接工厂统一判定是否支持。
-            }
+            default -> fail(deviceInfo, "不支持的协议或连接类型: " + key);
         }
     }
 
@@ -464,7 +495,7 @@ public class ProtocolConnectionValidator {
                 return;
             }
         } catch (NumberFormatException ignored) {
-            // Report invalid explicit values using the same configuration error contract.
+            // 对显式指定的无效值，按统一配置错误约定报告。
         }
         fail(deviceInfo, "IEC104 " + key + " must be between 1 and " + maximum);
     }
@@ -687,9 +718,7 @@ public class ProtocolConnectionValidator {
         if (hasText(connection.getUrl())) {
             return;
         }
-        if ("MQTT".equals(canonicalize(protocol)) && hasText(connection.getStringConfig("brokerUrl", null))) {
-            return;
-        }
+
         boolean hasHost = hasText(connection.getHost()) || hasText(deviceInfo.getIpAddress());
         boolean hasPort = firstPositive(connection.getPort(), deviceInfo.getPort()) != null;
         if (!hasHost || !hasPort) {
@@ -793,28 +822,30 @@ public class ProtocolConnectionValidator {
         }
     }
 
-    /**
-     * 解析或转换业务数据。
-     */
-    private String resolveProtocol(DeviceInfo deviceInfo, DeviceConnection connection) {
-        return firstNonBlank(
-                deviceInfo.getProtocolType(),
-                deviceInfo.getConnectionType(),
-                connection.getConnectionType());
+    private String resolveValidationCode(DeviceInfo deviceInfo, String key, ProtocolDescriptorRegistry descriptors) {
+        String canonical = descriptors == null ? standaloneProtocol(key) : descriptors.canonicalProtocol(key);
+        if (canonical != null) {
+            return canonical;
+        }
+        // 通用 TCP 只是一种连接；旧 BACnet 名称仅保留原有校验，不注册为新协议。
+        return switch (key) {
+            case "TCP" -> key;
+            case "BACNET_MS_TP", "BACNET MSTP" -> "BACNET_MSTP";
+            default -> throw CollectorException.configException("不支持的协议或连接类型: " + key,
+                    deviceInfo.getDeviceId(), null);
+        };
     }
 
-    /**
-     * 执行当前业务逻辑。
-     */
-    private String canonicalize(String protocol) {
-        if (protocol == null) {
-            return "";
+    /** 仅供没有 Provider 索引的历史独立调用；注册表未命中时不得回退到这份旧映射。 */
+    private String standaloneProtocol(String normalized) {
+        for (LegacyProtocolAlias alias : LegacyProtocolAlias.values()) {
+            if (alias.alias().equals(normalized)) {
+                return alias.primaryCode();
+            }
         }
-        String normalized = protocol.trim().toUpperCase().replace("-", "_");
         return switch (normalized) {
             case "HTTPS" -> "HTTP";
             case "WEBSOCKET_SSL" -> "WEBSOCKET";
-            case "MQTT_SSL" -> "MQTT";
             case "COAP_SSL" -> "COAP";
             case "SNMP_V1", "SNMP_V2C", "SNMP_V3" -> "SNMP";
             case "MODBUS_ASCII" -> "MODBUS_RTU";
@@ -822,14 +853,11 @@ public class ProtocolConnectionValidator {
             case "MC", "MELSEC_MC" -> "MITSUBISHI_MC";
             case "FINS", "OMRONFINS" -> "OMRON_FINS";
             case "BACNET", "BACNETIP", "BACNET/IP" -> "BACNET_IP";
-            case "BACNETMSTP", "BACNET_MSTP", "BACNET_MS_TP", "BACNET-MSTP", "BACNET MSTP" -> "BACNET_MSTP";
-            case "BACNETSC", "BACNET_SC", "BACNET/SC", "BACNET-SC" -> "BACNET_SC";
+            case "BACNETMSTP", "BACNET_MS/TP", "BACNET_MS_TP", "BACNET MSTP" -> "BACNET_MSTP";
+            case "BACNETSC", "BACNET/SC" -> "BACNET_SC";
             case "EIP", "LOGIX", "AB_ETH" -> "ETHERNET_IP";
             case "AMS" -> "ADS";
             case "KNX", "KNXNETIP", "KNX_NET_IP", "KNXNET/IP" -> "KNXNET_IP";
-            case "OPCUA" -> "OPC_UA";
-            case "OPCUA_PLC4X" -> "OPC_UA_PLC4X";
-            case "OPCUA_MILO" -> "OPC_UA_MILO";
             case "IEC_104" -> "IEC104";
             case "DLT645", "DL_T_645", "DLT_645_2007" -> "DLT645_2007";
             case "IEC_101", "IEC60870_5_101" -> "IEC101";

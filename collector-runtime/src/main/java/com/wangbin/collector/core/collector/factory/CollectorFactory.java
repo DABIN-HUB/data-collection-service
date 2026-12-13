@@ -3,15 +3,15 @@ package com.wangbin.collector.core.collector.factory;
 import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.common.exception.CollectorException;
 import com.wangbin.collector.core.collector.protocol.base.ProtocolCollector;
-import com.wangbin.collector.core.config.protocol.ProtocolDescriptor;
 import com.wangbin.collector.core.config.protocol.ProtocolDescriptorRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
+
+import static com.wangbin.collector.core.config.protocol.ProtocolDescriptorRegistry.normalizeCode;
 
 /**
  * 按协议类型创建采集器。
@@ -43,7 +43,7 @@ public class CollectorFactory {
             throw new IllegalArgumentException("Protocol type cannot be empty");
         }
 
-        CollectorCreator creator = collectorCreators.get(normalize(protocolType));
+        CollectorCreator creator = collectorCreators.get(normalizeCode(protocolType));
         if (creator == null) {
             throw new CollectorException(
                     String.format("Unsupported protocol type: %s", protocolType),
@@ -69,7 +69,7 @@ public class CollectorFactory {
      * 维护注册或订阅关系。
      */
     public void registerCollector(String protocolType, CollectorCreator creator) {
-        collectorCreators.put(normalize(protocolType), creator);
+        collectorCreators.put(normalizeCode(protocolType), creator);
         log.info("采集器 已注册, 协议类型={}", protocolType);
     }
 
@@ -81,7 +81,7 @@ public class CollectorFactory {
      * 执行当前业务逻辑。
      */
     public boolean supportsProtocol(String protocolType) {
-        return collectorCreators.containsKey(normalize(protocolType));
+        return collectorCreators.containsKey(normalizeCode(protocolType));
     }
 
     /**
@@ -89,21 +89,11 @@ public class CollectorFactory {
      */
     private void registerCollectorCreators() {
         collectorCreators.clear();
-        for (ProtocolDescriptor descriptor : protocolDescriptorRegistry.primaryDescriptors()) {
-            registerCollector(descriptor.code(), descriptor.collectorClass());
-            for (String alias : descriptor.aliases()) {
-                registerCollector(alias, descriptor.collectorClass());
-            }
+        for (String code : protocolDescriptorRegistry.allSupportedCodes()) {
+            registerCollector(code, protocolDescriptorRegistry.resolve(code).collectorClass());
         }
 
         log.info("CollectorFactory 已初始化, 支持协议数量={}", collectorCreators.size());
-    }
-
-    /**
-     * 解析或转换业务数据。
-     */
-    private String normalize(String protocolType) {
-        return protocolType == null ? "" : protocolType.trim().toUpperCase(Locale.ROOT).replace("-", "_");
     }
 
     /**

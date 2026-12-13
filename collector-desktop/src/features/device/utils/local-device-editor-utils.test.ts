@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { computed, createApp, h, nextTick, ref, type App } from "vue";
 import LocalDeviceEditor from "../components/LocalDeviceEditor.vue";
 import { createLocalDevice, updateLocalDevice } from "@/api/config.api";
-import { unwrapApiResponse } from "@/api/http";
+import { ApiRequestError, unwrapApiResponse } from "@/api/http";
 import { capturedPhase3Receipt } from "./phase3-http-receipts.test-fixtures";
 import { getProtocol } from "@/api/protocol.api";
 import type { LocalDeviceBundle } from "./local-device-utils";
@@ -51,11 +51,18 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function savedConfig(deviceId: string, overrides: LocalDeviceConfigResponse = {}): LocalDeviceConfigResponse {
+  const normal = unwrapApiResponse<LocalDeviceConfigResponse>(capturedPhase3Receipt("normal", deviceId), 200);
+  return { ...normal, ...overrides };
+}
+
 interface EditorState {
   protocol: string;
   points: DataPoint[];
   configJson: string;
   schemaReady: boolean;
+  connectionFields: ProtocolSchema["connectionFields"];
+  ensureProtocolSchema: (protocol: string) => Promise<void>;
   duplicatePoint: () => void;
   onProtocolChanged: () => Promise<void>;
   buildConfigSnapshot: () => { device: Record<string, unknown>; connection: Record<string, unknown> };
@@ -69,8 +76,10 @@ interface EditorState {
   save: () => Promise<void>;
   setActiveStep: (index: number) => void;
   saveBlocked: boolean;
+  baseVersion?: number;
+  baseRevision?: number;
   reset: (bundle?: LocalDeviceBundle | null) => void;
-  applyConfigSnapshot: (value: unknown) => void;
+  applyConfigJson: () => boolean;
 }
 
 let mountedApp: App | null = null;
@@ -80,7 +89,8 @@ afterEach(() => {
   mountedHost?.remove();
   mountedApp = null;
   mountedHost = null;
-  vi.clearAllMocks();
+  // 前置校验可能阻止请求，不能把未消费的一次性回执留给下一用例。
+  vi.resetAllMocks();
 });
 
 function mountEditor(protocols: ProtocolSchema[] = [{ protocol: "MODBUS_TCP", connectionFields: [{ name: "host", type: "string", defaultValue: "127.0.0.1" }], pointFields: [] }]) {
@@ -143,14 +153,17 @@ describe("LocalDeviceEditor 保存会话", () => {
   });
 
   it("UNKNOWN 503 阻止继续提交并保留草稿", async () => {
-    const { state } = mountEditor();
-    state.reset({ configVersion: 3, device: { deviceId: "historic", deviceName: "旧名", protocolType: "MODBUS_TCP" }, connection: { host: "saved" }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002" }] });
+    const { state, visible, saved } = mountEditor();
+    state.reset({ configVersion: 3, persistedRevision: 0, device: { deviceId: "historic", deviceName: "旧名", protocolType: "MODBUS_TCP" }, connection: { host: "saved" }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002" }] });
     state.deviceName = "草稿";
     const body = capturedPhase3Receipt("unconfirmed", "historic");
     vi.mocked(updateLocalDevice).mockImplementationOnce(async () => unwrapApiResponse(body, 503));
     await state.save(); await state.save();
     expect(state.deviceName).toBe("草稿");
     expect(state.error).toContain("勿重复提交");
+    expect(state.saveBlocked).toBe(true);
+    expect(visible.value).toBe(true);
+    expect(saved).not.toHaveBeenCalled();
     expect(updateLocalDevice).toHaveBeenCalledTimes(1);
     await nextTick();
     expect((document.querySelector("#saveLocalDeviceBtn") as HTMLButtonElement).disabled).toBe(true);
@@ -178,9 +191,13 @@ describe("LocalDeviceEditor 保存会话", () => {
     const { state, visible, saved } = mountEditor();
     state.reset({ configVersion: 3, persistedRevision: 0, device: { deviceId: "historic", deviceName: "旧名", protocolType: "MODBUS_TCP" }, connection: { host: "saved" }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002" }] });
     state.deviceName = "草稿";
-    vi.mocked(updateLocalDevice).mockResolvedValueOnce({ deviceId: "historic", persistedRevision: 7, committed: true });
+    const incomplete = savedConfig("historic", { persistedRevision: 7 });
+    delete incomplete.configVersion;
+    vi.mocked(updateLocalDevice).mockResolvedValueOnce(incomplete);
     await state.save();
     expect(state.error).toContain("版本未确认");
+    expect(state.baseVersion).toBe(3);
+    expect(state.baseRevision).toBe(0);
     expect(state.deviceName).toBe("草稿");
     expect(visible.value).toBe(true);
     expect(saved).not.toHaveBeenCalled();
@@ -188,21 +205,40 @@ describe("LocalDeviceEditor 保存会话", () => {
     await state.save();
     expect(updateLocalDevice).toHaveBeenCalledTimes(1);
     state.reset({ configVersion: 4, persistedRevision: 1, device: { deviceId: "historic", deviceName: "权威", protocolType: "MODBUS_TCP" }, connection: { host: "authority" }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002" }] });
-    vi.mocked(updateLocalDevice).mockResolvedValueOnce(unwrapApiResponse(capturedPhase3Receipt("normal", "historic"), 200));
+    const normal = savedConfig("historic");
+    vi.mocked(updateLocalDevice).mockResolvedValueOnce(normal);
     await state.save();
-    expect(saved).toHaveBeenCalledWith("historic");
+    expect(saved).toHaveBeenCalledWith("historic", expect.objectContaining({
+      kind: "saved", deviceId: "historic", configVersion: normal.configVersion, persistedRevision: 1, startStatus: "NOT_REQUESTED"
+    }));
+    expect(visible.value).toBe(true);
+    expect(document.querySelector(".local-receipt")?.textContent).toContain("未请求启动");
     expect(vi.mocked(updateLocalDevice).mock.calls[1][1]).toMatchObject({ baseVersion: 4, baseRevision: 1 });
   });
 
   it("本地保存响应分别更新运行版本与持久修订，缺失修订不复用 JVM 版本", async () => {
-    const { state } = mountEditor();
-    state.reset({ configVersion: 3, device: { deviceId: "historic", deviceName: "旧名", protocolType: "MODBUS_TCP" }, connection: { host: "saved" }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002" }] });
-    vi.mocked(updateLocalDevice).mockResolvedValueOnce({ deviceId: "historic", configVersion: 8, persistedRevision: 9, saved: true, started: false, startError: "启动失败" });
-    state.startAfterSave = true;
+    const { state, saved } = mountEditor();
+    const bundle = { configVersion: 3, device: { deviceId: "historic", deviceName: "旧名", protocolType: "MODBUS_TCP" }, connection: { host: "saved" }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002" }] };
+    state.reset(bundle);
     await state.save();
-    expect(vi.mocked(updateLocalDevice).mock.calls[0][1]).not.toHaveProperty("baseRevision");
+    expect(state.saveBlocked).toBe(true);
+    expect(state.error).toContain("修订");
+    expect(updateLocalDevice).not.toHaveBeenCalled();
+    expect(createLocalDevice).not.toHaveBeenCalled();
+    expect(saved).not.toHaveBeenCalled();
+
+    state.reset({ ...bundle, persistedRevision: 2 });
+    vi.mocked(updateLocalDevice)
+      .mockResolvedValueOnce(savedConfig("historic", { configVersion: 8, persistedRevision: 9 }))
+      .mockResolvedValueOnce(savedConfig("historic", { configVersion: 10, persistedRevision: 11 }));
+    await state.save();
+    expect(vi.mocked(updateLocalDevice).mock.calls[0][1]).toMatchObject({ baseVersion: 3, baseRevision: 2 });
+    expect(saved).toHaveBeenCalledWith("historic", expect.objectContaining({ configVersion: 8, persistedRevision: 9 }));
+    state.setActiveStep(0);
+    state.deviceName = "再次改名";
     await state.save();
     expect(vi.mocked(updateLocalDevice).mock.calls[1][1]).toMatchObject({ baseVersion: 8, baseRevision: 9 });
+    expect(saved).toHaveBeenCalledTimes(2);
   });
 
   it("持久化已提交但运行态需恢复时保持编辑器打开，不提示正常应用成功", async () => {
@@ -216,33 +252,45 @@ describe("LocalDeviceEditor 保存会话", () => {
   });
 
   it("改名保存及高级 JSON 在完整设备和连接 base 上往返，并使用读取版本", async () => {
-    const { state } = mountEditor();
-    const bundle = { configVersion: 7, device: { deviceId: "historic", deviceName: "旧名", protocolType: "MODBUS_TCP", remark: "保留", authConfig: { custom: [null, 1] } }, connection: { deviceId: "historic", connectionType: "MODBUS_TCP", host: "saved", authParams: { secret: "masked" }, extJson: { custom: { empty: "", nil: null } } }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002", pointChangeThreshold: 0 }] };
+    const { state, saved } = mountEditor();
+    const bundle = { configVersion: 7, persistedRevision: 2, device: { deviceId: "historic", deviceName: "旧名", protocolType: "MODBUS_TCP", remark: "保留", authConfig: { custom: [null, 1] } }, connection: { deviceId: "historic", connectionType: "MODBUS_TCP", host: "saved", authParams: { secret: "masked" }, extJson: { custom: { empty: "", nil: null } } }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002", pointChangeThreshold: 0 }] };
     state.reset(bundle);
     state.deviceName = "改名";
     const snapshot = state.buildConfigSnapshot();
     expect(snapshot.device).toMatchObject({ remark: "保留", authConfig: { custom: [null, 1] } });
     expect(snapshot.connection).toMatchObject(bundle.connection);
-    state.applyConfigSnapshot({ ...snapshot, device: { ...snapshot.device, remark: "JSON 修改" }, connection: { ...snapshot.connection, extJson: { custom: { changed: true } } } });
-    vi.mocked(updateLocalDevice).mockResolvedValue({ deviceId: "historic", saved: true, configVersion: 8 });
+    state.configJson = JSON.stringify({ ...snapshot, device: { ...snapshot.device, remark: "JSON 修改" }, connection: { ...snapshot.connection, extJson: { custom: { changed: true } } } });
+    expect(state.applyConfigJson()).toBe(true);
+    vi.mocked(updateLocalDevice).mockResolvedValueOnce(savedConfig("historic", { configVersion: 8, persistedRevision: 3 }));
     await state.save();
-    expect(vi.mocked(updateLocalDevice).mock.calls[0][1]).toMatchObject({ baseVersion: 7, device: { deviceName: "改名", remark: "JSON 修改", authConfig: { custom: [null, 1] } }, connection: { host: "saved", authParams: { secret: "masked" }, extJson: { custom: { changed: true } } }, points: [{ pointId: "p1", pointChangeThreshold: 0 }] });
+    expect(vi.mocked(updateLocalDevice).mock.calls[0][1]).toMatchObject({ baseVersion: 7, baseRevision: 2, device: { deviceName: "改名", remark: "JSON 修改", authConfig: { custom: [null, 1] } }, connection: { host: "saved", authParams: { secret: "masked" }, extJson: { custom: { changed: true } } }, points: [{ pointId: "p1", pointChangeThreshold: 0 }] });
+    expect(saved).toHaveBeenCalledWith("historic", expect.objectContaining({ kind: "saved", configVersion: 8, persistedRevision: 3 }));
   });
 
   it("Schema 加载中与失败均不可保存，迟到成功后才允许", async () => {
     const pending = deferred<ProtocolSchema>();
     vi.mocked(getProtocol).mockReturnValueOnce(pending.promise);
-    const { state } = mountEditor([]);
+    const { state, saved } = mountEditor([{ protocol: "MODBUS_TCP" }]);
     state.deviceName = "Schema 尚未就绪";
+    expect(getProtocol).toHaveBeenCalledWith("MODBUS_TCP");
     await state.save();
     expect(createLocalDevice).not.toHaveBeenCalled();
-    expect(state.error).toContain("协议字段");
+    expect(state.schemaReady).toBe(false);
     pending.reject(new Error("读取失败"));
     await pending.promise.catch(() => undefined);
     await nextTick();
     await state.save();
     expect(createLocalDevice).not.toHaveBeenCalled();
     expect(state.schemaReady).toBe(false);
+    expect(state.error).toContain("协议字段加载失败");
+
+    vi.mocked(getProtocol).mockResolvedValueOnce({ protocol: "MODBUS_TCP", connectionFields: [{ name: "host", type: "string", defaultValue: "127.0.0.1" }] });
+    await state.ensureProtocolSchema(state.protocol);
+    expect(state.schemaReady).toBe(true);
+    vi.mocked(createLocalDevice).mockResolvedValueOnce(savedConfig(state.deviceId));
+    await state.save();
+    expect(createLocalDevice).toHaveBeenCalledTimes(1);
+    expect(saved).toHaveBeenCalledWith(state.deviceId, expect.objectContaining({ kind: "saved" }));
   });
 
   it("复制进入草稿即分配 UUID，保存失败重试不改变身份", async () => {
@@ -255,10 +303,16 @@ describe("LocalDeviceEditor 保存会话", () => {
     const draft = JSON.stringify(state.points);
     expect(copyId).toMatch(/^[0-9a-f-]{36}$/i);
     expect(copyId).not.toBe(originalId);
-    vi.mocked(createLocalDevice).mockRejectedValue(new Error("保存失败"));
+    vi.mocked(createLocalDevice)
+      .mockRejectedValueOnce(new ApiRequestError("无操作权限", { httpStatus: 403 }))
+      .mockRejectedValueOnce(new Error("连接中断"));
     await state.save();
-    expect(state.error).toBe("保存失败");
+    expect(state.error).toContain("保存请求被拒绝");
+    expect(state.saveBlocked).toBe(false);
     expect(JSON.stringify(state.points)).toBe(draft);
+    await state.save();
+    expect(state.error).toContain("勿重复提交");
+    expect(state.saveBlocked).toBe(true);
     await state.save();
     expect(vi.mocked(createLocalDevice).mock.calls.map(([payload]) => payload.points[1].pointId)).toEqual([copyId, copyId]);
     expect(vi.mocked(createLocalDevice).mock.calls.map(([payload]) => payload.device.deviceId)).toEqual([identity, identity]);
@@ -277,28 +331,49 @@ describe("LocalDeviceEditor 保存会话", () => {
     expect(state.error).toContain("原规则保留");
   });
 
-  it("配置重启待完成不是启动失败，保持同一设备身份并结束保存会话", async () => {
+  it("配置重启待完成不是启动失败，保持同一设备身份并展示保存结果", async () => {
     const { state, visible, saved } = mountEditor();
     const identity = state.deviceId;
     state.deviceName = "配置重启中的设备";
     state.startAfterSave = true;
-    vi.mocked(createLocalDevice).mockResolvedValue({ deviceId: identity, configVersion: 1, persistedRevision: 1, saved: true, started: false, startStatus: "RESTART_PENDING" });
+    vi.mocked(createLocalDevice).mockResolvedValueOnce(savedConfig(identity, {
+      configVersion: 1, startRequested: true, startStatus: "RESTART_PENDING"
+    }));
     await state.save();
     expect(state.error).toBe("");
-    expect(visible.value).toBe(false);
-    expect(saved).toHaveBeenCalledWith(identity);
+    expect(visible.value).toBe(true);
+    expect(state.deviceId).toBe(identity);
+    expect(saved).toHaveBeenCalledWith(identity, expect.objectContaining({
+      kind: "saved", deviceId: identity, startStatus: "RESTART_PENDING", firstSampleAt: undefined
+    }));
+    const receipt = document.querySelector(".local-receipt")?.textContent;
+    expect(receipt).toContain("配置重启待完成");
+    expect(receipt).toContain("等待新代次的有效样本");
+    expect(receipt).not.toContain("启动失败");
     expect(createLocalDevice).toHaveBeenCalledTimes(1);
   });
 
   it("保存期间用户停止设备不显示启动失败或重新启动", async () => {
-    const { state, visible } = mountEditor();
+    const { state, visible, saved } = mountEditor();
+    const identity = state.deviceId;
     state.deviceName = "保持停止的设备";
     state.startAfterSave = true;
-    vi.mocked(createLocalDevice).mockResolvedValue({ deviceId: state.deviceId, configVersion: 1, persistedRevision: 1, saved: true, started: false, startStatus: "STOP_SUPERSEDED" });
+    vi.mocked(createLocalDevice).mockResolvedValueOnce(savedConfig(identity, {
+      configVersion: 1, startRequested: true, startStatus: "STOP_SUPERSEDED", startError: "保存期间已收到停止请求，设备保持停止"
+    }));
     await state.save();
     expect(state.error).not.toContain("启动失败");
-    expect(visible.value).toBe(false);
+    expect(visible.value).toBe(true);
+    expect(state.startAfterSave).toBe(false);
+    expect(saved).toHaveBeenCalledWith(identity, expect.objectContaining({
+      kind: "saved", deviceId: identity, startStatus: "STOP_SUPERSEDED", firstSampleAt: undefined
+    }));
+    const receipt = document.querySelector(".local-receipt")?.textContent;
+    expect(receipt).toContain("停止请求优先");
+    expect(receipt).not.toContain("启动失败");
+    await state.save();
     expect(createLocalDevice).toHaveBeenCalledTimes(1);
+    expect(updateLocalDevice).not.toHaveBeenCalled();
   });
 
   it("启动失败保持 UUID 和草稿，重试保存不再发第二次启动请求", async () => {
@@ -307,9 +382,9 @@ describe("LocalDeviceEditor 保存会话", () => {
     state.deviceName = "新设备";
     state.startAfterSave = true;
     const draft = JSON.stringify(state.points);
-    vi.mocked(createLocalDevice)
-      .mockResolvedValueOnce({ deviceId: identity, configVersion: 1, persistedRevision: 1, saved: true, started: false, startStatus: "FAILED", startError: "连接失败" })
-      .mockResolvedValueOnce({ deviceId: identity, configVersion: 2, persistedRevision: 2, saved: true, started: false });
+    vi.mocked(createLocalDevice).mockResolvedValueOnce(savedConfig(identity, {
+      configVersion: 8, persistedRevision: 1, startRequested: true, startStatus: "FAILED", startError: "底层连接异常"
+    }));
     await state.save();
     expect(vi.mocked(createLocalDevice).mock.calls[0][0]).toMatchObject({ overwrite: false, startAfterSave: true, device: { deviceId: identity, deviceName: "新设备" } });
     expect(visible.value).toBe(true);
@@ -318,47 +393,87 @@ describe("LocalDeviceEditor 保存会话", () => {
     expect(JSON.stringify(state.points)).toBe(draft);
     expect(state.startAfterSave).toBe(false);
     expect(state.saving).toBe(false);
-    expect(state.error).toContain("配置已保存，但启动失败");
-    expect(saved).toHaveBeenCalledWith(identity);
+    expect(state.error).toBe("");
+    expect(saved).toHaveBeenCalledWith(identity, expect.objectContaining({
+      kind: "saved", deviceId: identity, configVersion: 8, persistedRevision: 1,
+      startStatus: "FAILED", startError: expect.stringContaining("启动失败"), firstSampleAt: undefined
+    }));
+    const receipt = document.querySelector(".local-receipt")?.textContent;
+    expect(receipt).toContain("配置已保存");
+    expect(receipt).toContain("启动失败");
+    expect(receipt).not.toContain("底层连接异常");
     await state.save();
-    expect(createLocalDevice).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(createLocalDevice).mock.calls[1][0]).toMatchObject({ overwrite: true, startAfterSave: false, device: { deviceId: identity, deviceName: "新设备" } });
-    expect(vi.mocked(createLocalDevice).mock.calls[1][0].points).toEqual(vi.mocked(createLocalDevice).mock.calls[0][0].points);
-    expect(visible.value).toBe(false);
+    expect(createLocalDevice).toHaveBeenCalledTimes(1);
+    expect(updateLocalDevice).not.toHaveBeenCalled();
+
+    const edit = Array.from(document.querySelectorAll<HTMLButtonElement>(".local-receipt button"))
+      .find(button => button.textContent === "返回基础连接");
+    expect(edit).toBeDefined();
+    edit!.click();
+    await nextTick();
+    vi.mocked(updateLocalDevice).mockResolvedValueOnce(savedConfig(identity, { configVersion: 9, persistedRevision: 2 }));
+    await state.save();
+    expect(createLocalDevice).toHaveBeenCalledTimes(1);
+    expect(updateLocalDevice).toHaveBeenCalledTimes(1);
+    expect(updateLocalDevice).toHaveBeenCalledWith(identity, expect.objectContaining({
+      overwrite: true, startAfterSave: false, baseVersion: 8, baseRevision: 1,
+      device: expect.objectContaining({ deviceId: identity, deviceName: "新设备" })
+    }));
+    expect(vi.mocked(updateLocalDevice).mock.calls[0][1].points).toEqual(vi.mocked(createLocalDevice).mock.calls[0][0].points);
+    expect(visible.value).toBe(true);
     expect(state.error).toBe("");
     expect(saved).toHaveBeenCalledTimes(2);
-    expect(updateLocalDevice).not.toHaveBeenCalled();
+    expect(saved).toHaveBeenLastCalledWith(identity, expect.objectContaining({
+      kind: "saved", deviceId: identity, startStatus: "NOT_REQUESTED", configVersion: 9, persistedRevision: 2
+    }));
     expect(localDeviceEditorSource).not.toContain("await startLocalDevice");
   });
 
-  it("保存旧会话后切到新设备，旧 success/error/finally 都不能污染新会话", async () => {
+  it.each(["成功", "失败"])("保存旧会话后切到新设备，旧 success/error/finally 都不能污染新会话（旧请求%s）", async (result) => {
     const pending = deferred<LocalDeviceConfigResponse>();
     const { state, saved } = mountEditor();
     const oldId = state.deviceId;
     state.deviceName = "A";
-    vi.mocked(createLocalDevice).mockReturnValue(pending.promise);
+    vi.mocked(createLocalDevice).mockReturnValueOnce(pending.promise);
     const oldSave = state.save();
-    state.reset({ device: { deviceId: "B", deviceName: "B", protocolType: "MODBUS_TCP" }, points: [] });
+    expect(createLocalDevice).toHaveBeenCalledTimes(1);
+    state.reset({
+      configVersion: 4, persistedRevision: 0, device: { deviceId: "B", deviceName: "B", protocolType: "MODBUS_TCP" },
+      connection: { host: "saved-B" }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002" }]
+    });
     const current = deferred<LocalDeviceConfigResponse>();
-    vi.mocked(updateLocalDevice).mockReturnValue(current.promise);
+    vi.mocked(updateLocalDevice).mockReturnValueOnce(current.promise);
     const currentSave = state.save();
-    pending.resolve({ deviceId: oldId, configVersion: 1, persistedRevision: 1, started: false, saved: true });
+    expect(updateLocalDevice).toHaveBeenCalledWith("B", expect.objectContaining({ baseVersion: 4, baseRevision: 0 }));
+    if (result === "成功") pending.resolve(savedConfig(oldId));
+    else pending.reject(new Error("旧请求失败"));
     await oldSave;
     expect(state.deviceId).toBe("B");
+    expect(state.baseVersion).toBe(4);
+    expect(state.baseRevision).toBe(0);
     expect(state.saving).toBe(true);
     expect(state.error).toBe("");
     expect(saved).not.toHaveBeenCalled();
-    current.resolve({ deviceId: "B", configVersion: 1, persistedRevision: 1, saved: true, started: false });
+    current.resolve(savedConfig("B", { configVersion: 5, persistedRevision: 1 }));
     await currentSave;
-    expect(saved).toHaveBeenCalledWith("B");
+    expect(state.saving).toBe(false);
+    expect(saved).toHaveBeenCalledTimes(1);
+    expect(saved).toHaveBeenCalledWith("B", expect.objectContaining({
+      kind: "saved", deviceId: "B", configVersion: 5, persistedRevision: 1, startStatus: "NOT_REQUESTED"
+    }));
   });
 
   it("同协议的旧 schema 返回不得覆盖新会话连接，迟到 schema 不清用户草稿", async () => {
     const first = deferred<ProtocolSchema>();
     const second = deferred<ProtocolSchema>();
     vi.mocked(getProtocol).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-    const { state } = mountEditor([]);
-    state.reset({ device: { id: "historic-B", protocolType: "MODBUS_TCP" }, connection: { host: "saved-host" }, points: [] });
+    const { state } = mountEditor([{ protocol: "MODBUS_TCP" }]);
+    state.reset({
+      configVersion: 3, persistedRevision: 0, device: { id: "historic-B", deviceName: "设备 B", protocolType: "MODBUS_TCP" },
+      connection: { host: "saved-host" }, points: [{ pointId: "p1", pointCode: "p1", pointName: "点位", address: "40002" }]
+    });
+    expect(vi.mocked(getProtocol).mock.calls).toEqual([["MODBUS_TCP"], ["MODBUS_TCP"]]);
+    expect(state.schemaReady).toBe(false);
     state.connectionModel = { host: "user-draft" };
     second.resolve({ protocol: "MODBUS_TCP", connectionFields: [{ name: "host", type: "string", defaultValue: "new-default" }] });
     await second.promise;
@@ -367,9 +482,15 @@ describe("LocalDeviceEditor 保存会话", () => {
     await first.promise;
     await nextTick();
     expect(state.deviceId).toBe("historic-B");
+    expect(state.schemaReady).toBe(true);
+    expect(state.connectionFields?.[0].defaultValue).toBe("new-default");
     expect(state.connectionModel.host).toBe("user-draft");
-    expect(() => state.applyConfigSnapshot({ device: { deviceId: "renamed" } })).toThrow("身份");
+    const snapshot = state.buildConfigSnapshot();
+    state.configJson = JSON.stringify({ ...snapshot, device: { ...snapshot.device, deviceId: "renamed" } });
+    expect(state.applyConfigJson()).toBe(false);
+    expect(state.error).toContain("身份");
     expect(state.deviceId).toBe("historic-B");
+    expect(state.buildConfigSnapshot()).toEqual(snapshot);
   });
 });
 

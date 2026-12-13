@@ -23,19 +23,20 @@
 
     <div class="dashboard-metric-rail" aria-label="设备与点位主摘要">
       <article class="dashboard-metric">
-        <span>设备总数</span><strong>{{ deviceState.lastSuccessAt === null ? '未知' : deviceCount }}</strong>
-        <p v-if="devicesStale">显示上次数据</p>
+        <span>{{ incompleteScope ? '当前已加载设备' : '设备总数' }}</span><strong>{{ deviceState.lastSuccessAt === null ? '未知' : deviceCount }}</strong>
+        <p v-if="devicesStale">上次读取 {{ formatTime(deviceState.lastSuccessAt) }}</p>
       </article>
       <article class="dashboard-metric">
-        <span>在线</span><strong>{{ deviceState.lastSuccessAt === null ? '未知' : onlineCount }}</strong>
+        <span>在线</span><strong>{{ riskSummary ? onlineCount : '未知' }}</strong>
+        <p>离线：{{ riskSummary ? deviceStore.offlineCount : '未知' }}</p>
+      </article>
+      <article class="dashboard-metric">
+        <span>采集异常</span><strong class="dashboard-warning">{{ riskSummary ? deviceStore.errorCount : '未知' }}</strong>
 
       </article>
       <article class="dashboard-metric">
-        <span>采集异常</span><strong class="dashboard-warning">{{ deviceState.lastSuccessAt === null ? '未知' : deviceStore.errorCount }}</strong>
-
-      </article>
-      <article class="dashboard-metric">
-        <span>离线</span><strong>{{ deviceState.lastSuccessAt === null ? '未知' : deviceStore.offlineCount }}</strong>
+        <span>停止意图 / 已停止</span><strong>{{ riskSummary?.counts.stopped ?? '未知' }}</strong>
+        <p>尚未启动：{{ riskSummary?.counts.notStarted ?? '未知' }}</p>
 
       </article>
       <article class="dashboard-metric">
@@ -47,22 +48,35 @@
     <div class="dashboard-workspace">
     <div class="home-dashboard-row home-dashboard-primary">
       <section class="home-panel home-panel-attention">
-        <div class="home-panel-head">
+        <div class="home-panel-head risk-head">
           <h2>优先关注</h2>
-          <span class="dashboard-badge" :class="{ 'dashboard-warning': riskDevices.length > 0 || devicesStale }">{{ deviceState.lastSuccessAt === null && !devicesUnavailable ? '数据待确认' : riskDeviceBadge }}</span>
+          <span class="dashboard-badge" :class="collectorToneClass" role="status">{{ riskDeviceBadge }}</span>
+          <RouterLink v-if="expanded || (riskSummary && riskSummary.total > riskSummary.preview.length)"
+            class="risk-link" replace :to="{ query: { ...route.query, riskLevel: undefined, riskView: expanded ? undefined : 'all' } }">
+            {{ expanded ? '收起' : `查看全部 ${riskSummary?.total} 台` }}
+          </RouterLink>
         </div>
-        <div class="home-risk-list" tabindex="0" role="region" aria-label="设备异常风险，可独立滚动">
-          <div v-if="riskDevices.length === 0" class="dashboard-empty">{{ deviceState.lastSuccessAt === null && !devicesUnavailable ? '正在读取设备状态' : riskDeviceEmptyText }}</div>
-          <div v-for="device in riskDevices" :key="device.normalizedId" class="home-risk-row" :class="riskToneClass(device)">
-            <i class="dashboard-dot" :class="riskToneClass(device)" aria-hidden="true"></i>
+        <div v-if="riskSummary && (riskSummary.total || riskView.riskLevel)" class="risk-filters" role="group" aria-label="按优先原因筛选">
+          <RouterLink replace :to="{ query: { ...route.query, riskLevel: undefined } }" :class="{ 'is-selected': !riskView.riskLevel }">全部 {{ riskSummary.total }}</RouterLink>
+          <RouterLink v-for="level in riskLevels" :key="level" replace :to="{ query: { ...route.query, riskView: 'all', riskLevel: level } }" :class="{ 'is-selected': riskView.riskLevel === level }">
+            {{ riskLabels[level] }} {{ riskSummary.counts[level] }}
+          </RouterLink>
+        </div>
+        <div v-if="riskSourceNote" class="dashboard-source-note">{{ riskSourceNote }}</div>
+        <div class="home-risk-list" :class="{ 'is-expanded': expanded }" tabindex="0" role="region" aria-label="设备异常风险，可独立滚动">
+          <div v-if="!riskRows.length" class="dashboard-empty">{{ riskDeviceEmptyText }}</div>
+          <div v-for="row in riskRows" :key="row.id" class="home-risk-row" :class="row.level === 'error' ? 'is-error' : 'is-warn'">
+            <i class="dashboard-dot" :class="row.level === 'error' ? 'is-error' : 'is-warn'" aria-hidden="true"></i>
             <div>
-              <strong :title="device.displayName || device.normalizedId">{{ device.displayName || device.normalizedId }}</strong>
-              <p>{{ riskDescription(device) }}</p>
+              <strong>{{ row.name }}</strong>
+              <small v-if="row.id !== row.name">{{ row.id }}</small>
             </div>
-            <span class="dashboard-badge">{{ riskToneClass(device) === 'is-error' ? '异常' : '离线' }}</span>
+            <p>{{ row.reasons.join(' · ') }}</p>
+            <small>最近有效数据 <br>{{ row.lastValidSampleAt && row.lastValidSampleAt > 0 ? formatTime(row.lastValidSampleAt) : '未知' }}</small>
+            <RouterLink class="risk-link" :aria-label="`排查设备 ${row.id}`" :to="{ path: '/diagnostic', query: { deviceId: row.id, from: 'dashboard', ...riskView } }">排查</RouterLink>
           </div>
         </div>
-        <div class="home-panel-head"><h2>最近事件</h2><span class="dashboard-badge" :class="{ 'dashboard-warning': alarmsStale }">{{ alarmState.lastSuccessAt === null && !alarmsUnavailable ? '数据待确认' : recentAlarmBadge }}</span></div>
+        <div class="home-panel-head"><h2>最近事件</h2><span class="dashboard-badge" :class="{ 'dashboard-warning': alarmsStale || alarmsUnavailable }">{{ alarmState.lastSuccessAt === null && !alarmsUnavailable ? '数据待确认' : recentAlarmBadge }}</span></div>
         <div class="home-event-list" tabindex="0" role="region" aria-label="最近告警，可独立滚动">
           <div v-if="recentAlarms.length === 0" class="dashboard-empty">{{ alarmState.lastSuccessAt === null && !alarmsUnavailable ? '正在读取最近告警' : recentAlarmEmptyText }}</div>
           <div v-for="(alarm, index) in recentAlarms" :key="alarmListKey(alarm, index)" class="home-event-row" :class="alarmToneClass(alarm)">
@@ -77,13 +91,13 @@
           <h2>设备运行快照</h2>
           <RouterLink class="dashboard-text-link" to="/device">全部设备</RouterLink>
         </div>
-        <div v-if="devicesStale" class="dashboard-source-note">刷新失败，显示上次设备数据。</div>
+        <div v-if="devicesStale" class="dashboard-source-note">刷新失败，上次成功读取 {{ formatTime(deviceState.lastSuccessAt) }}。</div>
         <div class="home-device-list" tabindex="0" role="region" aria-label="设备运行快照，可独立滚动">
-          <div v-if="deviceState.lastSuccessAt === null || deviceStore.devices.length === 0" class="dashboard-empty">{{ devicesUnavailable ? '设备运行快照暂不可用' : deviceState.lastSuccessAt === null ? '正在读取设备运行快照' : '暂无已配置设备' }}</div>
+          <div v-if="deviceState.lastSuccessAt === null || deviceStore.devices.length === 0" class="dashboard-empty">{{ devicesUnavailable ? '设备运行快照暂不可用' : deviceState.lastSuccessAt === null ? '正在读取设备运行快照' : incompleteScope ? '当前已加载范围内没有设备' : '暂无已配置设备' }}</div>
           <div v-for="device in deviceSnapshotRows" :key="device.id" class="home-device-row">
             <div class="home-device-name">
               <span class="dashboard-equipment-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2" /><path d="M8 7h8M8 11h8M8 15h3M14 15h2M8 18h3" /></svg></span>
-              <div><strong :title="device.name">{{ device.name }}</strong><small :title="device.id">{{ device.id }}</small></div>
+              <div><strong :title="device.name">{{ device.name }}</strong><small :title="device.id">{{ device.id }}</small><small v-if="device.staleAt">上次快照 {{ formatTime(device.staleAt) }}</small></div>
             </div>
             <span class="dashboard-device-status" :class="device.tone" :title="device.detail"><i class="dashboard-dot" :class="device.tone" aria-hidden="true"></i>{{ device.status }}</span>
             <small class="home-device-protocol" :title="device.protocol">{{ device.protocol }}</small>
@@ -98,7 +112,8 @@
         <div class="dashboard-source-list">
           <div v-for="(source, key) in dashboardMetricStates" :key="key" class="dashboard-source-row">
             <div><strong>{{ sourceLabel(key) }}</strong><small>{{ source.lastSuccessAt === null ? '尚无成功读取' : `最后成功 ${new Date(source.lastSuccessAt).toLocaleTimeString()}` }}</small></div>
-            <span class="dashboard-badge" :class="{ 'dashboard-warning': source.status === 'error' }">{{ source.status === 'success' ? '已读取' : source.status === 'loading' ? '读取中' : source.status === 'error' ? '读取失败' : '未读取' }}</span>
+            <span v-if="key === 'alarms' && alarmHistoryDisabled" class="dashboard-badge dashboard-warning">未启用</span>
+            <span v-else class="dashboard-badge" :class="{ 'dashboard-warning': source.status === 'error' }">{{ source.status === 'success' ? '已读取' : source.status === 'loading' ? '读取中' : source.status === 'error' ? '读取失败' : '未读取' }}</span>
           </div>
         </div>
       </section>
@@ -211,7 +226,7 @@
 <script setup lang="ts">
 import { ElMessage } from "element-plus";
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 
 import { getRecentAlarms } from "@/api/data.api";
 import { getCacheMetrics, getCloudReportMetrics, getPerformanceDetail, getRuntimeStatus, getStorageMetrics, getSystemResources } from "@/api/monitor.api";
@@ -229,11 +244,12 @@ import {
   type DashboardMetricState
 } from "@/features/dashboard/utils/dashboard-metric-state";
 import { createDashboardRefreshCycle } from "@/features/dashboard/utils/dashboard-request-lifecycle";
+import { buildDeviceRiskSummary, riskLabels, riskLevels, riskViewQuery, visibleRiskRows } from "@/features/dashboard/utils/device-risk-summary";
 import { useAppStore } from "@/stores/app.store";
 import { useDeviceStore } from "@/stores/device.store";
 import { useProtocolStore } from "@/stores/protocol.store";
-import type { DeviceViewModel } from "@/types/device";
-import { normalizeAlarmHistoryRows } from "@/features/alarm/utils/alarm-history-utils";
+import type { LocalSaveOutcome } from "@/features/device/utils/local-save-outcome";
+import { ALARM_HISTORY_DISABLED, normalizeAlarmHistoryRows } from "@/features/alarm/utils/alarm-history-utils";
 import { buildAlarmIdentity } from "@/features/alarm/utils/alarm-utils";
 import type { AlarmRow, CacheMetricsSnapshot, CloudReportMetricsResponse, ConsoleRuntimeStatusSnapshot, PerformanceStatsSnapshot, StorageMetricsSnapshot, SystemResourceSnapshot } from "@/types/monitor";
 import type { LocalDeviceBundle } from "@/features/device/utils/local-device-utils";
@@ -242,6 +258,7 @@ const appStore = useAppStore();
 const deviceStore = useDeviceStore();
 const protocolStore = useProtocolStore();
 const router = useRouter();
+const route = useRoute();
 
 const recentAlarms = ref<AlarmRow[]>([]);
 const reportMetrics = ref<CloudReportMetricsResponse | null>(null);
@@ -288,6 +305,7 @@ const devicesUnavailable = computed(() => isDashboardMetricUnavailable(deviceSta
 const devicesStale = computed(() => isDashboardMetricStale(deviceState.value));
 const alarmsUnavailable = computed(() => isDashboardMetricUnavailable(alarmState.value));
 const alarmsStale = computed(() => isDashboardMetricStale(alarmState.value));
+const alarmHistoryDisabled = computed(() => alarmState.value.error === ALARM_HISTORY_DISABLED);
 const reportUnavailable = computed(() => isDashboardMetricUnavailable(reportMetricState.value));
 const reportStale = computed(() => isDashboardMetricStale(reportMetricState.value));
 const runtimeUnavailable = computed(() => isDashboardMetricUnavailable(runtimeMetricState.value));
@@ -300,7 +318,12 @@ const storageStale = computed(() => isDashboardMetricStale(storageMetricState.va
 const storageUnavailable = computed(() => isDashboardMetricUnavailable(storageMetricState.value));
 const performanceStale = computed(() => isDashboardMetricStale(performanceMetricState.value));
 const performanceUnavailable = computed(() => isDashboardMetricUnavailable(performanceMetricState.value));
-const riskDevices = computed(() => devicesUnavailable.value ? [] : deviceStore.devices.filter((device) => ["ERROR", "OFFLINE"].includes(String(device.status || "").toUpperCase()) || Boolean(device.lastError)).slice(0, 6));
+const riskView = computed(() => riskViewQuery(route.query));
+const expanded = computed(() => riskView.value.riskView === "all");
+const riskSummary = computed(() => deviceState.value.status === "success" && deviceStore.catalogState === "ready" && !deviceStore.error && !dashboardError.value
+  ? buildDeviceRiskSummary(deviceStore.devices, deviceStore.unverifiedDeviceIds) : null);
+const incompleteScope = computed(() => deviceStore.remoteUnavailable || deviceStore.unverifiedDeviceIds.length > 0 || Boolean(riskSummary.value?.counts.unknown));
+const riskRows = computed(() => riskSummary.value ? visibleRiskRows(riskSummary.value, riskView.value.riskLevel, expanded.value) : []);
 const deviceConnectionText = computed(() => devicesUnavailable.value ? "-" : `${onlineCount.value}/${deviceCount.value}`);
 const reportState = computed(() => {
   if (reportUnavailable.value) return "数据不可用";
@@ -324,17 +347,35 @@ const lastRefreshText = computed(() => {
   return `刷新于 ${lastRefresh.value.toLocaleTimeString()}${suffix}`;
 });
 const recentAlarmBadge = computed(() => {
+  if (alarmHistoryDisabled.value) return alarmsStale.value ? "未启用 · 上次数据" : "未启用";
   if (alarmsUnavailable.value) return "数据不可用";
   if (alarmsStale.value) return `${recentAlarms.value.length} 条 · 上次数据`;
   return `${recentAlarms.value.length} 条`;
 });
-const recentAlarmEmptyText = computed(() => alarmsUnavailable.value ? "最近告警数据暂不可用" : "暂无告警记录");
-const riskDeviceBadge = computed(() => {
-  if (devicesUnavailable.value) return "数据不可用";
-  if (devicesStale.value) return `${riskDevices.value.length} 台风险 · 上次数据`;
-  return riskDevices.value.length ? `${riskDevices.value.length} 台风险` : "正常";
+const recentAlarmEmptyText = computed(() => {
+  if (alarmHistoryDisabled.value) return ALARM_HISTORY_DISABLED;
+  if (alarmsUnavailable.value) return "最近告警数据暂不可用";
+  return alarmsStale.value ? "本次读取失败，上次未查到告警记录" : "暂无告警记录";
 });
-const riskDeviceEmptyText = computed(() => devicesUnavailable.value ? "设备状态暂不可用" : (devicesStale.value ? "当前没有明显设备风险（上次数据）" : "当前没有明显设备风险"));
+const riskDeviceBadge = computed(() => {
+  const summary = riskSummary.value;
+  if (!summary) return "风险未知";
+  if (!deviceCount.value) return incompleteScope.value ? "风险未知" : "无设备";
+  if (!summary.total) return incompleteScope.value ? "风险未知" : "未发现风险";
+  const shown = riskView.value.riskLevel ? `筛选后 ${riskRows.value.length} 台` : expanded.value ? "已全部展示" : `展示前 ${summary.preview.length} 台`;
+  return `${incompleteScope.value ? "当前已加载范围内" : "共"} ${summary.total} 台风险，${shown}`;
+});
+const riskSourceNote = computed(() => {
+  if (!riskSummary.value) return deviceState.value.lastSuccessAt ? `上次成功读取 ${formatTime(deviceState.value.lastSuccessAt)}` : "";
+  const unknown = riskSummary.value.counts.unknown;
+  return [deviceStore.remoteUnavailable ? "远端清单不完整，仅统计当前已加载设备" : "", unknown ? `${unknown} 台状态或身份未核实，不计入风险数` : ""].filter(Boolean).join("；");
+});
+const riskDeviceEmptyText = computed(() => {
+  if (!riskSummary.value) return dashboardError.value || deviceState.value.status === "error" || deviceStore.catalogState === "failed" ? "设备状态读取失败，风险未知" : "正在读取设备状态";
+  if (!deviceCount.value) return incompleteScope.value ? "当前已加载范围内没有设备" : "暂无已配置设备";
+  if (riskSummary.value.total) return "当前筛选条件下没有匹配的风险设备";
+  return incompleteScope.value ? "当前已加载范围不完整，无法确认全部设备风险" : "本次清单未发现设备风险";
+});
 
 const overviewCards = computed(() => {
   const runtimeCacheRatio = ratioFrom(runtimeStatus.value?.cache?.totalHitRate ?? null);
@@ -350,7 +391,7 @@ const overviewCards = computed(() => {
     : [["缺失连接", offlineCount.value], ["健康连接", onlineCount.value], ...(devicesStale.value ? [["状态", "显示上次成功数据"]] : [])];
   const alarmSubtext = alarmsUnavailable.value
     ? "告警数据暂不可用"
-    : (alarmsStale.value ? "刷新失败，显示上次成功数据" : (recentAlarms.value.length ? "最近告警记录" : "最近 24 小时没有告警历史记录"));
+    : (alarmsStale.value ? "刷新失败，显示上次成功数据" : (recentAlarms.value.length ? "最近告警记录" : "本次未查到告警记录"));
   const cacheSubtext = cacheMetricState.value.status === "error" && runtimeCacheRatio !== null && !cacheMetrics.value
     ? "缓存独立指标不可用，使用运行状态快照"
     : (cacheUnavailable.value && cacheRatio === null ? "缓存指标不可用" : (cacheStale.value ? "刷新失败，显示上次成功数据" : "缓存访问指标"));
@@ -368,9 +409,11 @@ const overviewCards = computed(() => {
 });
 
 const collectorToneClass = computed(() => {
-  if (devicesUnavailable.value) return "is-muted";
-  if (devicesStale.value) return "is-warn";
-  return riskDevices.value.some((device) => String(device.status || "").toUpperCase() === "ERROR") ? "is-error" : (riskDevices.value.length ? "is-warn" : (deviceStore.devices.length ? "is-ok" : "is-muted"));
+  const summary = riskSummary.value;
+  if (!summary) return devicesStale.value ? "is-warn" : "is-muted";
+  if (summary.highest === "error") return "is-error";
+  if (summary.highest || incompleteScope.value) return "is-warn";
+  return summary.counts.healthy ? "is-ok" : "is-muted";
 });
 const runningToneClass = computed(() => devicesUnavailable.value ? "is-muted" : (devicesStale.value ? "is-warn" : (onlineCount.value > 0 ? "is-ok" : "is-muted")));
 const gatewayToneClass = computed(() => runtimeUnavailable.value ? "is-muted" : (runtimeStale.value ? "is-warn" : (runtimeStatus.value ? "is-ok" : "is-muted")));
@@ -448,14 +491,15 @@ const configuredPointsKnown = computed(() => deviceState.value.lastSuccessAt !==
   return typeof selected === "number" && Number.isFinite(selected) && selected >= 0;
 }));
 const deviceSnapshotRows = computed(() => deviceState.value.lastSuccessAt === null ? [] : deviceStore.devices.map((device) => {
-  const status = String(device.status || "UNKNOWN").toUpperCase();
+  const status = device.runtimeStale ? (device.runtime ? "STALE" : "UNKNOWN") : String(device.status || "UNKNOWN").toUpperCase();
   const labels: Record<string, string> = { ONLINE: "在线", CONNECTING: "连接中", ERROR: "异常", OFFLINE: "离线", DISABLED: "未启用", STALE: "上次状态", UNKNOWN: "状态未知" };
   return {
     id: device.normalizedId,
     name: device.displayName || device.normalizedId,
     protocol: device.displayProtocol,
+    staleAt: device.runtimeStale ? device.runtime?.generatedAt : undefined,
     status: labels[status] || status,
-    tone: status === "ONLINE" ? "is-ok" : ["ERROR", "OFFLINE"].includes(status) ? "is-error" : ["CONNECTING", "STALE"].includes(status) ? "is-warn" : "is-muted",
+    tone: status === "ONLINE" ? "is-ok" : status === "ERROR" ? "is-error" : ["CONNECTING", "STALE"].includes(status) ? "is-warn" : "is-muted",
     detail: device.runtimeError || device.runtime?.healthReason || device.runtime?.lastError || device.lastError || labels[status] || status
   };
 }));
@@ -463,7 +507,7 @@ const deviceHealthSegments = computed(() => {
   const segments = [
     { status: "ONLINE", tone: "is-ok", count: onlineCount.value },
     { status: "ERROR", tone: "is-warn", count: deviceStore.errorCount },
-    { status: "OFFLINE", tone: "is-error", count: deviceStore.offlineCount },
+    { status: "OFFLINE", tone: "is-muted", count: deviceStore.offlineCount },
     { status: "OTHER", tone: "is-muted", count: deviceStore.devices.filter((device) => !["ONLINE", "ERROR", "OFFLINE"].includes(String(device.status || "").toUpperCase())).length }
   ];
   return segments.filter((segment) => segment.count > 0);
@@ -509,6 +553,7 @@ const resourceSummaryDisplay = computed(() => {
 const secondaryOverviewCards = computed(() => overviewCards.value.map((card) => {
   if (["采集器总数", "运行设备"].includes(card.label) && deviceState.value.lastSuccessAt === null) return { ...card, value: "未知", meta: undefined, subtext: devicesUnavailable.value ? "设备数据暂不可用" : "设备数据待确认" };
   if (card.label === "点位总数" && !configuredPointsKnown.value) return { ...card, value: "未知", meta: undefined, subtext: "配置点位数量未知" };
+  if (card.label === "全局告警" && alarmHistoryDisabled.value) return { ...card, value: "未知", subtext: ALARM_HISTORY_DISABLED };
   if (card.label === "全局告警") return { ...card, value: alarmState.value.lastSuccessAt === null ? "未知" : card.value, subtext: alarmState.value.lastSuccessAt === null ? "最近告警数据未取得，不提供未确认总数" : `${card.subtext} · 仅最近 ${recentAlarms.value.length} 条，不是未确认总数` };
   if (card.label === "缓存命中率") {
     const selected = cacheMetrics.value?.totalHitRate ?? runtimeStatus.value?.cache?.totalHitRate;
@@ -561,7 +606,9 @@ async function loadDashboard() {
       return;
     }
     dashboardError.value = "";
-    dashboardPartialWarning.value = buildDashboardPartialWarning(failedKeys);
+    const failures = failedKeys.filter((key) => key !== "alarms" || !alarmHistoryDisabled.value);
+    dashboardPartialWarning.value = [buildDashboardPartialWarning(failures), alarmHistoryDisabled.value ? ALARM_HISTORY_DISABLED : ""]
+      .filter(Boolean).join("；");
   } catch (error) {
     if (dashboardRefreshCycle.isLatest(ticket)) {
       dashboardError.value = buildDashboardInitializeError(error);
@@ -578,8 +625,8 @@ async function loadDashboardMetric(key: DashboardMetricKey): Promise<unknown> {
   switch (key) {
     case "devices":
       await deviceStore.refresh();
-      if (deviceStore.error) {
-        throw new Error(deviceStore.error);
+      if (deviceStore.error || deviceStore.catalogState !== "ready") {
+        throw new Error(deviceStore.error || "设备清单尚未核实");
       }
       return deviceStore.devices;
     case "alarms":
@@ -647,8 +694,9 @@ async function openLocalEditor() {
   localEditorVisible.value = true;
 }
 
-async function handleLocalSaved() {
-  localEditorVisible.value = false;
+async function handleLocalSaved(deviceId: string, outcome: LocalSaveOutcome) {
+  if (!deviceId || outcome?.kind !== "saved" || outcome.deviceId !== deviceId || !localEditorVisible.value) return;
+  // 回执、修订和弹窗生命周期由编辑器持有，父页只刷新清单及相关指标。
   await loadDashboard();
 }
 
@@ -688,21 +736,6 @@ function alarmToneClass(alarm: AlarmRow): string {
   if (["CRITICAL", "FATAL", "ERROR", "HIGH", "严重"].includes(level)) return "is-error";
   if (["WARN", "WARNING", "MEDIUM", "警告"].includes(level)) return "is-warn";
   return "is-info";
-}
-
-function riskToneClass(device: DeviceViewModel): string {
-  const status = String(device.status || "").toUpperCase();
-  if (status === "ERROR" || Boolean(device.lastError)) return "is-error";
-  if (status === "OFFLINE") return "is-warn";
-  return "is-warn";
-}
-
-function riskDescription(device: DeviceViewModel): string {
-  const status = String(device.status || "UNKNOWN");
-  if (device.lastError) return `连接异常：${device.lastError}`;
-  if (status.toUpperCase() === "OFFLINE") return "当前设备离线，配置存在但运行连接未建立";
-  if (status.toUpperCase() === "ERROR") return "当前设备处于异常状态，请检查连接和协议配置";
-  return `当前状态 ${status}`;
 }
 
 function numberValue(value: unknown, fallback = 0): number {

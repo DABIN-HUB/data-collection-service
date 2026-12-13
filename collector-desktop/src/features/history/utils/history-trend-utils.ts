@@ -1,9 +1,11 @@
 import type { AlarmRow } from "@/types/monitor";
+import type { HistoryQueryContext } from "./history-request-lifecycle";
 import { historyNumericValue, latestHistoryValueText, sortHistoryRowsAscending, type HistoryRow } from "./history-data-utils";
 
 export interface HistoryTrendSeriesInput {
   key: string;
   label: string;
+  unit?: string;
   rows: HistoryRow[];
 }
 
@@ -17,6 +19,7 @@ export interface HistoryTrendSeriesSummary extends HistoryTrendSeriesInput {
 }
 
 export interface HistoryTrendExportInput {
+  query?: HistoryQueryContext;
   deviceId: string;
   pointRef: string;
   pointLabel: string;
@@ -49,8 +52,8 @@ export function buildHistoryTrendSeries(seriesInputs: HistoryTrendSeriesInput[])
     };
   });
   const allValues = rows.flatMap((item) => item.values);
-  const globalMin = allValues.length ? Math.min(...allValues) : 0;
-  const globalMax = allValues.length ? Math.max(...allValues) : 1;
+  const globalMin = allValues.length ? allValues.reduce((min, n) => Math.min(min, n)) : 0;
+  const globalMax = allValues.length ? allValues.reduce((max, n) => Math.max(max, n)) : 1;
   const span = globalMax - globalMin || 1;
 
   return rows.map((item, index) => {
@@ -66,6 +69,7 @@ export function buildHistoryTrendSeries(seriesInputs: HistoryTrendSeriesInput[])
     return {
       key: item.key,
       label: item.label,
+      unit: item.unit,
       rows: item.rows,
       color: SERIES_COLORS[index % SERIES_COLORS.length],
       points,
@@ -79,6 +83,7 @@ export function buildHistoryTrendSeries(seriesInputs: HistoryTrendSeriesInput[])
 
 export function buildHistoryTrendExportText(input: HistoryTrendExportInput): string {
   return JSON.stringify({
+    query: input.query,
     deviceId: input.deviceId,
     pointRef: input.pointRef,
     pointLabel: input.pointLabel,
@@ -89,6 +94,7 @@ export function buildHistoryTrendExportText(input: HistoryTrendExportInput): str
     series: input.series.map((item) => ({
       key: item.key,
       label: item.label,
+      unit: item.unit,
       sampleCount: item.sampleCount,
       latestText: item.latestText,
       minimumText: item.minimumText,
@@ -107,8 +113,8 @@ export function buildHistoryTrendSummaryCards(input: HistoryTrendSummaryInput): 
   const sampleCount = series.reduce((sum, item) => sum + item.sampleCount, 0);
   const relatedAlarmsUnavailable = Boolean(input.relatedAlarmsUnavailable);
   const alarmCount = input.relatedAlarms?.length || 0;
-  const globalMin = allValues.length ? Math.min(...allValues) : undefined;
-  const globalMax = allValues.length ? Math.max(...allValues) : undefined;
+  const globalMin = allValues.length ? allValues.reduce((min, n) => Math.min(min, n)) : undefined;
+  const globalMax = allValues.length ? allValues.reduce((max, n) => Math.max(max, n)) : undefined;
   const rangeText = globalMin === undefined || globalMax === undefined ? "-" : `${formatNumeric(globalMin)} ~ ${formatNumeric(globalMax)}`;
   const spreadText = globalMin === undefined || globalMax === undefined ? "-" : formatNumeric(globalMax - globalMin);
 

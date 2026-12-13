@@ -14,10 +14,11 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+
+import static com.wangbin.collector.core.config.protocol.ProtocolDescriptorRegistry.normalizeCode;
 
 /**
  * 连接工厂，只负责解析连接类型、应用默认值、校验配置并委托 Provider 创建适配器。
@@ -44,9 +45,8 @@ public class ConnectionFactory {
             throw new IllegalArgumentException("设备信息无效");
         }
         DeviceConnection cfg = connectionConfig != null ? connectionConfig : new DeviceConnection();
-        String connectionType = canonicalizeConnectionType(resolveConnectionType(deviceInfo, cfg), cfg);
-        protocolConnectionValidator.validate(deviceInfo, cfg);
-
+        String key = resolveConnectionKey(deviceInfo, cfg);
+        String connectionType = normalizeCode(protocolDescriptorRegistry.applyConnectionDefaults(key, cfg));
         ConnectionAdapterProvider provider = providers.get(connectionType);
         if (provider == null) {
             throw new CollectorException(
@@ -54,6 +54,7 @@ public class ConnectionFactory {
                     deviceInfo.getDeviceId(), null
             );
         }
+        protocolConnectionValidator.validateForConnection(deviceInfo, cfg, key, protocolDescriptorRegistry);
         return provider.create(connectionType, deviceInfo, cfg);
     }
 
@@ -62,31 +63,28 @@ public class ConnectionFactory {
     }
 
     ConnectionAdapterProvider providerFor(String connectionType) {
-        return providers.get(normalize(connectionType));
+        return providers.get(normalizeCode(connectionType));
     }
 
-    private String resolveConnectionType(DeviceInfo deviceInfo, DeviceConnection cfg) {
-        String protocolType = null;
-        if (deviceInfo.getProtocolType() != null && !deviceInfo.getProtocolType().isBlank()) {
-            protocolType = normalize(deviceInfo.getProtocolType());
-            if (protocolDescriptorRegistry.resolve(protocolType) != null) {
-                return protocolType;
-            }
+    /** 已注册协议优先，保留原别名以便应用默认值。未知协议不能借连接类型切换到其他协议。 */
+    private String resolveConnectionKey(DeviceInfo deviceInfo, DeviceConnection cfg) {
+        String protocol = normalizeCode(deviceInfo.getProtocolType());
+        if (protocolDescriptorRegistry.supports(protocol)) {
+            return protocol;
         }
-        if (deviceInfo.getConnectionType() != null && !deviceInfo.getConnectionType().isBlank()) {
-            return normalize(deviceInfo.getConnectionType());
+        String explicitType = normalizeCode(deviceInfo.getConnectionType());
+        if (explicitType.isBlank()) {
+            explicitType = normalizeCode(cfg.getConnectionType());
         }
-        if (cfg != null && cfg.getConnectionType() != null && !cfg.getConnectionType().isBlank()) {
-            return normalize(cfg.getConnectionType());
+        if (protocol.isBlank() && explicitType.isBlank()) {
+            throw CollectorException.configException("protocolType or connectionType is required",
+                    deviceInfo.getDeviceId(), null);
         }
-        if (protocolType != null) {
-            return protocolType;
+        // 无协议的历史配置仍按显式连接键解析；私有协议仅兼容显式通用 TCP。
+        if (protocol.isBlank() || "TCP".equals(explicitType)) {
+            return explicitType;
         }
-        return "TCP";
-    }
-
-    private String canonicalizeConnectionType(String type, DeviceConnection cfg) {
-        return protocolDescriptorRegistry.applyConnectionDefaults(type, cfg);
+        return protocol;
     }
 
     private Map<String, ConnectionAdapterProvider> buildProviderIndex(List<ConnectionAdapterProvider> providerList) {
@@ -134,13 +132,6 @@ public class ConnectionFactory {
             throw new IllegalStateException("ConnectionAdapterProvider 返回空 connectionType: "
                     + provider.getClass().getName());
         }
-        return normalize(connectionType);
-    }
-
-    private String normalize(String type) {
-        if (type == null) {
-            return "";
-        }
-        return type.trim().toUpperCase(Locale.ROOT).replace("-", "_");
+        return normalizeCode(connectionType);
     }
 }

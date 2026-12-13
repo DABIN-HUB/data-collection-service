@@ -79,6 +79,12 @@ public class CloudOutboxCoordinator implements MqttAckReplyObserver {
                 } else if (acceptCommit(current, next, CloudReportResultStatus.PUBLISHED)) {
                     return;
                 }
+            } else if (throwable == null && result != null && result.deferred()) {
+                // 离线时尚未发布。保留递增的发布令牌以隔离迟到回调，不消耗失败隔离预算。
+                next.setStatus(CloudOutboxStatus.PENDING);
+                next.setLastError(result.getErrorMessage());
+                next.setNextAttemptAt(System.currentTimeMillis() + retryDelay(current.getAttempts() + 1));
+                if (repository.compareAndSet(current, next)) return;
             } else {
                 String error = throwable != null ? throwable.getMessage()
                         : result != null ? result.getErrorMessage() : "上报未返回结果";

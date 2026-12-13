@@ -13,6 +13,7 @@ export interface CloudOutboxListItem {
 export interface CloudOutboxDetail { summary: CloudOutboxListItem; shadowVersion?: number; windowStart?: number; windowEnd?: number; reportData?: unknown; commits?: unknown[]; }
 
 export type CloudReportResultStatus = "PUBLISHED" | "ACK_CONFIRMED" | "FAILED";
+export type CloudReportReadStatus = "SUCCESS" | "UNAVAILABLE" | "DISABLED";
 
 export interface CloudReportResultItem {
   messageId: string;
@@ -29,6 +30,8 @@ export interface CloudReportResultItem {
 }
 
 export interface CloudReportResultPage {
+  /** 旧服务可能未声明本次读取状态；不能根据空数组或完整性推断。 */
+  readStatus?: CloudReportReadStatus | null;
   items: CloudReportResultItem[];
   ackCount: number | null;
   total: number | null;

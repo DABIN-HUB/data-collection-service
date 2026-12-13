@@ -2,9 +2,11 @@ package com.wangbin.collector.api.application;
 
 import com.wangbin.collector.core.report.outbox.CloudReportResultPage;
 import com.wangbin.collector.core.report.outbox.CloudReportResultQuery;
-import lombok.RequiredArgsConstructor;
+import com.wangbin.collector.storage.config.TdengineProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 /**
@@ -12,7 +14,6 @@ import org.springframework.stereotype.Service;
  */
 @Service
 @Slf4j
-@RequiredArgsConstructor
 public class CloudReportResultApplicationService {
 
     private static final long DEFAULT_WINDOW_MILLIS = 24L * 60 * 60 * 1000;
@@ -21,6 +22,19 @@ public class CloudReportResultApplicationService {
     private static final int MAX_PAGE = 10000;
 
     private final ObjectProvider<CloudReportResultQuery> queryProvider;
+    private final TdengineProperties tdengineProperties;
+
+    /** 兼容原构造入口；没有配置证据时，端口缺失只能判定为不可用。 */
+    public CloudReportResultApplicationService(ObjectProvider<CloudReportResultQuery> queryProvider) {
+        this(queryProvider, null);
+    }
+
+    @Autowired
+    public CloudReportResultApplicationService(ObjectProvider<CloudReportResultQuery> queryProvider,
+                                               @Nullable TdengineProperties tdengineProperties) {
+        this.queryProvider = queryProvider;
+        this.tdengineProperties = tdengineProperties;
+    }
 
     /**
      * 解析默认时间窗口和分页边界，结果存储不可用时保持计数未知。
@@ -37,15 +51,17 @@ public class CloudReportResultApplicationService {
                 || (deviceId != null && deviceId.length() > 128)) {
             throw new IllegalArgumentException("云上报结果查询的设备、时间范围或分页参数无效");
         }
-        CloudReportResultQuery query = queryProvider.getIfAvailable();
-        if (query == null) {
-            return CloudReportResultPage.unavailable();
-        }
         try {
-            return query.query(deviceId == null || deviceId.isBlank() ? null : deviceId.trim(),
+            CloudReportResultQuery query = queryProvider.getIfAvailable();
+            if (query == null) {
+                return tdengineProperties != null && !tdengineProperties.isEnabled()
+                        ? CloudReportResultPage.disabled() : CloudReportResultPage.unavailable();
+            }
+            CloudReportResultPage result = query.query(deviceId == null || deviceId.isBlank() ? null : deviceId.trim(),
                     start, end, pageNumber, pageSize);
+            return result != null ? result : CloudReportResultPage.unavailable();
         } catch (RuntimeException exception) {
-            log.warn("云上报结果历史查询失败，返回记录不完整状态", exception);
+            log.warn("云上报结果历史查询不可用，异常类型={}", exception.getClass().getSimpleName());
             return CloudReportResultPage.unavailable();
         }
     }

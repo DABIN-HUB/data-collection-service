@@ -1999,6 +1999,67 @@
   font-size: var(--app-font-size-body);
 }
 
+.draft-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  padding: 16px;
+  overflow: auto;
+  place-items: center;
+  background: var(--app-overlay-mask);
+}
+
+.draft-prompt {
+  display: grid;
+  box-sizing: border-box;
+  width: min(480px, 100%);
+  min-width: 0;
+  padding: 20px;
+  gap: 16px;
+  overflow-wrap: anywhere;
+  background: var(--editor-surface);
+  border: 1px solid var(--console-overlay-border);
+  border-radius: var(--console-radius-panel);
+  box-shadow: var(--console-overlay-shadow);
+}
+
+.draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.local-issues {
+  display: grid;
+  max-height: 160px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  gap: 4px;
+  overflow: auto;
+  background: var(--app-color-danger-soft);
+  color: var(--console-danger-text);
+}
+
+.local-device-panel .local-issues button {
+  justify-content: flex-start;
+  height: auto;
+  padding: 4px 0;
+  color: inherit;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.local-issues button:hover { text-decoration: underline; }
+
+.local-footer-note button {
+  margin-inline: 6px;
+}
+
 .local-device-panel .point-detail-tabs button.is-active {
   color: var(--console-info-text);
   border-bottom-color: var(--console-primary);

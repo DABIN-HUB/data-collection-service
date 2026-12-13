@@ -855,7 +855,7 @@ public class MqttReportHandler extends AbstractReportHandler {
                 data != null ? data.getPointCode() : "unknown",
                 message,
                 config != null ? config.getTargetId() : "unknown");
-        result.addMetadata("deferred", true);
+        result.markDeferred();
         return result;
     }
 
@@ -903,6 +903,10 @@ public class MqttReportHandler extends AbstractReportHandler {
             } catch (TimeoutException e) {
                 pendingAcks.remove(registration.messageId, registration.ticket);
                 return AckMessage.timeout(registration.messageId);
+            } catch (InterruptedException interrupted) {
+                pendingAcks.remove(registration.messageId, registration.ticket);
+                Thread.currentThread().interrupt();
+                return AckMessage.failure(registration.messageId, "等待平台业务确认已中断");
             } catch (Exception e) {
                 pendingAcks.remove(registration.messageId, registration.ticket);
                 return AckMessage.failure(registration.messageId, e.getMessage());

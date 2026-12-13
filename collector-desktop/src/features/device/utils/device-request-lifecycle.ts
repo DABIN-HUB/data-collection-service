@@ -1,3 +1,6 @@
+/** 仅表示写请求发出前本地目标失效，不能用于已经提交或结果不明的操作。 */
+export class DeviceOperationCancelled extends Error {}
+
 export interface DeviceRequestContext {
   deviceId: string;
 }

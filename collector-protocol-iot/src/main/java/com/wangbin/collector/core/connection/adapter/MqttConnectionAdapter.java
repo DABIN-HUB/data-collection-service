@@ -541,10 +541,10 @@ public class MqttConnectionAdapter extends AbstractConnectionAdapter<Object>
 
     @Override
     public synchronized void reconnect() throws Exception {
-        // AbstractConnectionAdapter.disconnect() closes the Paho client before calling
-        // doConnect(), which makes the same adapter unable to restore subscriptions.
-        // Reconnect keeps the client and the desired topic set, while final disconnect
-        // still closes both resources through doDisconnect().
+        // 若先调用 AbstractConnectionAdapter.disconnect() 再调用 doConnect()，
+        // Paho 客户端会提前关闭，原适配器将无法恢复订阅。
+        // 重连时保留客户端与目标主题集合；最终断开时
+        // 仍由 doDisconnect() 释放这两项资源。
         status = ConnectionStatus.RECONNECTING;
         metrics.setStatus(status);
         try {

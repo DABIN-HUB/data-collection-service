@@ -1,11 +1,11 @@
 <template>
-  <DeviceOperationShell class="precision-config-view" active-tab="config" v-slot="{ device }">
+  <DeviceOperationShell class="precision-config-view" active-tab="config" v-slot="{ device, isCurrent }">
     <DeviceConfigPanel
-      :device="device"
+      :device="device" :is-current="isCurrent"
       @start="startSelectedDevice"
       @stop="stopSelectedDevice"
-      @open-history="openWorkbenchHistory"
-      @open-realtime="openWorkbenchRealtime"
+      @open-history="isCurrent($event.deviceId) && openWorkbenchPoint('/history', $event)"
+      @open-realtime="isCurrent($event.deviceId) && openWorkbenchPoint('/realtime', $event)"
     />
   </DeviceOperationShell>
 </template>
@@ -17,15 +17,11 @@ import { useRouter } from "vue-router";
 import DeviceConfigPanel from "@/components/device/DeviceConfigPanel.vue";
 import DeviceOperationShell from "@/features/device/components/DeviceOperationShell.vue";
 import { runtimeOperationMessage } from "@/features/diagnostic/utils/device-runtime-utils";
+import { historyUnavailableReason, pointLocation, type PointTarget } from "@/router/point-navigation";
+import { useAppStore } from "@/stores/app.store";
 import { useDeviceStore } from "@/stores/device.store";
 
-interface WorkbenchPointTarget {
-  deviceId: string;
-  pointRef: string;
-  pointName?: string;
-  pointLabel?: string;
-}
-
+const appStore = useAppStore();
 const deviceStore = useDeviceStore();
 const router = useRouter();
 
@@ -49,21 +45,16 @@ async function stopSelectedDevice(deviceId: string) {
   else ElMessage.success(`设备 ${deviceId}：${runtimeOperationMessage(result.runtime, "STOP")}`);
 }
 
-function openWorkbenchHistory(target: WorkbenchPointTarget) {
-  if (!target.deviceId || !target.pointRef) {
+function openWorkbenchPoint(path: "/history" | "/realtime", target: PointTarget) {
+  const location = pointLocation(path, target);
+  if (!location) {
+    ElMessage.warning("缺少设备或点位标识，无法定位。");
     return;
   }
-  deviceStore.selectDevice(target.deviceId);
-  router.push({ path: "/history", query: { deviceId: target.deviceId, pointId: target.pointRef } }).catch(() => undefined);
-  ElMessage.info(`已切换到历史趋势：${target.pointLabel || target.pointName || target.pointRef}`);
-}
-
-function openWorkbenchRealtime(target: WorkbenchPointTarget) {
-  if (!target.deviceId || !target.pointRef) {
+  if (path === "/history" && appStore.capabilities?.history.available === false) {
+    ElMessage.warning(historyUnavailableReason(appStore.capabilities.history, appStore.capabilitiesError));
     return;
   }
-  deviceStore.selectDevice(target.deviceId);
-  router.push({ path: "/realtime", query: { deviceId: target.deviceId, pointId: target.pointRef } }).catch(() => undefined);
-  ElMessage.info(`已切换到实时数据：${target.pointLabel || target.pointName || target.pointRef}`);
+  void router.push(location).catch(() => ElMessage.error("打开点位页面失败，请重试。"));
 }
 </script>

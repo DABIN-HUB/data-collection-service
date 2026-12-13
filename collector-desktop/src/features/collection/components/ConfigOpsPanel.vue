@@ -50,13 +50,14 @@
           </label>
           <label>目标设备
             <select v-model="syncDeviceId" :disabled="!selectedSyncType?.requireDevice">
-              <option value="">{{ selectedSyncType?.requireDevice ? '留空：当前选中设备，无选中时广播' : '全部设备' }}</option>
+              <option value="">{{ selectedSyncType?.requireDevice ? '使用当前选中设备' : '全部设备' }}</option>
+              <option v-if="selectedSyncType.requireDevice" :value="broadcast">明确广播到全部设备</option>
               <option v-for="device in devices" :key="deviceIdOf(device)" :value="deviceIdOf(device)">{{ device.deviceName || deviceIdOf(device) }}</option>
             </select>
           </label>
         </div>
         <p class="config-sync-warning" role="status">{{ syncScopeText }}</p>
-        <button type="button" class="wide config-risk-action" :disabled="syncing" @click="runPartialSync">触发局部同步</button>
+        <button type="button" class="wide config-risk-action" :disabled="syncing || !syncScope.valid" @click="runPartialSync">触发局部同步</button>
         <OperationSourceStatus compact :state="syncStatusSourceState" source="配置同步状态" :last-attempt-at="syncStatusLastAttemptAt" :last-success-at="syncStatusLastSuccessAt" :detail="syncStatusReadFailed ? '同步状态读取失败，保留已有状态，请刷新重试。' : '同步状态与操作结果分开。'" />
         <div class="exact-config-grid config-sync-status-grid">
           <div v-for="item in syncStatusItems" :key="item.label" class="exact-config-item"><span>{{ item.label }}</span><strong>{{ item.value }}</strong></div>
@@ -96,7 +97,8 @@ const importResult = ref<ConfigImportResult | Record<string, unknown> | null>(nu
 const syncResult = ref<ApiResult<null> | DeviceIdResponse | Record<string, unknown> | null>(null);
 const syncStatus = ref<ConfigSyncStatusResponse | null>(null);
 const syncType = ref("device");
-const syncDeviceId = ref("");
+const broadcast = Symbol("确认广播");
+const syncDeviceId = ref<string | typeof broadcast>("");
 const reloadAfterImport = ref(true);
 const exporting = ref(false);
 const importing = ref(false);
@@ -131,15 +133,19 @@ const importAttemptText = computed(() => {
   const outcome = importOutcome.value === "returned" ? "请求已返回，导入明细见原始结果" : importSubmitted.value ? "请求未完成" : "本地解析未通过，未发送导入请求";
   return `上次导入尝试 ${time}：${outcome}。${importDraftChanged.value ? "草稿已变更，以下结果不属于当前草稿。" : "以下结果仅属于该次尝试。"}`;
 });
-const syncScopeText = computed(() => {
-  const type = selectedSyncType.value;
-  if (!type.requireDevice) return `当前局部同步类型：${type.label}（${syncType.value}）；范围：全部配置与设备，不使用设备选择。`;
+// 清单失效时不把原来的定向同步悄悄放大成广播。广播保留独立、显式的选项。
+const syncScope = computed(() => {
+  if (!selectedSyncType.value.requireDevice || syncDeviceId.value === broadcast) return { valid: true, target: undefined };
   const target = syncDeviceId.value || props.selectedDeviceId;
-  return target
-    ? `当前局部同步类型：${type.label}（${syncType.value}）；有效目标：${target}（${syncDeviceId.value ? "显式选择" : "留空回退到当前选中设备"}）。`
-    : `当前局部同步类型：${type.label}（${syncType.value}）；目标留空且无当前选中设备，按原规则广播。`;
+  return { valid: !!target && props.devices.filter(row => row.deviceId === target).length === 1, target };
+});
+const syncScopeText = computed(() => {
+  const { valid, target } = syncScope.value;
+  if (!valid) return "无法核实目标设备，请刷新后选择设备，或明确选择广播。";
+  return `${selectedSyncType.value.label}同步范围：${target || "全部设备（广播）"}`;
 });
 
+watch(syncType, () => { syncDeviceId.value = ""; }, { flush: "sync" });
 watch(importText, () => {
   jsonValidationState.value = "unchecked";
   validatedBundleCount.value = 0;
@@ -235,11 +241,13 @@ async function runFullSync() {
 }
 
 async function runPartialSync() {
+  const { valid, target } = syncScope.value;
+  if (syncing.value || !valid) return;
+  const type = selectedSyncType.value;
   syncing.value = true;
   try {
-    const targetDeviceId = selectedSyncType.value.requireDevice ? syncDeviceId.value || props.selectedDeviceId || undefined : undefined;
-    syncResult.value = await triggerPartialConfigSync(syncType.value, targetDeviceId);
-    ElMessage.success(`已触发${selectedSyncType.value.label}同步`);
+    syncResult.value = await triggerPartialConfigSync(type.type, target);
+    ElMessage.success(`已触发${type.label}同步：${target || "全部设备"}`);
     await loadSyncStatus();
     emit("synced");
   } catch (error) {

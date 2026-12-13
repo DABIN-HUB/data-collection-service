@@ -120,91 +120,70 @@ public abstract class AbstractReportHandler implements ReportHandler {
      */
     @Override
     public ReportResult report(ReportData data, ReportConfig config) throws Exception {
+        int retries = config != null && config.getMaxRetryCount() != null ? config.getMaxRetryCount() : maxRetryCount;
+        return reportWithBudget(data, config, Math.max(0, retries));
+    }
+
+    @Override
+    public ReportResult reportOnce(ReportData data, ReportConfig config) {
+        return reportWithBudget(data, config, 0);
+    }
+
+    /** 预算仅属于本次调用。可靠投递不修改共享处理器配置，也不绕过校验和加工。 */
+    private ReportResult reportWithBudget(ReportData data, ReportConfig config, int retries) {
+        if (data == null || config == null) {
+            throw new IllegalArgumentException("上报数据和配置不能为空");
+        }
         if (!enabled) {
             return ReportResult.error(data.getPointCode(), "处理器已禁用", config.getTargetId());
         }
 
-        if (data == null) {
-            throw new IllegalArgumentException("上报数据不能为null");
-        }
-
-        if (config == null) {
-            throw new IllegalArgumentException("上报配置不能为null");
-        }
-
         long startTime = System.currentTimeMillis();
-        ReportResult result = null;
-        int retryCount = 0;
-
         try {
-            // 验证数据和配置
             validateData(data);
             validateConfig(config);
-
-            // 数据预处理
-            ReportData processedData = preProcessData(data, config);
-
-            // 重试逻辑
-            while (retryCount <= maxRetryCount) {
-                try {
-                    // 执行具体上报逻辑
-                    result = doReport(processedData, config);
-
-                    // 记录统计
-                    recordReport(result.isSuccess(),
-                            System.currentTimeMillis() - startTime,
-                            processedData.getDataSize());
-
-                    if (result.isSuccess()) {
-                        log.debug("数据上报成功：{} -> {} [{}]",
-                                data.getPointCode(), config.getTargetId(), protocol);
-                        break;
-                    } else {
-                        log.warn("数据上报失败：{} -> {} [{}]，错误：{}",
-                                data.getPointCode(), config.getTargetId(), protocol,
-                                result.getErrorMessage());
-
-                        if (retryCount < maxRetryCount) {
-                            retryCount++;
-                            log.debug("准备重试上报：{}，重试次数：{}", data.getPointCode(), retryCount);
-                            Thread.sleep(retryInterval);
-                        }
-                    }
-                } catch (Exception e) {
-                    log.error("上报异常：{} -> {} [{}]",
-                            data.getPointCode(), config.getTargetId(), protocol, e);
-
-                    if (retryCount < maxRetryCount) {
-                        retryCount++;
-                        log.debug("准备重试上报（异常）：{}，重试次数：{}", data.getPointCode(), retryCount);
-                        Thread.sleep(retryInterval);
-                    } else {
-                        throw e;
-                    }
-                }
-            }
-
-            // 如果没有成功结果，创建错误结果
-            if (result == null) {
-                result = ReportResult.error(data.getPointCode(),
-                        "上报失败，重试" + maxRetryCount + "次后仍然失败", config.getTargetId());
-                recordReport(false, System.currentTimeMillis() - startTime, 0);
-            }
-
-            // 后处理
+            ReportData processed = preProcessData(data, config);
+            ReportResult result = sendWithBudget(processed, config, retries, startTime);
             postProcessReport(result, data, config);
-
             return result;
-
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return ReportResult.error(data.getPointCode(), "上报已中断", config.getTargetId());
         } catch (Exception e) {
-            log.error("上报过程异常：{} -> {} [{}]",
-                    data.getPointCode(), config.getTargetId(), protocol, e);
-
-            result = ReportResult.error(data.getPointCode(),
-                    "上报异常：" + e.getMessage(), config.getTargetId());
+            log.error("上报过程异常：{} -> {} [{}]", data.getPointCode(), config.getTargetId(), protocol, e);
             recordReport(false, System.currentTimeMillis() - startTime, 0);
+            return ReportResult.error(data.getPointCode(), "上报异常：" + e.getMessage(), config.getTargetId());
+        }
+    }
 
-            return result;
+    /** 只重试实际发送，异常和失败回执共用一个递减预算，统计和后处理失败不能触发重发。 */
+    private ReportResult sendWithBudget(ReportData data, ReportConfig config, int remaining, long startTime)
+            throws InterruptedException {
+        long interval = config.getRetryInterval() == null ? retryInterval : config.getRetryInterval();
+        for (;;) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException();
+            }
+            ReportResult result;
+            try {
+                result = Objects.requireNonNull(doReport(data, config), "上报未返回结果");
+            } catch (InterruptedException interrupted) {
+                recordReport(false, System.currentTimeMillis() - startTime, 0);
+                throw interrupted;
+            } catch (Exception e) {
+                log.error("上报异常：{} -> {} [{}]", data.getPointCode(), config.getTargetId(), protocol, e);
+                result = ReportResult.error(data.getPointCode(), "上报异常：" + e.getMessage(), config.getTargetId());
+            }
+            recordReport(result.isSuccess(), System.currentTimeMillis() - startTime, data.getDataSize());
+            if (result.isSuccess() || result.deferred() || remaining == 0 || Thread.currentThread().isInterrupted()) {
+                return result;
+            }
+            remaining--;
+            log.debug("准备重试上报：{} -> {} [{}]，本次后剩余重试次数：{}",
+                    data.getPointCode(), config.getTargetId(), protocol, remaining);
+            if (interval > 0) {
+                Thread.sleep(interval);
+            }
         }
     }
 

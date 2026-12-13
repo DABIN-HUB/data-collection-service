@@ -157,7 +157,7 @@ public class DeviceBatchExecutor {
         long generation = batchTask.generation;
         long startTime = System.currentTimeMillis();
         CollectionProcessingReceipt receipt = new CollectionProcessingReceipt(duePoints);
-        String failureReason = "COMM_ERROR";
+        CollectionProcessingReason failureReason = CollectionProcessingReason.COMM_ERROR;
         String failureDetail = null;
         boolean awaitingCore = false;
         try {
@@ -174,15 +174,15 @@ public class DeviceBatchExecutor {
             try {
                 values = collectFuture.get(resolveCollectTimeoutMs(deviceId), TimeUnit.MILLISECONDS);
             } catch (TimeoutException exception) {
-                receipt.cancel("COMM_ERROR");
+                receipt.cancelWithReason(CollectionProcessingReason.COMM_ERROR);
                 collectFuture.cancel(true);
                 failureDetail = "采集超时";
                 return;
             } catch (CancellationException exception) {
-                receipt.cancel("COMM_ERROR");
+                receipt.cancelWithReason(CollectionProcessingReason.COMM_ERROR);
                 return;
             } catch (InterruptedException exception) {
-                receipt.cancel("COMM_ERROR");
+                receipt.cancelWithReason(CollectionProcessingReason.COMM_ERROR);
                 collectFuture.cancel(true);
                 Thread.currentThread().interrupt();
                 return;
@@ -191,7 +191,7 @@ public class DeviceBatchExecutor {
                 unregisterCollectFuture(deviceId, collectFuture);
             }
             if (!isBatchTaskExecutionStillValid(batchTask)) {
-                receipt.cancel("PROCESS_ERROR");
+                receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
                 return;
             }
             receipt.seal();
@@ -199,7 +199,7 @@ public class DeviceBatchExecutor {
             CompletableFuture<Void> coreFuture = receipt.completion().copy()
                     .orTimeout(resolveCollectTimeoutMs(deviceId), TimeUnit.MILLISECONDS)
                     .exceptionally(error -> {
-                        receipt.cancel("PROCESS_ERROR");
+                        receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
                         return receipt.completion().join();
                     }).thenAccept(results -> {
                 collectionTaskGuard.commitIfCurrent(deviceId, generation, () -> {
@@ -208,8 +208,7 @@ public class DeviceBatchExecutor {
                     for (DataPoint point : duePoints) {
                         if (point == null) continue;
                         CollectionProcessingReceipt.PointCompletion result = results.get(point.getPointId());
-                        if (result != null && !"CACHE_READ".equals(result.reason())
-                                && !"STALE_SAMPLE".equals(result.reason())) {
+                        if (result != null && result.typedReason().countsAsAttempt()) {
                             observedPointById.putIfAbsent(point.getPointId(), point);
                         }
                     }
@@ -219,7 +218,8 @@ public class DeviceBatchExecutor {
                         AcquisitionRuntimeTracker.WindowSnapshot snapshot = null;
                         for (DataPoint point : observedPoints) {
                             CollectionProcessingReceipt.PointCompletion result = results.get(point.getPointId());
-                            if (!result.valid() && result.sampleAt() == 0L && "PROCESS_ERROR".equals(result.reason())) {
+                            if (!result.valid() && result.sampleAt() == 0L
+                                    && result.typedReason() == CollectionProcessingReason.PROCESS_ERROR) {
                                 if (snapshot == null) snapshot = acquisitionRuntimeTracker.snapshot(deviceId, generation);
                                 AcquisitionRuntimeTracker.PointFactSnapshot fact = snapshot.points().get(point.getPointId());
                                 if (fact == null || fact.lastFailureAt() < startTime) {
@@ -233,12 +233,11 @@ public class DeviceBatchExecutor {
                     }
                     Map<String, Object> validValues = new java.util.LinkedHashMap<>();
                     long sampleAt = 0L;
-                    for (Map.Entry<String, CollectionProcessingReceipt.PointCompletion> entry : results.entrySet()) {
-                        if (entry.getValue().valid()) {
-                            if (values != null && values.get(entry.getKey()) != null) {
-                                validValues.put(entry.getKey(), values.get(entry.getKey()));
-                                sampleAt = Math.max(sampleAt, entry.getValue().sampleAt());
-                            }
+                    for (String pointId : observedPointById.keySet()) {
+                        CollectionProcessingReceipt.PointCompletion result = results.get(pointId);
+                        if (result.valid() && values != null && values.get(pointId) != null) {
+                            validValues.put(pointId, values.get(pointId));
+                            sampleAt = Math.max(sampleAt, result.sampleAt());
                         }
                     }
                     int validCount = validValues.size();
@@ -265,7 +264,7 @@ public class DeviceBatchExecutor {
             batchTask.registerInFlight(coreFuture);
             registerProcessFuture(deviceId, coreFuture);
             coreFuture.whenComplete((ignored, error) -> {
-                if (coreFuture.isCancelled()) receipt.cancel("PROCESS_ERROR");
+                if (coreFuture.isCancelled()) receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
                 batchTask.unregisterInFlight(coreFuture);
                 unregisterProcessFuture(deviceId, coreFuture);
                 if (error != null && !(error instanceof CancellationException)) {
@@ -276,14 +275,14 @@ public class DeviceBatchExecutor {
             // 取消可能发生在读取有效性检查与回执 Future 注册之间，注册后再核对一次才能关闭取消窗口。
             if (!isBatchTaskExecutionStillValid(batchTask)) coreFuture.cancel(true);
         } catch (Exception exception) {
-            receipt.cancel("PROCESS_ERROR");
+            receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
             failureReason = classifyFailure(exception);
             failureDetail = failureDetail(exception);
             log.error("设备批量采集失败，设备={}", deviceId, exception);
         } finally {
             if (!awaitingCore) {
-                receipt.cancel(failureReason);
-                String reason = failureReason;
+                receipt.cancelWithReason(failureReason);
+                String reason = failureReason.legacyCode();
                 String detail = failureDetail;
                 collectionTaskGuard.commitIfCurrent(deviceId, generation, () -> {
                     if (!isBatchTaskExecutionStillValid(batchTask)) return;
@@ -299,11 +298,11 @@ public class DeviceBatchExecutor {
     }
 
     /** 保留异常因果链中的映射失败，避免把 HTTP 响应映射错误误归为通信失败。 */
-    private String classifyFailure(Throwable failure) {
+    private CollectionProcessingReason classifyFailure(Throwable failure) {
         for (Throwable current = failure; current != null; current = current.getCause()) {
-            if (current instanceof PointMappingException) return "MAPPING_ERROR";
+            if (current instanceof PointMappingException) return CollectionProcessingReason.MAPPING_ERROR;
         }
-        return "COMM_ERROR";
+        return CollectionProcessingReason.COMM_ERROR;
     }
 
     private String failureDetail(Throwable failure) {

@@ -3,7 +3,7 @@ package com.wangbin.collector.core.collector.protocol.mqtt;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
-/** MQTT 3.1.1/5 topic-filter validation and matching. */
+/** 校验并匹配 MQTT 3.1.1 和 5 的主题过滤器。 */
 public final class MqttTopicFilterMatcher {
 
     private static final int MAX_UTF8_BYTES = 65_535;

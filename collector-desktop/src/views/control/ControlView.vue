@@ -1,7 +1,7 @@
 <template>
   <DeviceOperationShell active-tab="control">
-    <template #default="{ deviceId }">
-      <ControlPanel :device-id="deviceId" />
+    <template #default="{ deviceId, isCurrent }">
+      <ControlPanel :device-id="deviceId" :is-current="isCurrent" />
     </template>
   </DeviceOperationShell>
 </template>

@@ -94,7 +94,7 @@ public class CollectionScheduler {
         runtimeState.clear();
     }
 
-    /** Reject pending starts before the context-close listener stops individual devices. */
+    /** 在上下文关闭监听器逐台停机之前，拒绝尚未执行的启动请求。 */
     public void beginGracefulShutdown() {
         deviceLifecycleCoordinator.beginShutdown();
         configRestartCoordinator.cancelAll();

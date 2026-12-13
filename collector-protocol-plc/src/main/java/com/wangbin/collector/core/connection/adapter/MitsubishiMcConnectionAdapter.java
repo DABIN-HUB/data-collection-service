@@ -24,8 +24,8 @@ public class MitsubishiMcConnectionAdapter extends AbstractConnectionAdapter<Soc
     private static final int HEADER_LENGTH = 9;
     private static final int ASCII_HEADER_LENGTH = 18;
     private static final int HEADER_4E_LENGTH = 13;
-    // Official MC E71 maxima (including ASCII bit replies) fit below this bound;
-    // current configured batches are considerably smaller.
+    // MC E71 规定的最大响应（包括 ASCII 位响应）小于此上限，
+    // 当前配置的批量大小也远低于该上限。
     private static final int MAX_FRAME_SIZE = 8192;
 
     private Socket socket;
@@ -76,8 +76,8 @@ public class MitsubishiMcConnectionAdapter extends AbstractConnectionAdapter<Soc
         socket = null;
         inputStream = null;
         outputStream = null;
-        // Closing the socket also closes both streams; never let a stream-close failure
-        // prevent the underlying TCP session from being closed.
+        // 关闭套接字会同时关闭两个流；不能让关闭流时的异常
+        // 阻止底层 TCP 会话关闭。
         if (active != null) {
             active.close();
         }
@@ -270,7 +270,7 @@ public class MitsubishiMcConnectionAdapter extends AbstractConnectionAdapter<Soc
         } catch (NumberFormatException malformed) {
             throw new IOException("Invalid Mitsubishi MC ASCII response length", malformed);
         }
-        // ASCII frame length counts actual transmitted ASCII characters (bytes), not binary equivalents.
+        // ASCII 帧长度按实际传输的 ASCII 字符字节数计算，而非等效二进制长度。
         validateFrameLength(ASCII_HEADER_LENGTH, declaredLength, 4);
         byte[] body = readFully(declaredLength, deadline);
         byte[] frame = new byte[ASCII_HEADER_LENGTH + declaredLength];

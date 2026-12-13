@@ -911,7 +911,7 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
             boolean fatal = connectionFailure(error);
             if (fatal) scope.fatalFailure.compareAndSet(null, failure);
             if (write && ((!confirmed && future != null) || fatal)) {
-                // 外层 Future 取消并不释放 driver 的事务；本批后续 fallback 一律拒绝发送。
+                // 取消外层 Future 并不释放驱动事务；本批后续降级请求一律禁止发送。
                 if (scope.unknownWrite == null) scope.unknownWrite = failure;
             }
             if (fatal) {

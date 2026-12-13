@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import type { ApiResult } from "@/types/api";
+import { capturedPhase3Receipt } from "@/features/device/utils/phase3-http-receipts.test-fixtures";
 import type {
   ConfigDiffResponse,
   ConfigExportResponse,
@@ -9,6 +10,7 @@ import type {
   ConfigSyncStatusResponse,
   DeviceConnectionConfigResponse,
   DeviceIdResponse,
+  LocalDeleteReceipt,
   LocalDeviceConfigResponse
 } from "@/types/config";
 import type { ConfigDeviceListResponse } from "@/types/device";
@@ -68,22 +70,13 @@ describe("config.api", () => {
     const exported: ConfigExportResponse = { bundles: [localDevice.bundle!] };
     const imported: ConfigImportResult = { total: 1, success: 1, failedDevices: [] };
     const deviceIdResponse: DeviceIdResponse = { deviceId: "device-1", count: 1 };
-    const localPayload = {
-      device: { deviceId: "local-1", deviceName: "本地设备" },
-      connection: { deviceId: "local-1", connectionType: "MODBUS_TCP" },
-      points: [],
-      overwrite: true,
-      startAfterSave: false
-    };
+
     const importPayload = { bundles: [], reloadAfterImport: true };
 
     const calls = [
       { run: () => getConfigSummary(), url: "/api/config/summary", fixture: summary },
       { run: () => getConfigDevices(), url: "/api/config/devices", fixture: devices },
-      { run: () => createLocalDevice(localPayload), url: "/api/config/local/devices", method: "POST", data: localPayload, fixture: localDevice },
       { run: () => getLocalDevice("local-1"), url: "/api/config/local/device/local-1", fixture: localDevice },
-      { run: () => updateLocalDevice("local-1", localPayload), url: "/api/config/local/device/local-1", method: "PUT", data: localPayload, fixture: localDevice },
-      { run: () => deleteLocalDevice("local-1"), url: "/api/config/local/device/local-1", method: "DELETE", fixture: { deviceId: "local-1", temporaryConfig: true } satisfies DeviceIdResponse },
       { run: () => getDeviceConfig("device-1"), url: "/api/config/device/device-1", fixture: deviceDetail },
       { run: () => updateDeviceConfig("device-1", { deviceName: "设备一" }), url: "/api/config/device/device-1", method: "PUT", data: { deviceName: "设备一" }, fixture: deviceIdResponse },
       { run: () => getDevicePointsConfig("device-1", false), url: "/api/config/device/device-1/points", params: { includeAdaptive: false }, fixture: points },
@@ -110,6 +103,63 @@ describe("config.api", () => {
       ...("params" in call ? { params: call.params } : {}),
       ...("data" in call ? { data: call.data } : {})
     })));
+    expect(httpMocks.requestEnvelope).not.toHaveBeenCalled();
+    expect(httpMocks.request).not.toHaveBeenCalled();
+  });
+
+  it("本地新增与更新核验完整响应，待恢复回执原样交给编辑器判断", async () => {
+    const create = {
+      device: { deviceId: "local-1", deviceName: "本地设备" },
+      connection: { deviceId: "local-1", connectionType: "MODBUS_TCP" },
+      points: [{ pointId: "point-1", pointCode: "temperature" }],
+      overwrite: false,
+      startAfterSave: false
+    };
+    const update = { ...create, overwrite: true, baseVersion: 41, baseRevision: 0 };
+    const normal = capturedPhase3Receipt("normal", "local-1");
+    const recovery = capturedPhase3Receipt("recoveryRequired", "local-1");
+    httpMocks.requestEnvelope.mockResolvedValueOnce(normal).mockResolvedValueOnce(recovery);
+    await expect(createLocalDevice(create)).resolves.toBe(normal.data);
+    await expect(updateLocalDevice("local-1", update)).resolves.toBe(recovery.data);
+    expect(httpMocks.requestEnvelope.mock.calls).toEqual([
+      [{ url: "/api/config/local/devices", method: "POST", data: create }],
+      [{ url: "/api/config/local/device/local-1", method: "PUT", data: update }]
+    ]);
+    for (const receipt of [{ data: normal.data }, { ...normal, success: false }, { ...normal, data: null }]) {
+      httpMocks.requestEnvelope.mockResolvedValueOnce(receipt);
+      await expect(updateLocalDevice("local-1", update)).rejects.toThrow("回执未确认");
+    }
+    expect(httpMocks.requestEnvelope).toHaveBeenCalledTimes(5);
+    expect(httpMocks.requestApiData).not.toHaveBeenCalled();
+    expect(httpMocks.request).not.toHaveBeenCalled();
+  });
+
+  it("本地删除必须携带持久修订，拒绝不明身份及未确认回执，不自动重删", async () => {
+    for (const revision of [undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(deleteLocalDevice("local-1", revision)).rejects.toThrow("持久修订");
+    }
+    expect(httpMocks.requestEnvelope).not.toHaveBeenCalled();
+    const deleted = { deviceId: "local-1", temporaryConfig: true, configSource: "local" } satisfies LocalDeleteReceipt;
+    const recovery = capturedPhase3Receipt("recoveryRequired", "local-1");
+    httpMocks.requestEnvelope.mockResolvedValueOnce({ status: "success", data: deleted }).mockResolvedValueOnce(recovery);
+    await expect(deleteLocalDevice("local-1", 0)).resolves.toBe(deleted);
+    await expect(deleteLocalDevice("local-1", 7)).resolves.toBe(recovery.data);
+    expect(httpMocks.requestEnvelope.mock.calls).toEqual([
+      [{ url: "/api/config/local/device/local-1", method: "DELETE", params: { baseRevision: 0 } }],
+      [{ url: "/api/config/local/device/local-1", method: "DELETE", params: { baseRevision: 7 } }]
+    ]);
+    for (const receipt of [
+      { status: "success", data: { ...deleted, deviceId: "other" } },
+      { status: "success", data: { ...deleted, configSource: "remote" } },
+      { status: "success", data: { ...deleted, committed: "UNKNOWN" } },
+      capturedPhase3Receipt("recoveryRequired", "other"),
+      { success: false, data: deleted }
+    ]) {
+      httpMocks.requestEnvelope.mockResolvedValueOnce(receipt);
+      await expect(deleteLocalDevice("local-1", 7)).rejects.toThrow("回读本地配置");
+    }
+    expect(httpMocks.requestEnvelope).toHaveBeenCalledTimes(7);
+    expect(httpMocks.requestApiData).not.toHaveBeenCalled();
     expect(httpMocks.request).not.toHaveBeenCalled();
   });
 

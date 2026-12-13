@@ -23,20 +23,26 @@
       </section>
 
       <div class="collection-device-context" aria-label="当前设备配置上下文">
-        <div><strong>{{ deviceStore.selectedDevice?.displayName || '尚未选择设备' }}</strong><span>{{ deviceStore.selectedDeviceId || '请先在设备管理中选择设备' }}</span></div>
-        <span>{{ deviceStore.selectedDevice?.displayProtocol || '协议未知' }}</span>
-        <router-link v-if="deviceStore.selectedDeviceId" :to="{ path: '/device/workbench', query: { deviceId: deviceStore.selectedDeviceId } }">打开配置工作台</router-link>
+        <template v-if="currentDevice">
+          <div><strong>{{ currentDevice.displayName }}</strong><span>{{ currentDevice.normalizedId }}</span></div>
+          <span>{{ currentDevice.displayProtocol }}</span>
+          <router-link :to="workbenchTarget">打开设备工作台</router-link>
+        </template>
+        <template v-else>
+          <span role="status">{{ targetHint }}</span>
+          <router-link to="/device">选择设备</router-link>
+        </template>
       </div>
 
       <div class="collection-workspace">
         <div class="collection-main-stack">
           <section class="collection-point-card" aria-labelledby="collection-point-title">
             <div class="exact-table-title"><h2 id="collection-point-title" title="设备库存附带字段，非独立点位查询">库存点位摘要</h2></div>
-            <div v-if="deviceStore.selectedDevice?.points?.length" class="collection-point-scroll" tabindex="0" role="region" aria-label="库存附带点位明细，可横向及纵向滚动">
+            <div v-if="currentDevice?.points?.length" class="collection-point-scroll" tabindex="0" role="region" aria-label="库存附带点位明细，可横向及纵向滚动">
               <table>
                 <thead><tr><th scope="col">点位编码</th><th scope="col">点位名称</th><th scope="col">数据类型</th><th scope="col">基础采集周期</th><th scope="col">上报字段</th></tr></thead>
                 <tbody>
-                  <tr v-for="(point, index) in deviceStore.selectedDevice.points as Record<string, unknown>[]" :key="index">
+                  <tr v-for="(point, index) in currentDevice.points as Record<string, unknown>[]" :key="index">
                     <td :title="String(point?.pointCode ?? '-')">{{ point?.pointCode ?? '-' }}</td>
                     <td :title="String(point?.pointName ?? '-')">{{ point?.pointName ?? '-' }}</td>
                     <td>{{ point?.dataType ?? '-' }}</td>
@@ -46,19 +52,19 @@
                 </tbody>
               </table>
             </div>
-            <p v-else class="collection-unavailable" role="status">{{ !deviceStore.selectedDeviceId ? '请选择设备' : deviceStore.selectedDevice?.points ? '库存点位列表为空，请在工作台查看完整配置。' : '库存未提供点位明细，请在工作台读取。' }}</p>
+            <p v-else class="collection-unavailable" role="status">{{ !currentDevice ? targetHint : currentDevice?.points ? '库存点位列表为空，请在工作台查看完整配置。' : '库存未提供点位明细，请在工作台读取。' }}</p>
           </section>
           <section class="collection-diff-card" aria-labelledby="collection-diff-title">
             <div class="exact-table-title"><h2 id="collection-diff-title">配置差异</h2></div>
             <div class="collection-diff-body">
               <p>差异与同步状态尚未确认。</p>
-              <router-link v-if="deviceStore.selectedDeviceId" :to="{ path: '/device/workbench', query: { deviceId: deviceStore.selectedDeviceId } }">在工作台读取配置差异</router-link>
+              <router-link v-if="currentDevice" :to="workbenchTarget">在工作台读取配置差异</router-link>
             </div>
           </section>
           <details class="collection-protocol-disclosure">
             <summary>协议定义与设备配置入口<span>{{ protocolCountText }}</span></summary>
       <section class="exact-table-card collection-protocol-table" aria-labelledby="collection-protocol-title">
-        <div class="exact-table-title"><h2 id="collection-protocol-title">协议配置列表</h2></div>
+        <div class="exact-table-title"><h2 id="collection-protocol-title">新增本地临时设备</h2><span>新建独立配置，不覆盖当前设备</span></div>
         <OperationSourceStatus compact class="collection-protocol-source" :state="protocolSourceState" source="协议定义列表" :last-attempt-at="collectionLastAttemptAt" :last-success-at="protocolLastSuccessAt" :detail="protocolStore.error ? '协议读取失败，保留已有列表。' : '时间对应本次成功读取。'" />
         <div class="collection-table-scroll" tabindex="0" role="region" aria-label="协议配置列表，可横向及纵向滚动">
           <table>
@@ -73,7 +79,10 @@
                 <td>{{ protocolDefaultPort(item) }}</td>
                 <td>{{ protocolMode(item) }}</td>
                 <td><span class="capability-badge">{{ protocolCapability(item) }}</span></td>
-                <td><button type="button" @click="openProtocolConfig(item)">配置设备</button></td>
+                <td>
+                  <button type="button" :disabled="!!creationBlock(item) || localEditorVisible" :aria-label="`按此协议新增：${item.title || item.protocol}`" @click="openProtocolConfig(item)">按此协议新增</button>
+                  <span v-if="creationBlock(item)" class="creation-block">{{ creationBlock(item) }}</span>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -92,8 +101,8 @@
             </div>
           </section>
       <ConfigOpsPanel
-        :devices="deviceStore.devices"
-        :selected-device-id="deviceStore.selectedDeviceId"
+        :devices="syncOptions"
+        :selected-device-id="currentDevice?.normalizedId || ''"
         @imported="refreshCollectionContext"
         @synced="refreshCollectionContext"
       />
@@ -106,25 +115,25 @@
       </div>
     </div>
 
-    <LocalDeviceEditor v-model="localEditorVisible" :editing-bundle="editingBundle" :protocols="protocolStore.protocols" @saved="handleLocalSaved" />
+    <LocalDeviceEditor v-model="localEditorVisible" :initial-protocol="selectedProtocol?.protocol" :protocols="protocolStore.protocols" @saved="handleLocalSaved" />
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 
 import { getConfigSummary } from "@/api/config.api";
 import OperationSourceStatus from "@/components/ui/OperationSourceStatus.vue";
 import LocalDeviceEditor from "@/features/device/components/LocalDeviceEditor.vue";
-import type { LocalDeviceBundle } from "@/features/device/utils/local-device-utils";
+import type { LocalSaveOutcome } from "@/features/device/utils/local-save-outcome";
+import { resolveOperationTarget } from "@/features/device/utils/resolve-operation-target";
 import ConfigOpsPanel from "@/features/collection/components/ConfigOpsPanel.vue";
 import { knownInventoryPointCount } from "@/features/operations/inventory-presentation";
 import { useAppStore } from "@/stores/app.store";
 import { useDeviceStore } from "@/stores/device.store";
 import { useProtocolStore } from "@/stores/protocol.store";
 import type { ConfigSummaryResponse } from "@/types/config";
-import type { DeviceInfo } from "@/types/device";
 import type { ProtocolSchema } from "@/types/protocol";
 
 const appStore = useAppStore();
@@ -135,10 +144,29 @@ const route = useRoute();
 const configSummary = ref<ConfigSummaryResponse | null>(null);
 const selectedProtocol = ref<ProtocolSchema | null>(null);
 const localEditorVisible = ref(false);
-const editingBundle = ref<LocalDeviceBundle | null>(null);
+// 只沿用进入页面前的选择。路由带错目标、目标消失时，刷新不能偷偷改用第一台设备。
+const entryId = ref(deviceStore.selectedDeviceId || undefined);
+const target = computed(() => resolveOperationTarget(
+  route.query.deviceId === undefined ? entryId.value : route.query.deviceId,
+  deviceStore.catalogState, deviceStore.devices, deviceStore.unverifiedDeviceIds, deviceStore.remoteUnavailable
+));
+const currentDevice = computed(() => target.value.device);
+const syncOptions = computed(() => {
+  if (deviceStore.catalogState !== "ready") return [];
+  const unverified = new Set(deviceStore.unverifiedDeviceIds);
+  return deviceStore.devices.filter(row => row.deviceId === row.normalizedId && !unverified.has(row.normalizedId)
+    && (!deviceStore.remoteUnavailable || (row.configSource === "local" && row.temporaryConfig === true)));
+});
+const targetHint = computed(() => {
+  if (target.value.state === "loading") return "正在核对设备清单…";
+  if (target.value.state === "unselected" || target.value.state === "empty") return "尚未选择设备";
+  return "无法核实指定设备，请刷新或重新选择";
+});
+const workbenchTarget = computed(() => ({ path: "/device/workbench", query: { deviceId: currentDevice.value?.normalizedId } }));
+let requestId = 0;
+let disposed = false;
 const collectionLoading = ref(false);
 const configSummaryError = ref("");
-const initialized = ref(false);
 const collectionLastAttemptAt = ref<number | null>(null);
 const configSummaryLastAttemptAt = ref<number | null>(null);
 const configSummaryLastSuccessAt = ref<number | null>(null);
@@ -187,18 +215,25 @@ const collectionDataContextText = computed(() => {
 
 onMounted(async () => {
   await appStore.initialize();
-  await refreshCollectionContext();
-  applyRouteDeviceContext();
-  initialized.value = true;
+  if (!disposed) await refreshCollectionContext();
 });
 
-watch(() => route.query.deviceId, () => {
-  if (initialized.value) {
-    applyRouteDeviceContext();
-  }
-});
+watch(currentDevice, device => {
+  if (device) deviceStore.selectDevice(device.normalizedId);
+}, { immediate: true });
+watch([() => appStore.serverUrl, () => appStore.token, () => appStore.hasCredential], () => {
+  ++requestId;
+  entryId.value = undefined;
+  selectedProtocol.value = null;
+  configSummary.value = null;
+  configSummaryLastSuccessAt.value = null;
+  protocolLastSuccessAt.value = null;
+  if (appStore.initialized) void refreshCollectionContext();
+}, { flush: "sync" });
+onBeforeUnmount(() => { disposed = true; ++requestId; });
 
 async function refreshCollectionContext() {
+  const ticket = ++requestId;
   collectionLoading.value = true;
   collectionLastAttemptAt.value = Date.now();
   const expectedProtocolGeneration = protocolStore.refreshGeneration + 1;
@@ -207,66 +242,55 @@ async function refreshCollectionContext() {
     const results = await Promise.allSettled([
       deviceStore.refresh(),
       protocolStore.refresh(),
-      loadConfigSummary()
+      loadConfigSummary(ticket)
     ]);
+    if (ticket !== requestId) return;
     // Store 内部捕获错误；列表引用被本轮实际提交后才有成功证据，不以 fulfilled 盖章。
     if (results[1]?.status === "fulfilled" && protocolStore.refreshGeneration === expectedProtocolGeneration && protocolStore.protocols !== previousProtocols && !protocolStore.loading && !protocolStore.error) {
       protocolLastSuccessAt.value = Date.now();
     }
-    applyRouteDeviceContext();
   } finally {
-    collectionLoading.value = false;
+    if (ticket === requestId) collectionLoading.value = false;
   }
 }
 
-async function loadConfigSummary() {
+async function loadConfigSummary(ticket: number) {
   configSummaryLastAttemptAt.value = Date.now();
   configSummaryReadLoading.value = true;
   try {
-    configSummary.value = await getConfigSummary();
+    const summary = await getConfigSummary();
+    if (ticket !== requestId) return;
+    configSummary.value = summary;
     configSummaryLastSuccessAt.value = Date.now();
     configSummaryError.value = "";
   } catch (error) {
+    if (ticket !== requestId) return;
     configSummary.value = null;
     configSummaryError.value = error instanceof Error ? error.message : "配置摘要加载失败";
   } finally {
-    configSummaryReadLoading.value = false;
+    if (ticket === requestId) configSummaryReadLoading.value = false;
   }
 }
 
-function applyRouteDeviceContext() {
-  const queryDeviceId = queryStringValue(route.query.deviceId);
-  if (queryDeviceId) {
-    const exists = deviceStore.devices.some((device) => deviceIdOf(device) === queryDeviceId);
-    if (exists || deviceStore.devices.length === 0) {
-      deviceStore.selectDevice(queryDeviceId);
-      return;
-    }
-  }
-  ensureSelectedDevice();
-}
-
-function ensureSelectedDevice() {
-  if (deviceStore.selectedDevice) {
-    return;
-  }
-  const firstDeviceId = deviceStore.devices[0] ? deviceIdOf(deviceStore.devices[0]) : "";
-  if (firstDeviceId) {
-    deviceStore.selectDevice(firstDeviceId);
-  }
+function creationBlock(protocol: ProtocolSchema): string {
+  if (protocolStore.loading) return "正在读取定义";
+  if (protocolStore.error || !protocolLastSuccessAt.value) return "请先刷新协议定义";
+  const code = protocol.protocol;
+  if (!code || code !== code.trim() || protocolStore.protocols.filter(item => item.protocol === code).length !== 1) return "协议定义无效";
+  if (protocol.implemented === false || protocol.implementationState === "UNSUPPORTED") return "暂不支持新增";
+  if (protocol.implemented !== true) return "能力未确认";
+  return "";
 }
 
 function openProtocolConfig(protocol: ProtocolSchema) {
+  if (localEditorVisible.value || !protocolStore.protocols.includes(protocol) || creationBlock(protocol)) return;
   selectedProtocol.value = protocol;
-  editingBundle.value = null;
   localEditorVisible.value = true;
 }
 
-async function handleLocalSaved(deviceId: string) {
-  localEditorVisible.value = false;
-  if (deviceId) {
-    deviceStore.selectDevice(deviceId);
-  }
+// 保存、启动和首样本由编辑器分别展示；后台刷新不能关闭回执或替换编辑会话。
+async function handleLocalSaved(deviceId: string, outcome: LocalSaveOutcome) {
+  if (!deviceId || outcome?.kind !== "saved" || outcome.deviceId !== deviceId || !localEditorVisible.value || disposed) return;
   await refreshCollectionContext();
 }
 
@@ -283,12 +307,14 @@ function protocolMode(protocol: ProtocolSchema): string {
 }
 
 function protocolCapability(protocol: ProtocolSchema): string {
-  const record = asRecord(protocol);
-  return String(valueOf(record, ["implementationStatus", "status", "implementationState"], protocol.implemented === false ? "未实现" : "已接入"));
-}
-
-function deviceIdOf(device: DeviceInfo): string {
-  return String(device.deviceId || device.id || "");
+  if (protocol.implemented === false) return "不支持";
+  switch (protocol.implementationState) {
+    case "RUNTIME_DEPENDENT": return "依赖运行环境";
+    case "EXPERIMENTAL": return "实验性";
+    case "SUPPORTED": return "支持";
+    case "UNSUPPORTED": return "不支持";
+    default: return protocol.implemented ? "已实现" : "能力未知";
+  }
 }
 
 function knownDeviceCount(): number | null {
@@ -316,10 +342,6 @@ function valueOf(value: unknown, keys: string[], fallback: unknown): unknown {
     }
   }
   return fallback;
-}
-
-function queryStringValue(value: unknown): string {
-  return Array.isArray(value) ? String(value[0] || "") : String(value || "");
 }
 
 function prettyJson(value: unknown): string {

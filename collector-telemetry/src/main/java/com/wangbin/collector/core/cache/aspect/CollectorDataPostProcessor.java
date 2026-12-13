@@ -4,10 +4,11 @@ import com.wangbin.collector.common.domain.entity.DataPoint;
 import com.wangbin.collector.common.logging.RateLimitedLogReporter;
 import com.wangbin.collector.core.cache.ingress.TelemetryIngressBuffer;
 import com.wangbin.collector.core.cache.ingress.TelemetryIngressBufferResult;
+import com.wangbin.collector.core.collector.scheduler.CollectionProcessingReason;
+import com.wangbin.collector.core.collector.scheduler.CollectionProcessingReceipt;
 import com.wangbin.collector.core.collector.scheduler.CollectionTaskGuard;
 import com.wangbin.collector.core.processor.ProcessResult;
 import com.wangbin.collector.core.processor.ProcessResultMetadataKeys;
-import com.wangbin.collector.core.collector.scheduler.CollectionProcessingReceipt;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -17,6 +18,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.LongAdder;
@@ -112,13 +115,11 @@ public class CollectorDataPostProcessor {
             long startedAt = System.nanoTime();
             try {
                 for (TelemetryPostProcessContext context : submitted) {
-                    pipeline.processCore(context).whenComplete((valid, error) -> {
-                        if (receipt != null) receipt.complete(context.point().getPointId(),
-                                error == null && Boolean.TRUE.equals(valid),
-                                "CACHE_READ".equals(context.source()) ? "CACHE_READ" :
-                                        error != null ? "PROCESS_ERROR" : Boolean.TRUE.equals(valid) ? null : "QUALITY_BAD",
-                                context.sampleAt());
-                    });
+                    var core = pipeline.processCore(context);
+                    if (receipt != null) {
+                        core.whenComplete((valid, error) -> receipt.complete(context.point().getPointId(),
+                                coreReason(context, valid, error), context.sampleAt()));
+                    }
                 }
             } finally {
                 batchTaskCount.increment();
@@ -129,6 +130,22 @@ public class CollectorDataPostProcessor {
         }, () -> submitted, receipt);
     }
 
+    /** 只解释核心完成结果；其他取消异常即使说明相同，也不能当作迟到样本。 */
+    private CollectionProcessingReason coreReason(TelemetryPostProcessContext context, Boolean valid, Throwable error) {
+        if (CollectionProcessingReason.CACHE_READ.legacyCode().equals(context.source())) {
+            return CollectionProcessingReason.CACHE_READ;
+        }
+        while ((error instanceof CompletionException || error instanceof ExecutionException) && error.getCause() != null) {
+            error = error.getCause();
+        }
+        if (error instanceof TelemetryPostProcessPipeline.StaleSampleException) {
+            return CollectionProcessingReason.STALE_SAMPLE;
+        }
+        if (error != null) return CollectionProcessingReason.PROCESS_ERROR;
+        if (Boolean.TRUE.equals(valid)) return CollectionProcessingReason.VALID;
+        return context.live() ? CollectionProcessingReason.QUALITY_BAD : CollectionProcessingReason.PROCESS_ERROR;
+    }
+
     private void submit(String deviceId, DataPoint point, Long generation, Runnable task,
                         Supplier<List<TelemetryPostProcessContext>> rejectedContextsSupplier,
                         CollectionProcessingReceipt receipt) {
@@ -136,18 +153,18 @@ public class CollectorDataPostProcessor {
         try {
             cacheAsyncExecutor.execute(() -> {
                 if (!shouldProcess(deviceId, generation)) {
-                    if (receipt != null) receipt.cancel("PROCESS_ERROR");
+                    if (receipt != null) receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
                     return;
                 }
                 try {
                     task.run();
                 } catch (Exception exception) {
-                    if (receipt != null) receipt.cancel("PROCESS_ERROR");
+                    if (receipt != null) receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
                     log.error("异步遥测核心处理失败，设备={}", deviceId, exception);
                 }
             });
         } catch (RejectedExecutionException exception) {
-            if (receipt != null) receipt.cancel("PROCESS_ERROR");
+            if (receipt != null) receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
             handleEntryRejection(deviceId, point, rejectedContextsSupplier, exception);
         }
     }

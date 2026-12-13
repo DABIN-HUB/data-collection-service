@@ -113,6 +113,7 @@
 
 .realtime-view .realtime-heading-actions {
   flex-shrink: 0;
+  gap: 8px;
 }
 
 .realtime-view .realtime-query-toolbar {
@@ -210,9 +211,25 @@
 }
 
 .realtime-view .realtime-notice-warning,
+.realtime-view .realtime-notice-error,
+.realtime-source-context.is-stale {
+  border: 0;
+  border-left: 3px solid currentcolor;
+  color: var(--realtime-warning);
+  background: var(--app-color-warning-soft);
+}
+
 .realtime-view .realtime-notice-error {
-  color: var(--app-color-text-secondary);
-  background: var(--app-color-panel-soft);
+  color: var(--realtime-error);
+  background: var(--app-color-danger-soft);
+}
+
+.realtime-view .realtime-panel-head .realtime-history-reason,
+.realtime-view .realtime-data-table .realtime-history-reason {
+  color: var(--realtime-warning);
+  font-size: var(--app-font-size-secondary);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .realtime-view .realtime-health-strip {
@@ -396,7 +413,13 @@
 .realtime-view .realtime-col-quality { width: 80px; }
 .realtime-view .realtime-col-status { width: 130px; }
 .realtime-view .realtime-col-cost { width: 85px; }
-.realtime-view .realtime-col-action { width: 68px; }
+.realtime-view .realtime-col-action { width: 132px; }
+
+.realtime-point-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 
 .realtime-view .realtime-data-table th,
 .realtime-view .realtime-data-table td {
@@ -660,21 +683,22 @@
 .realtime-body > .realtime-source-context { order: 5; }
 .realtime-body > .realtime-single-panel { order: 6; }
 .realtime-source-context {
-  padding: 14px 18px;
-  border: 0;
-  border-left: 3px solid var(--app-color-primary);
-  border-radius: 5px;
+  display: flex;
+  padding: 4px 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 16px;
   color: var(--realtime-muted);
-  background: var(--app-color-panel);
   font-size: 12px;
   line-height: 1.7;
+  overflow-wrap: anywhere;
 }
 .realtime-source-context strong {
   color: var(--realtime-text);
   font-size: 13px;
   font-weight: 600;
 }
-.realtime-source-context p { margin: 6px 0; }
+
 .realtime-single-panel > summary { cursor: pointer; }
 .realtime-single-panel > summary::after {
   margin-left: auto;
@@ -821,6 +845,16 @@
 }
 
 @media (max-width: 600px) {
+  .realtime-view .realtime-data-table th:nth-child(2),
+  .realtime-view .realtime-data-table td:nth-child(2) {
+    position: static;
+  }
+
+  .realtime-point-actions {
+    flex-direction: column;
+    gap: 2px;
+  }
+  .realtime-view .realtime-col-action { width: 76px; }
   .exact-page.realtime-view {
     padding: 20px 14px;
     gap: 16px;

@@ -149,7 +149,13 @@ public class CloudOutboxService {
         return attempt > 0 ? Optional.of(new PublishingAttempt(attempt, data)) : Optional.empty();
     }
 
-    public record PublishingAttempt(long token, ReportData data) { }
+    /** 首发与恢复投递只能使用已领取的尝试号和为该次投递单独恢复的快照。 */
+    public record PublishingAttempt(long token, ReportData data) {
+        public PublishingAttempt {
+            if (token <= 0L || data == null) throw new IllegalArgumentException("缺少有效的发布尝试或上报快照");
+            data.requireSingleAttempt();
+        }
+    }
 
     private CloudAckCommitMode commitMode(ReportConfig config) {
         Object raw = config == null ? null : config.getParam("cloudTargetContext");
@@ -309,7 +315,8 @@ public class CloudOutboxService {
         long attempt = coordinator.beginPublishing(message, System.currentTimeMillis() + leaseMs(), commitMode(config));
         if (attempt <= 0L) return;
         try {
-            reportManager.reportAsync(data, config).whenComplete((result, throwable) ->
+            PublishingAttempt publishing = new PublishingAttempt(attempt, data);
+            reportManager.reportAsync(publishing.data(), config).whenComplete((result, throwable) ->
                     coordinator.handlePublishResult(message.getMessageId(), attempt, result, throwable));
         } catch (RuntimeException exception) {
             coordinator.handlePublishResult(message.getMessageId(), attempt, null, exception);

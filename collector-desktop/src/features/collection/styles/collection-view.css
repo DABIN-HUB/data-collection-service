@@ -380,9 +380,17 @@
 .collection-view .collection-col-name { width: 21%; }
 .collection-view .collection-col-code { width: 22%; }
 .collection-view .collection-col-port { width: 10%; }
-.collection-view .collection-col-mode { width: 19%; }
+.collection-view .collection-col-mode { width: 15%; }
 .collection-view .collection-col-capability { width: 16%; }
-.collection-view .collection-col-action { width: 12%; }
+.collection-view .collection-col-action { width: 16%; }
+
+.collection-view .creation-block {
+  display: block;
+  margin-top: 4px;
+  color: var(--console-text-muted);
+  font-size: 12px;
+}
+
 .collection-view .collection-table-scroll th,
 .collection-view .collection-table-scroll td {
   padding: 10px 14px;

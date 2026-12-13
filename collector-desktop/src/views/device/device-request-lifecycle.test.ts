@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createApp, defineComponent, h, nextTick, reactive } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { useDeviceStore } from "@/stores/device.store";
@@ -11,7 +11,8 @@ const uiMocks = vi.hoisted(() => ({
   local: vi.fn(), bundle: vi.fn(), validate: vi.fn(), commit: vi.fn(), configDevices: vi.fn(), runtime: vi.fn(), snapshot: vi.fn(),
   status: vi.fn(), running: vi.fn(), runningIds: vi.fn(), protocol: vi.fn(), realtime: vi.fn(), success: vi.fn(), error: vi.fn(), confirm: vi.fn()
 }));
-vi.mock("@/api/config.api", () => ({
+vi.mock("@/api/config.api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/config.api")>()),
   getLocalDevice: uiMocks.local, getDeviceConfigBundle: uiMocks.bundle, validateDeviceConfigBundle: uiMocks.validate,
   commitDeviceConfigBundle: uiMocks.commit, getDeviceDiff: vi.fn().mockResolvedValue({}),
   deleteLocalDevice: vi.fn(), triggerFullConfigSync: vi.fn(), clearDeviceConfig: vi.fn(), refreshDeviceConfig: vi.fn(), exportConfigs: vi.fn(), importConfigs: vi.fn()
@@ -54,11 +55,11 @@ function mountUi(component: Parameters<typeof createApp>[0], props: Record<strin
 }
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   setActivePinia(createPinia());
   uiMocks.configDevices.mockResolvedValue({ devices: [{ deviceId: "a", temporaryConfig: true }, { deviceId: "b", temporaryConfig: true }] });
   uiMocks.runtime.mockResolvedValue([]);
-  uiMocks.snapshot.mockResolvedValue({ deviceId: "a", phase: "ONLINE", ready: true, connected: true });
+  uiMocks.snapshot.mockImplementation(async (deviceId: string) => ({ deviceId, phase: "ONLINE", ready: true, connected: true }));
   uiMocks.status.mockResolvedValue({ deviceId: "a", isRunning: true });
   uiMocks.running.mockResolvedValue(true);
   uiMocks.runningIds.mockResolvedValue(["a"]);
@@ -66,7 +67,7 @@ beforeEach(() => {
   uiMocks.realtime.mockResolvedValue([]);
   uiMocks.bundle.mockImplementation((id: string) => Promise.resolve({ configVersion: 1, device: { deviceId: id }, connection: {}, points: [] }));
   uiMocks.validate.mockResolvedValue({ valid: true });
-  uiMocks.commit.mockResolvedValue({ configVersion: 2 });
+  uiMocks.commit.mockResolvedValue({ deviceId: "a", configVersion: 2 });
   uiMocks.confirm.mockResolvedValue("confirm");
 });
 
@@ -332,28 +333,94 @@ describe("设备页面真实交错回归", () => {
     page.unmount();
   });
 
-  it("工作台保存 A 期间切 B 再回 A，旧会话不能覆盖重读配置", async () => {
-    const pending = createDeferred<{ valid: boolean }>();
-    uiMocks.validate.mockImplementationOnce(() => pending.promise);
+  async function startWorkbenchSave(keyByDevice = false) {
     const state = reactive({ device: { normalizedId: "a", deviceId: "a", displayName: "A", displayGroup: "", displayProtocol: "MODBUS_TCP", protocolType: "MODBUS_TCP" } });
-    const page = mountUi(defineComponent({ setup: () => () => h(DeviceConfigPanel, { device: state.device }) }));
+    const page = mountUi(defineComponent({ setup: () => () => h(DeviceConfigPanel, {
+      key: keyByDevice ? state.device.normalizedId : undefined,
+      device: state.device,
+      isCurrent: (id: string) => id === state.device.deviceId
+    }) }));
+    onTestFinished(page.unmount);
+    const store = useDeviceStore();
+    function button(label: string) {
+      const element = [...page.root.querySelectorAll("button")].find(b => b.textContent === label);
+      if (!element) throw new Error(`未找到${label}按钮`);
+      return element;
+    }
+    async function switchTo(id: string) {
+      state.device = { ...state.device, normalizedId: id, deviceId: id, displayName: id.toUpperCase() };
+      await settleUi();
+      if (store.isDeviceOperating(id)) {
+        expect(button("保存协议配置").disabled).toBe(true);
+      } else {
+        expect(uiMocks.bundle).toHaveBeenLastCalledWith(id);
+      }
+    }
     await settleUi();
-    const saveButton = [...page.root.querySelectorAll("button")].find(b => b.textContent === "保存协议配置");
-    if (!saveButton) throw new Error("未找到保存协议配置按钮");
+    const saveButton = button("保存协议配置");
     expect(saveButton.disabled).toBe(false);
     saveButton.click();
     await settleUi();
-    expect(useDeviceStore().isDeviceOperating("a")).toBe(true);
-    state.device = { ...state.device, normalizedId: "b", deviceId: "b" };
-    await settleUi();
-    uiMocks.bundle.mockResolvedValueOnce({ configVersion: 9, device: { deviceId: "a" }, connection: {}, points: [] });
-    state.device = { ...state.device, normalizedId: "a", deviceId: "a" };
-    await settleUi();
+    expect(store.isDeviceOperating("a")).toBe(true);
+    expect(uiMocks.validate).toHaveBeenCalledWith("a", expect.objectContaining({ baseVersion: 1, device: expect.objectContaining({ deviceId: "a" }) }));
+    return { root: page.root, store, button, switchTo };
+  }
+
+  it("工作台校验 A 期间切 B 再回 A，旧校验通过也不能发出提交", async () => {
+    const pending = createDeferred<{ valid: boolean }>();
+    uiMocks.validate.mockImplementationOnce(() => pending.promise);
+    const page = await startWorkbenchSave();
+    expect(uiMocks.commit).not.toHaveBeenCalled();
+    await page.switchTo("b");
+    await page.switchTo("a");
+    expect(uiMocks.bundle).toHaveBeenCalledTimes(2);
     pending.resolve({ valid: true });
     await settleUi();
-    expect(uiMocks.commit).toHaveBeenCalledWith("a", expect.objectContaining({ baseVersion: 1, device: expect.objectContaining({ deviceId: "a" }) }));
+    expect(page.store.isDeviceOperating("a")).toBe(false);
+    expect(uiMocks.commit).not.toHaveBeenCalled();
+    expect(uiMocks.success).not.toHaveBeenCalled();
+    expect(uiMocks.error).toHaveBeenCalledWith(expect.stringContaining("操作目标已变化"));
+    expect(page.store.deviceErrors.a).toBeFalsy();
+    expect(page.store.runtimeErrors.a).toBeFalsy();
+    expect(uiMocks.bundle).toHaveBeenCalledTimes(3);
     expect(page.root.textContent).not.toContain("配置版本 v2");
-    page.unmount();
+    expect(uiMocks.bundle).toHaveBeenLastCalledWith("a");
+    expect(page.button("保存协议配置").disabled).toBe(false);
+  });
+
+  it("工作台保存 A 期间切 B 再回 A，旧会话不能覆盖重读配置", async () => {
+    const pending = createDeferred<{ deviceId: string; configVersion: number }>();
+    uiMocks.commit.mockImplementationOnce(() => pending.promise);
+    // 生产工作台按设备重挂载；旧面板的确认与新面板的首次读取不共享会话。
+    const page = await startWorkbenchSave(true);
+    expect(uiMocks.commit).toHaveBeenCalledWith("a", expect.objectContaining({ baseVersion: 1, device: expect.objectContaining({ deviceId: "a" }) }));
+    await page.switchTo("b");
+    uiMocks.bundle.mockResolvedValue({ configVersion: 9, device: { deviceId: "a" }, connection: {}, points: [] });
+    await page.switchTo("a");
+    expect(uiMocks.bundle).toHaveBeenCalledTimes(2);
+    pending.resolve({ deviceId: "a", configVersion: 2 });
+    await settleUi();
+    expect(page.store.isDeviceOperating("a")).toBe(false);
+    expect(uiMocks.error).not.toHaveBeenCalled();
+    expect(uiMocks.commit).toHaveBeenCalledTimes(1);
+    expect(uiMocks.success).toHaveBeenCalledWith("设备 A 协议连接配置已保存");
+    expect(page.root.textContent).not.toContain("配置版本 v2");
+
+    // 解锁后应自动恢复当前会话，不能靠手动读取才能保存，也不能把旧回执当作新版本。
+    expect(uiMocks.bundle).toHaveBeenLastCalledWith("a");
+    expect(page.button("保存协议配置").disabled).toBe(false);
+    expect(uiMocks.bundle).toHaveBeenCalledTimes(3);
+    // 显式重读仍可用，且只增加一次读取，不重复提交。
+    page.button("读取连接配置").click();
+    await settleUi();
+    expect(uiMocks.bundle).toHaveBeenCalledTimes(4);
+    expect(uiMocks.commit).toHaveBeenCalledTimes(1);
+    expect(page.button("保存协议配置").disabled).toBe(false);
+    uiMocks.commit.mockResolvedValueOnce({ deviceId: "a", configVersion: 10 });
+    page.button("保存协议配置").click();
+    await settleUi();
+    expect(uiMocks.commit).toHaveBeenNthCalledWith(2, "a", expect.objectContaining({ baseVersion: 9, device: expect.objectContaining({ deviceId: "a" }) }));
+    expect(page.root.textContent).toContain("配置版本 v10");
   });
 
   it("诊断 runtime 查询失败但 running IDs 成功时不能补造已连接", async () => {

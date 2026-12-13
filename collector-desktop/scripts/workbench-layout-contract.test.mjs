@@ -24,11 +24,13 @@ const sourcePaths = {
 };
 
 const sources = Object.fromEntries(Object.entries(sourcePaths).map(([key, path]) => [key, readFileSync(new URL(path, import.meta.url), "utf8")]));
+const templates = {};
 const styles = Object.fromEntries(Object.entries(sourcePaths).map(([key, path]) => {
   const fileUrl = new URL(path, import.meta.url);
   if (path.endsWith(".css")) return [key, [postcss.parse(sources[key])]];
   const { descriptor, errors } = parseSfc(sources[key], { filename: fileUrl.pathname });
   expect(errors, `${path} 应可解析`).toEqual([]);
+  if (descriptor.template) templates[key] = descriptor.template.ast;
   return [key, descriptor.styles.map((style) => {
     // 跟随组件真实的外部样式引用，不能靠拼接无关 CSS 满足布局断言。
     const css = style.src ? readFileSync(new URL(style.src, fileUrl), "utf8") : style.content;
@@ -45,6 +47,7 @@ function expectStyleContains(key, selector, declarations, media = "") {
     const mediaQueries = [];
     for (let parent = rule.parent; parent; parent = parent.parent) {
       if (parent.type === "atrule" && parent.name === "media") mediaQueries.unshift(parent.params);
+      if (parent.type === "atrule" && parent.name === "container") mediaQueries.unshift(`@container ${parent.params}`);
     }
     if (mediaQueries.join(" / ") === media) matched.push(rule);
   }));
@@ -56,9 +59,26 @@ function expectStyleContains(key, selector, declarations, media = "") {
   }
 }
 
-function expectClassList(key, classes) {
-  const classLists = [...sources[key].matchAll(/(?<![:\w-])class="([^"]*)"/g)].map((match) => match[1].split(/\s+/));
-  expect(classLists.some((tokens) => classes.every((token) => tokens.includes(token))), `${key} 缺少同一元素上的 class：${classes.join(" ")}`).toBe(true);
+// 在实际模板子树中核对结构和绑定，避免注释、其他分支或同名样式误命中。
+function elements(root) {
+  return root.children.flatMap((child) => child.tag ? [child, ...elements(child)] : []);
+}
+
+function attrs(node) {
+  return Object.fromEntries(node.props.map((prop) => [prop.rawName ?? prop.name, prop.exp?.content ?? prop.value?.content ?? true]));
+}
+
+function bindings(root, tag) {
+  return elements(root).filter((node) => node.tag === tag).map(attrs);
+}
+
+function expectClassList(key, classes, root = templates[key]) {
+  const match = elements(root).find((node) => {
+    const tokens = attrs(node).class?.split(/\s+/) ?? [];
+    return classes.every((token) => tokens.includes(token));
+  });
+  expect(match, `${key} 缺少同一元素上的 class：${classes.join(" ")}`).toBeDefined();
+  return match;
 }
 
 describe("本地临时设备点位建模布局", () => {
@@ -88,27 +108,97 @@ describe("本地临时设备点位建模布局", () => {
 });
 
 describe("设备操作工作台布局", () => {
-  it("设备管理进入的三页工作台应复用 DeviceOperationShell 骨架", () => {
-    expect(sources.deviceOperationShell).toContain('id="deviceOperationPanel"');
-    expectClassList("deviceOperationShell", ["local-editor", "local-device-panel", "local-device-web-dialog", "device-operation-panel", "config-workspace"]);
-    for (const className of ["local-editor-title", "local-editor-tabs", "local-editor-tab", "local-editor-layout", "config-overview"]) {
-      expectClassList("deviceOperationShell", [className]);
+  it("三页复用 DeviceOperationShell 的设备标题、操作和导航，仅向已核实目标开放工作区", () => {
+    const key = "deviceOperationShell";
+    const shell = expectClassList(key, ["local-editor", "local-device-panel", "local-device-web-dialog", "device-operation-panel", "config-workspace"]);
+    expect(attrs(shell).id).toBe("deviceOperationPanel");
+    const title = expectClassList(key, ["local-editor-title"], shell);
+    expect(attrs(title)["v-if"]).toBe("selectedDevice");
+    const identity = expectClassList(key, ["operation-device-identity"], title);
+    expectClassList(key, ["operation-status-chip"], identity);
+    const fields = expectClassList(key, ["config-overview-fields"], identity);
+    for (const field of ["selectedDeviceId", "selectedDeviceProtocol", "deviceAddress(selectedDevice)", "configSource", "displayGroup", "collectionInterval"]) {
+      expect(fields.loc.source).toContain(field);
     }
-    expectClassList("deviceOperationShell", ["local-editor-body", "device-operation-body"]);
-    expect(sources.deviceOperationShell).toContain('<slot :device-id="selectedDeviceId"');
-    for (const [view, tab] of [["deviceWorkbenchView", "config"], ["controlView", "control"], ["shadowView", "shadow"]]) {
-      expect(sources[view]).toMatch(new RegExp(`<DeviceOperationShell[^>]*active-tab="${tab}"`));
-      expect(sources.deviceOperationShell).toContain(`@click="openWorkbenchTab('${tab}')"`);
+    const actions = expectClassList(key, ["config-overview-actions"], title);
+    expect(bindings(actions, "button").map((button) => button["@click"])).toEqual(expect.arrayContaining([
+      "operateDeviceConfig(selectedDeviceId, 'refresh')", "openSelectedDeviceRuntimeStatus", "openSelectedDeviceAlarmHistory",
+      "operateDeviceConfig(selectedDeviceId, 'clear')", "backToDeviceList"
+    ]));
+    expect(attrs(expectClassList(key, ["operation-target-state"], shell))["v-if"]).toBe("!selectedDevice");
+    const layout = expectClassList(key, ["local-editor-layout"], shell);
+    expect(attrs(layout)).toMatchObject({ "v-else": true, ":key": "selectedDeviceId" });
+    const body = expectClassList(key, ["local-editor-body", "device-operation-body"], layout);
+    const snapshot = expectClassList(key, ["operation-runtime"], body);
+    expect(snapshot.tag).toBe("details");
+    expect(attrs(snapshot)["v-if"]).toBe("activeTab !== 'config'");
+    expect(bindings(body, "slot")).toMatchObject([
+      { ":device-id": "selectedDeviceId", ":device": "selectedDevice", ":is-current": "isCurrent" }
+    ]);
+
+    const tabs = expectClassList(key, ["local-editor-tabs"], shell);
+    const buttons = bindings(tabs, "button");
+    expect(buttons).toHaveLength(3);
+    for (const [view, tab, panel] of [["deviceWorkbenchView", "config", "DeviceConfigPanel"], ["controlView", "control", "ControlPanel"], ["shadowView", "shadow", "ShadowPanel"]]) {
+      expect(buttons).toContainEqual(expect.objectContaining({ class: "local-editor-tab", ":disabled": "!selectedDevice", "@click": `openWorkbenchTab('${tab}')` }));
+      const host = templates[view].children.find((node) => node.tag === "DeviceOperationShell");
+      expect(host, `${view} 应由 DeviceOperationShell 承载`).toBeDefined();
+      expect(attrs(host)["active-tab"]).toBe(tab);
+      const target = tab === "config" ? { ":device": "device" } : { ":device-id": "deviceId" };
+      expect(bindings(host, panel)).toMatchObject([{ ...target, ":is-current": "isCurrent" }]);
     }
+    expectStyleContains(key, ".config-workspace .local-editor-tabs", { "min-height": "44px" });
+    expectStyleContains(key, ".config-workspace button.local-editor-tab.is-active", { "border-bottom": "2px solid var(--console-primary)" });
   });
 
-  it("配置、控制和影子内容应保留各自卡片及统一的工作台视觉 token", () => {
+  it("三页普通面板共用主题背景且无装饰外框，控件、焦点与风险提示保留边界", () => {
     expectClassList("deviceConfigPanel", ["local-editor-pane", "device-config-workbench-pane"]);
     expectClassList("controlPanel", ["control-workbench"]);
     expectClassList("shadowPanel", ["shadow-workbench"]);
-    for (const [key, card] of [["deviceConfigPanel", "local-section-card"], ["controlPanel", "operation-panel"], ["shadowPanel", "shadow-panel"]]) {
+    for (const [key, card] of [
+      ["deviceOperationShell", "operation-runtime"], ["deviceConfigPanel", "local-section-card"],
+      ["controlPanel", "operation-panel"], ["controlPanel", "result-panel"], ["controlPanel", "control-conditions-panel"],
+      ["controlPanel", "control-history-panel"], ["shadowPanel", "shadow-panel"]
+    ]) {
       expectClassList(key, [card]);
-      expectStyleContains(key, `.${card}`, { "min-width": "0", border: "1px solid var(--console-border-soft)", background: "var(--console-panel)" });
+      expectStyleContains(key, `.${card}`, { "min-width": "0", border: "0", background: "var(--console-panel)" });
+    }
+    const input = { border: "1px solid var(--console-input-border)", background: "var(--console-input-bg)" };
+    expectStyleContains("deviceOperationShell", ".config-workspace .config-overview-actions button", input);
+    expectStyleContains("controlPanel", ".control-workbench textarea.json-editor", input);
+    expectStyleContains("shadowPanel", ".shadow-workbench .desired-body textarea", input);
+    for (const [key, selector] of [
+      ["deviceOperationShell", ".config-workspace button"], ["deviceConfigPanel", ".protocol-config-collapse > summary"],
+      ["controlPanel", ".control-workbench :is(button, input, select, textarea, summary)"],
+      ["shadowPanel", ".shadow-workbench :is(button, textarea, input, summary, pre)"]
+    ]) {
+      expectStyleContains(key, `${selector}:focus-visible`, { outline: "2px solid var(--console-input-border-focus)" });
+    }
+    for (const [key, warning] of [["controlPanel", "control-risk"], ["shadowPanel", "capability-warning"], ["shadowPanel", "desired-help"]]) {
+      expectClassList(key, [warning]);
+      expectStyleContains(key, `.${warning}`, { "border-left": "3px solid var(--console-warning)" });
+    }
+
+    const batch = expectClassList("controlPanel", ["batch-editor-grid"]);
+    expectClassList("controlPanel", ["json-editor"], batch);
+    expectClassList("controlPanel", ["preview-table"], batch);
+    expectStyleContains("controlPanel", ".preview-table", { border: "0", overflow: "auto" });
+    expectStyleContains("controlPanel", ".result-body.has-result", { overflow: "auto" });
+    const shadow = expectClassList("shadowPanel", ["shadow-grid"]);
+    const snapshot = expectClassList("shadowPanel", ["shadow-snapshot-column"], shadow);
+    for (const panel of ["state-panel", "saved-desired-panel", "independent-delta-panel"]) {
+      expectClassList("shadowPanel", ["shadow-panel", panel], snapshot);
+    }
+    expectClassList("shadowPanel", ["shadow-panel", "desired-panel"], shadow);
+    expectClassList("shadowPanel", ["shadow-panel", "history-panel"]);
+    expectStyleContains("shadowPanel", ".raw-json", { border: "0", overflow: "auto", background: "var(--console-code-bg)" });
+    for (const [key, grid, columns, breakpoint] of [
+      ["controlPanel", ".control-grid", "minmax(0, 1.9fr) minmax(280px, 1fr)", 1000],
+      ["controlPanel", ".batch-editor-grid", "minmax(0, 1.05fr) minmax(0, 1fr)", 680],
+      ["shadowPanel", ".shadow-grid", "minmax(0, 1.65fr) minmax(330px, 1fr)", 950]
+    ]) {
+      expectStyleContains(key, grid, { display: "grid", "grid-template-columns": columns });
+      expectStyleContains(key, grid, { "grid-template-columns": "minmax(0, 1fr)" }, `@container (max-width: ${breakpoint}px)`);
     }
   });
 
@@ -121,20 +211,47 @@ describe("设备操作工作台布局", () => {
     expect(allStyles).not.toContain(oldLegacyAnchor);
   });
 
-  it("运行控制应位于窄配置轨，数据主区在桌面并排、窄屏优先，原导航和控制入口保留", () => {
+  it("配置面板按运行摘要、默认折叠的协议表单、数据区纵向排列，窄屏换行且启停受目标保护", () => {
+    const key = "deviceConfigPanel";
     expectClassList("deviceWorkbenchView", ["precision-config-view"]);
-    expectClassList("deviceConfigPanel", ["workbench-config-rail"]);
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.device-config-workbench-pane)", { display: "grid", "grid-template-columns": "260px minmax(0, 1fr)", "align-items": "start" });
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.workbench-config-rail)", { "grid-column": "1", "grid-row": "1", "align-content": "start" });
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.device-data-panel)", { "grid-column": "2", "grid-row": "1" });
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.control-status-row)", { display: "grid", width: "100%", gap: "8px" });
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.run-control-actions)", { display: "grid", "grid-template-columns": "repeat(2, minmax(0, 1fr))" });
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.device-config-workbench-pane)", { "grid-template-columns": "236px minmax(0, 1fr)" }, "(max-width: 1300px) and (min-width: 901px)");
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.device-config-workbench-pane)", { "grid-template-columns": "minmax(0, 1fr)" }, "(max-width: 900px)");
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.device-data-panel)", { "grid-column": "1", "grid-row": "1" }, "(max-width: 900px)");
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.workbench-config-rail)", { "grid-row": "2" }, "(max-width: 900px)");
-    for (const binding of ["@click=\"loadConnectionStatus\"", "@click=\"$emit('start', device.normalizedId)\"", "@click=\"$emit('stop', device.normalizedId)\"", "@click=\"openPointRealtime(selectedWorkbenchPoint)\"", "$emit('open-history',"]) {
-      expect(sources.deviceConfigPanel).toContain(binding);
+    // 布局由子组件拥有，防止父视图再将摘要挤入左轨或强制详情下置。
+    styles.deviceWorkbenchView.forEach((style) => style.walkRules((rule) => {
+      expect(rule.selector).not.toMatch(/:deep\(\.(device-config-workbench-pane|workbench-config-rail|run-control-card|control-status-row|run-control-actions|device-data-panel|point-data-grid|compact-point-detail)\)/);
+    }));
+    const rail = expectClassList(key, ["workbench-config-rail"]);
+    const runtime = expectClassList(key, ["local-section-card", "run-control-card"], rail);
+    const protocol = expectClassList(key, ["local-section-card", "protocol-config-collapse"], rail);
+    const data = expectClassList(key, ["local-section-card", "device-data-panel"]);
+    expect(runtime.loc.start.offset).toBeLessThan(protocol.loc.start.offset);
+    expect(rail.loc.end.offset).toBeLessThan(data.loc.start.offset);
+    expect(protocol.tag).toBe("details");
+    expect(protocol.props.some((prop) => prop.name === "open" || prop.arg?.content === "open")).toBe(false);
+    expect(protocol.children.some((child) => child.tag === "summary")).toBe(true);
+    expect(bindings(protocol, "WorkbenchProtocolForm")).toMatchObject([
+      { "v-model": "protocolModel", ":fields": "protocolFields", "@validate": "protocolErrors = $event" }
+    ]);
+    expectStyleContains(key, ".device-config-workbench-pane", { display: "flex", "flex-direction": "column", "min-width": "0", "min-height": "0" });
+    expectStyleContains(key, ".workbench-config-rail", { display: "grid", "grid-template-columns": "minmax(0, 1fr)", "align-content": "start" });
+    expectStyleContains(key, ".run-control-card", {
+      display: "grid", "grid-template-columns": "minmax(0, 1fr) auto", "align-items": "start",
+      "grid-template-areas": '"heading actions" "facts actions" "note note"'
+    });
+    expectClassList(key, ["control-status-row"], runtime);
+    expectStyleContains(key, ".control-status-row", { display: "grid", "grid-area": "facts", "grid-template-columns": "repeat(4, minmax(0, 1fr))", "min-width": "0" });
+    expectStyleContains(key, ".run-control-actions", { display: "flex", "grid-area": "actions", "flex-wrap": "wrap", "justify-content": "flex-end" });
+    expectStyleContains(key, ".run-control-card", { "grid-template-columns": "minmax(0, 1fr)", "grid-template-areas": '"heading" "facts" "actions" "note"' }, "(max-width: 1240px)");
+    expectStyleContains(key, ".run-control-actions", { "justify-content": "flex-start" }, "(max-width: 1240px)");
+    expectStyleContains(key, ".control-status-row", { "grid-template-columns": "repeat(2, minmax(0, 1fr))" }, "(max-width: 720px), (min-width: 901px) and (max-width: 980px)");
+    expectStyleContains(key, ".control-status-row", { "grid-template-columns": "minmax(0, 1fr)" }, "(max-width: 480px)");
+
+    const actions = expectClassList(key, ["run-control-actions"], runtime);
+    const buttons = bindings(actions, "el-button");
+    expect(buttons).toContainEqual(expect.objectContaining({ "@click": "loadConnectionStatus" }));
+    for (const [event, type] of [["start", "primary"], ["stop", "danger"]]) {
+      expect(buttons).toContainEqual(expect.objectContaining({
+        type, ":disabled": "savingConnection || !ownsTarget(device.normalizedId)",
+        "@click": `ownsTarget(device.normalizedId) && $emit('${event}', device.normalizedId)`
+      }));
     }
   });
 
@@ -149,19 +266,46 @@ describe("设备操作工作台布局", () => {
     expectStyleContains("workbenchProtocolForm", ".workbench-protocol-form .protocol-field-grid", { "flex-direction": "column", gap: "16px" }, "(max-width: 600px)");
   });
 
-  it("运行数据区应保留局部滚动且不强制固定表格高度，工作台详情位于表格下方", () => {
-    const pointTable = sources.deviceConfigPanel.match(/<el-table\s[^>]*class="industrial-point-table"[^>]*>/)?.[0];
-    expect(pointTable).toBeDefined();
-    expect(pointTable).not.toMatch(/\sheight=/);
-    expect(pointTable).toContain('max-height="340"');
-    expectClassList("deviceConfigPanel", ["point-data-table-column", "table-area"]);
-    expectClassList("deviceConfigPanel", ["table-scroll"]);
-    expectStyleContains("deviceConfigPanel", ".device-data-panel", { display: "flex", "flex-direction": "column", "min-height": "0", overflow: "hidden" });
-    expectStyleContains("deviceConfigPanel", ".point-data-grid", { display: "grid", "min-height": "0", "align-items": "stretch" });
-    expectStyleContains("deviceConfigPanel", ".point-data-table-column", { display: "flex", "flex-direction": "column", "min-height": "0", overflow: "hidden" });
-    expectStyleContains("deviceConfigPanel", ".table-scroll", { flex: "1 1 auto", "min-height": "0", overflow: "auto" });
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.point-data-grid)", { "grid-template-columns": "minmax(0, 1fr)" });
-    expectStyleContains("deviceWorkbenchView", ".precision-config-view :deep(.compact-point-detail)", { "border-top": "1px solid var(--console-border-soft)", "border-left": "0" });
+  it("点位表限高并局部滚动，详情在宽屏居右、窄屏下置，保留实时和历史入口", () => {
+    const key = "deviceConfigPanel";
+    const data = expectClassList(key, ["device-data-panel"]);
+    const grid = expectClassList(key, ["point-content", "point-data-grid"], data);
+    const column = expectClassList(key, ["point-data-table-column", "table-area"], grid);
+    const detail = expectClassList(key, ["compact-point-detail"], grid);
+    expect(grid.children.filter((child) => child.tag)).toEqual([column, detail]);
+    const scroll = expectClassList(key, ["table-scroll"], column);
+    const pointTable = expectClassList(key, ["industrial-point-table"], scroll);
+    expect(pointTable.tag).toBe("el-table");
+    expect(pointTable.props.some((prop) => prop.name === "height" || prop.arg?.content === "height")).toBe(false);
+    expect(attrs(pointTable)).toMatchObject({
+      "max-height": "340", ":data": "pagedPointRows", ":row-key": "pointRowKey",
+      ":row-class-name": "pointRowClassName", "@row-click": "selectWorkbenchPoint", "highlight-current-row": true
+    });
+    const pagination = expectClassList(key, ["industrial-pagination-row"], column);
+    expect(scroll.loc.end.offset).toBeLessThan(pagination.loc.start.offset);
+    expect(bindings(pagination, "el-pagination")).toMatchObject([{ ":total": "pointRows.length" }]);
+    expectStyleContains(key, ".device-data-panel", { display: "flex", "flex-direction": "column", "min-width": "0", "min-height": "0", "flex-shrink": "0", overflow: "hidden" });
+    expectStyleContains(key, ".device-inner-tabbar", { "overflow-x": "auto" });
+    expectStyleContains(key, ".point-data-grid", { display: "grid", "min-width": "0", "min-height": "0", "align-items": "stretch", "grid-template-columns": "minmax(0, 1fr) 248px" });
+    expectStyleContains(key, ".point-data-table-column", { display: "flex", "flex-direction": "column", "min-width": "0", "min-height": "0", overflow: "hidden" });
+    expectStyleContains(key, ".table-scroll", { "min-width": "0", "min-height": "0", overflow: "auto" });
+    expectStyleContains(key, ".industrial-pagination-row :deep(.el-pagination)", { "max-width": "100%", "overflow-x": "auto" });
+    expectStyleContains(key, ".industrial-point-table :deep(.is-selected-point td:first-child)", { "box-shadow": "inset 3px 0 var(--console-primary)" });
+    expectStyleContains(key, ".compact-point-detail", { "min-width": "0", "min-height": "0", "border-left": "1px solid var(--console-border-soft)" });
+    expectStyleContains(key, ".point-data-grid", { "grid-template-columns": "minmax(0, 1fr)" }, "(max-width: 1380px)");
+    expectStyleContains(key, ".compact-point-detail", { "border-top": "1px solid var(--console-border-soft)", "border-left": "0" }, "(max-width: 1380px)");
+    expectStyleContains(key, ".compact-detail-fields", { "grid-template-columns": "repeat(2, minmax(0, 1fr))" }, "(max-width: 1380px)");
+    expectStyleContains(key, ".compact-detail-fields", { "grid-template-columns": "minmax(0, 1fr)" }, "(max-width: 480px)");
+
+    const actions = expectClassList(key, ["compact-detail-actions"], detail);
+    const clicks = bindings(actions, "button").map((button) => button["@click"]);
+    expect(clicks).toContain("openPointRealtime(selectedWorkbenchPoint)");
+    expect(clicks).toContainEqual(expect.stringMatching(/^\$emit\('open-history', \{ deviceId: device\.normalizedId, pointRef: String\(selectedWorkbenchPoint\.pointId/));
+    expect(bindings(templates.deviceWorkbenchView, "DeviceConfigPanel")).toMatchObject([{
+      "@start": "startSelectedDevice", "@stop": "stopSelectedDevice",
+      "@open-realtime": "isCurrent($event.deviceId) && openWorkbenchPoint('/realtime', $event)",
+      "@open-history": "isCurrent($event.deviceId) && openWorkbenchPoint('/history', $event)"
+    }]);
   });
 
   it("告警筛选应只有一个关键词输入和一个时间范围控件，筛选区可换行且不裁切", () => {

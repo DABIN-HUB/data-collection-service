@@ -57,10 +57,8 @@ jobs:
           fi
 
           echo "检查 Jar：$jar_file"
-          jar tf "$jar_file" | grep -q '^BOOT-INF/classes/com/wangbin/collector/Application.class$'
-          jar tf "$jar_file" | grep -q '^BOOT-INF/classes/static/desktop/index.html$'
-          jar tf "$jar_file" | grep -q '^BOOT-INF/classes/static/desktop/assets/.*\.js$'
-          jar tf "$jar_file" | grep -q '^BOOT-INF/classes/static/desktop/assets/.*\.css$'
+          jar tf "$jar_file" | grep '^BOOT-INF/classes/com/wangbin/collector/Application.class$' > /dev/null
+          python3 .github/verify-web-jar.py "$jar_file"
 
       - name: 扫描生产配置秘密
         run: node scripts/scan-config-secrets.mjs

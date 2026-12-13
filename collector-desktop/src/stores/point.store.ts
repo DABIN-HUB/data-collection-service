@@ -54,18 +54,27 @@ export const usePointStore = defineStore("point", {
       if (this.conflictByDevice[targetDeviceId] && !explicit) return;
       const requestGeneration = (this.loadGenerationByDevice[targetDeviceId] || 0) + 1;
       this.loadGenerationByDevice[targetDeviceId] = requestGeneration;
+      // 加载期间旧点位可展示，但旧连接和配置身份不能继续作为写入依据。
+      delete this.bundleDeviceByDevice[targetDeviceId];
+      delete this.bundleConnectionByDevice[targetDeviceId];
       this.loadingByDevice[targetDeviceId] = true;
       this.errorByDevice[targetDeviceId] = "";
       try {
         const response = await getDeviceConfigBundle(targetDeviceId);
         if (requestGeneration !== this.loadGenerationByDevice[targetDeviceId]) return;
         if (this.conflictByDevice[targetDeviceId] && !explicit) return;
+        // 兼容只读点位响应；缺少完整设备和连接时保持不可写，已声明的身份必须全部一致。
+        if ([response.deviceId, response.device?.deviceId, response.connection?.deviceId]
+          .some(id => id !== undefined && id !== targetDeviceId)) throw new Error("点位配置与当前设备不匹配");
         const mode = defaultCollectionMode(response.device?.protocolType);
         this.pointsByDevice[targetDeviceId] = normalizePointRows(response.points || [], mode);
         this.configVersionByDevice[targetDeviceId] = response.configVersion;
         this.persistedRevisionByDevice[targetDeviceId] = response.persistedRevision;
-        this.bundleDeviceByDevice[targetDeviceId] = response.device;
-        this.bundleConnectionByDevice[targetDeviceId] = response.connection;
+        if (response.device?.deviceId === targetDeviceId && response.connection && Array.isArray(response.points)
+          && Number.isSafeInteger(response.configVersion) && response.configVersion >= 0) {
+          this.bundleDeviceByDevice[targetDeviceId] = response.device;
+          this.bundleConnectionByDevice[targetDeviceId] = response.connection;
+        }
         this.conflictByDevice[targetDeviceId] = false;
       } catch (error) {
         if (requestGeneration !== this.loadGenerationByDevice[targetDeviceId]) return;
@@ -127,10 +136,12 @@ export const usePointStore = defineStore("point", {
       if (!targetDeviceId) return;
       this.errorByDevice[targetDeviceId] = message;
     },
-    async save(deviceId: string) {
+    async save(deviceId: string, isCurrent: (id: string) => boolean = id => id === deviceId) {
       const targetDeviceId = normalizeDeviceId(deviceId);
       if (!targetDeviceId) return;
-      if (this.isSaving(targetDeviceId)) return;
+      if (this.isSaving(targetDeviceId) || this.isLoading(targetDeviceId)) return;
+      const generation = this.loadGenerationByDevice[targetDeviceId];
+      const ownsSave = () => isCurrent(targetDeviceId) && generation === this.loadGenerationByDevice[targetDeviceId];
       if (this.conflictByDevice[targetDeviceId]) {
         this.errorByDevice[targetDeviceId] = "点位草稿已保留；请显式重新加载权威配置并核对后再保存，勿重复提交";
         return;
@@ -140,7 +151,7 @@ export const usePointStore = defineStore("point", {
       const connection = this.bundleConnectionByDevice[targetDeviceId];
       const baseVersion = this.configVersionByDevice[targetDeviceId] || 0;
       const baseRevision = this.persistedRevisionByDevice[targetDeviceId];
-      if (!device || !connection) {
+      if (device?.deviceId !== targetDeviceId || !connection || !isCurrent(targetDeviceId)) {
         this.errorByDevice[targetDeviceId] = "设备完整配置尚未加载";
         return;
       }
@@ -149,14 +160,27 @@ export const usePointStore = defineStore("point", {
       try {
         const bundlePayload = { baseVersion, ...(baseRevision !== undefined ? { baseRevision } : {}), device: clone(device), connection: clone(connection), points: payload };
         const validation = await validateDeviceConfigBundle(targetDeviceId, bundlePayload);
+        if (!ownsSave()) return;
         if (!validation.valid) {
           this.errorByDevice[targetDeviceId] = validation.errors?.join("；") || "设备配置校验失败";
           return;
         }
         const result = await commitDeviceConfigBundle(targetDeviceId, bundlePayload);
+        if (!isCurrent(targetDeviceId)) return;
+        // 提交前发起、仍在途的手工读取可能读到旧值。只在确认成功后重读，不覆盖已加载的新草稿。
+        if (!ownsSave()) {
+          if (this.isLoading(targetDeviceId) && classifyConfigCommitResponse(result, targetDeviceId) === "normal") {
+            await this.load(targetDeviceId);
+          }
+          return;
+        }
         let outcome: ReturnType<typeof classifyConfigCommitResponse>;
         try { outcome = classifyConfigCommitResponse(result, targetDeviceId); }
-        catch (invalid) { this.blockReloadUntilExplicit(targetDeviceId); throw invalid; }
+        catch (invalid) {
+          this.blockReloadUntilExplicit(targetDeviceId);
+          this.errorByDevice[targetDeviceId] = invalid instanceof Error ? invalid.message : "点位保存回执无法核实，请重新读取配置";
+          return;
+        }
         if (outcome !== "normal") {
           this.blockReloadUntilExplicit(targetDeviceId);
           this.errorByDevice[targetDeviceId] = outcome === "reconciled"
@@ -168,6 +192,7 @@ export const usePointStore = defineStore("point", {
         if (result.persistedRevision !== undefined) this.persistedRevisionByDevice[targetDeviceId] = result.persistedRevision;
         await this.load(targetDeviceId);
       } catch (error) {
+        if (!ownsSave()) return;
         const conflict = error instanceof ApiRequestError && (error.machineCode === "CONFIG_VERSION_CONFLICT" || error.httpStatus === 409);
         const uncertain = error instanceof ApiRequestError && error.machineCode === "CONFIG_COMMIT_UNCONFIRMED";
         if (conflict) {

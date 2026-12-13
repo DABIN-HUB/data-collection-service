@@ -179,8 +179,8 @@ public class BacnetIpConnectionAdapter extends AbstractConnectionAdapter<BacnetI
                 errors.incrementAndGet();
                 if (reconnect) {
                     reconnectAttempts++;
-                    currentReconnectDelay = Math.min((long) (currentReconnectDelay
-                            * config.getReconnectBackoffMultiplier()), config.getMaxReconnectDelay());
+                    currentReconnectDelay = Math.min((long) (currentReconnectDelay *
+                            config.getReconnectBackoffMultiplier()), config.getMaxReconnectDelay());
                 }
             }
             throw ex;

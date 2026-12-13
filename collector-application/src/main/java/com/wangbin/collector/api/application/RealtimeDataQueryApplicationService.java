@@ -26,11 +26,14 @@ import com.wangbin.collector.core.collector.runtime.RuntimeStateCoordinator;
 import com.wangbin.collector.core.collector.runtime.PointRuntimeStateService;
 import com.wangbin.collector.core.collector.runtime.PointRuntimeStateSnapshot;
 import com.wangbin.collector.core.config.manager.ConfigManager;
+import com.wangbin.collector.core.config.model.DeviceContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
+import java.lang.management.ManagementFactory;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -52,6 +55,8 @@ public class RealtimeDataQueryApplicationService {
     private static final String STATUS_ERROR = "error";
     private static final String DEVICE_POINTS_MISSING_MESSAGE = "设备不存在或无数据点";
     private static final int MAX_DELTA_ROWS = 20_000;
+    /** 全设备紧凑增量的既有响应范围值，同时用于选择独立耗时窗口。 */
+    private static final String ALL_DELTA_SCOPE = "all";
 
     private final MultiLevelCacheManager cacheManager;
     private final ConfigManager configManager;
@@ -60,6 +65,8 @@ public class RealtimeDataQueryApplicationService {
     private final CollectionService collectionService;
     private final RuntimeStateCoordinator runtimeStateCoordinator;
     private final Map<String, HealthState> healthStates = new ConcurrentHashMap<>();
+    private final DeltaLatencyWindow allDeltaLatency = new DeltaLatencyWindow();
+    private final DeltaLatencyWindow deviceDeltaLatency = new DeltaLatencyWindow();
 
     /**
      * 创建实时缓存数据查询应用服务。
@@ -90,7 +97,7 @@ public class RealtimeDataQueryApplicationService {
         try {
             DataPoint dataPoint = configManager.getDataPointByPointId(deviceId, pointId);
             if (dataPoint == null) {
-                return pointError(deviceId, pointId, "数据点不存在");
+                return pointError(deviceId, pointId, missingPointMessage(deviceId, pointId));
             }
             Object value = cacheManager.get(CacheKey.dataKey(deviceId, pointId));
             PointRealtimePayload payload = buildPointPayload(dataPoint, value);
@@ -121,7 +128,7 @@ public class RealtimeDataQueryApplicationService {
             if (dataPoints.isEmpty()) {
                 return DeviceRealtimeDataResponse.builder()
                         .status(STATUS_ERROR)
-                        .message(DEVICE_POINTS_MISSING_MESSAGE)
+                        .message(missingDeviceDataMessage(deviceId))
                         .timestamp(System.currentTimeMillis())
                         .build();
             }
@@ -250,7 +257,7 @@ public class RealtimeDataQueryApplicationService {
             if (dataPoints.isEmpty()) {
                 return CompactDeviceRealtimeDataResponse.builder()
                         .status(STATUS_ERROR)
-                        .message(DEVICE_POINTS_MISSING_MESSAGE)
+                        .message(missingDeviceDataMessage(deviceId))
                         .snapshotId(cursor.snapshotId())
                         .configEpoch(cursor.configEpoch())
                         .revision(cursor.revision())
@@ -394,7 +401,7 @@ public class RealtimeDataQueryApplicationService {
     public CompactRealtimeDeltaResponse getCompactAllRealtimeDelta(String snapshotId,
                                                                     long configEpoch,
                                                                     long sinceRevision) {
-        return getCompactRealtimeDelta("all", null, snapshotId, configEpoch, sinceRevision);
+        return getCompactRealtimeDelta(ALL_DELTA_SCOPE, null, snapshotId, configEpoch, sinceRevision);
     }
 
     /**
@@ -480,6 +487,32 @@ public class RealtimeDataQueryApplicationService {
                                                                  String snapshotId,
                                                                  long configEpoch,
                                                                  long sinceRevision) {
+        if (!log.isDebugEnabled()) {
+            return queryCompactRealtimeDelta(scope, deviceId, snapshotId, configEpoch, sinceRevision, null);
+        }
+        DeltaObservation observation = new DeltaObservation();
+        CompactRealtimeDeltaResponse response = null;
+        long started = System.nanoTime();
+        try {
+            response = queryCompactRealtimeDelta(scope, deviceId, snapshotId, configEpoch, sinceRevision, observation);
+            return response;
+        } finally {
+            long elapsedNanos = System.nanoTime() - started;
+            DeltaLatencyWindow window = ALL_DELTA_SCOPE.equals(scope) ? allDeltaLatency : deviceDeltaLatency;
+            window.record(scope, elapsedNanos);
+            log.debug("实时增量查询 scope={} status={} valueKeys={} affectedDevices={} returnedRows={} resetReason={} elapsedNanos={}",
+                    scope, response == null ? STATUS_ERROR : response.getStatus(), observation.valueKeys,
+                    observation.affectedDevices, response == null ? -1 : response.getRows().size(),
+                    response == null ? null : response.getResetReason(), elapsedNanos);
+        }
+    }
+
+    private CompactRealtimeDeltaResponse queryCompactRealtimeDelta(String scope,
+                                                                   String deviceId,
+                                                                   String snapshotId,
+                                                                   long configEpoch,
+                                                                   long sinceRevision,
+                                                                   DeltaObservation observation) {
         RealtimeChangeTracker.SnapshotCursor boundary = realtimeChangeTracker.capture();
         RealtimeChangeTracker.CursorValidation validation = realtimeChangeTracker.validateCursor(
                 boundary,
@@ -495,6 +528,9 @@ public class RealtimeDataQueryApplicationService {
                 boundary.revision(),
                 deviceId,
                 MAX_DELTA_ROWS + 1);
+        if (observation != null) {
+            observation.valueKeys = valueChangedKeys.size();
+        }
         if (valueChangedKeys.size() > MAX_DELTA_ROWS) {
             return compactDeltaReset(scope, deviceId, sinceRevision, boundary, "DELTA_TOO_LARGE");
         }
@@ -519,6 +555,9 @@ public class RealtimeDataQueryApplicationService {
         }
         List<RealtimeChangeTracker.PointKey> changedKeys = List.copyOf(changed);
         if (changedKeys.isEmpty()) {
+            if (observation != null) {
+                observation.affectedDevices = 0;
+            }
             CompactRealtimeDeltaResponse boundaryReset = resetIfBoundaryInvalid(scope, deviceId, sinceRevision, boundary);
             if (boundaryReset != null) {
                 return boundaryReset;
@@ -532,6 +571,9 @@ public class RealtimeDataQueryApplicationService {
         }
 
         Map<String, Map<String, DataPoint>> pointIndex = buildPointIndex(loadAffectedDevicePoints(changedKeys));
+        if (observation != null) {
+            observation.affectedDevices = pointIndex.size();
+        }
         List<CacheKey> cacheKeys = new ArrayList<>();
         List<DataPoint> orderedPoints = new ArrayList<>();
         List<String> orderedDeviceIds = new ArrayList<>();
@@ -754,6 +796,42 @@ public class RealtimeDataQueryApplicationService {
     private record HealthState(String signature, long changedAtRevision) {
     }
 
+    /** 仅在调试时记录截断后的值变更键数和健康补发合并后的设备数；-1 表示未到达该阶段。 */
+    private static final class DeltaObservation {
+        private int valueKeys = -1;
+        private int affectedDevices = -1;
+    }
+
+    /** 按查询范围独立统计应用层耗时，包含重置和异常；只在完整窗口结束时采样 JVM 堆占用。 */
+    private static final class DeltaLatencyWindow {
+        private final long[] samples = new long[64];
+        private int count;
+
+        private void record(String scope, long elapsedNanos) {
+            long[] completed;
+            synchronized (this) {
+                samples[count++] = elapsedNanos;
+                if (count < samples.length) {
+                    return;
+                }
+                count = 0;
+                completed = samples.clone();
+            }
+            // 锁外处理固定大小的副本，不在每次查询时排序，也不按设备或客户端保留样本。
+            Arrays.sort(completed);
+            long p95Nanos = completed[(int) Math.ceil(completed.length * 0.95D) - 1];
+            long heapUsedBytes;
+            try {
+                heapUsedBytes = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed();
+            } catch (RuntimeException unavailable) {
+                // 无法读取堆用量时保留耗时结果，不覆盖业务响应或原始异常。
+                heapUsedBytes = -1L;
+            }
+            log.debug("实时增量查询窗口 scope={} requests={} p95Nanos={} jvmHeapUsedBytes={}",
+                    scope, completed.length, p95Nanos, heapUsedBytes);
+        }
+    }
+
     /**
      * 构建设备点位缓存键列表。
      *
@@ -767,6 +845,23 @@ public class RealtimeDataQueryApplicationService {
             cacheKeys.add(CacheKey.dataKey(deviceId, point.getPointId()));
         }
         return cacheKeys;
+    }
+
+    /** 停采会释放运行投影。仅在定向快照缺失时核对设备，不为全量或增量查询逐台读取配置。 */
+    private String missingDeviceDataMessage(String deviceId) {
+        return configManager.getConfigurationDevice(deviceId) == null
+                ? DEVICE_POINTS_MISSING_MESSAGE
+                : "设备已配置，当前没有可用的实时点位。请在设备工作台核对采集状态和点位配置。";
+    }
+
+    /** 只用目标设备下的稳定点位标识解释缺失，不以配置代替实时样本或读取旧缓存值。 */
+    private String missingPointMessage(String deviceId, String pointId) {
+        DeviceContext configured = configManager.getConfigurationPoints(deviceId);
+        if (configured != null && deviceId.equals(configured.getDeviceId())
+                && configured.getDataPoints().stream().anyMatch(point -> pointId.equals(point.getPointId()))) {
+            return "该点位已配置，当前没有可用的实时数据。请在设备工作台核对采集状态。";
+        }
+        return "数据点不存在";
     }
 
     /**

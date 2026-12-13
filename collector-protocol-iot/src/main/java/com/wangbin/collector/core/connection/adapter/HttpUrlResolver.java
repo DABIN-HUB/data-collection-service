@@ -5,7 +5,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
-/** Append a relative endpoint to an HTTP base URL without moving it behind the query string. */
+/** 把相对端点追加到 HTTP 基础地址，保持查询字符串位于路径之后。 */
 public final class HttpUrlResolver {
     private HttpUrlResolver() { }
 

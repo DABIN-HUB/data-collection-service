@@ -1,5 +1,7 @@
 package com.wangbin.collector.core.collector.runtime;
 
+import java.lang.management.ManagementFactory;
+
 /** 设备统一运行态快照。 */
 public record DeviceRuntimeSnapshot(String deviceId,
                                     DeviceRuntimePhase phase,
@@ -31,6 +33,13 @@ public record DeviceRuntimeSnapshot(String deviceId,
                                     int stalePointCount,
                                     int waitingPointCount,
                                     long lastValidSampleAt) {
+    /** 设备代次只在同一服务进程内可比；对外提供进程启动时间，不参与采集调度或持久修订。 */
+    private static final long RUNTIME_STARTED_AT = ManagementFactory.getRuntimeMXBean().getStartTime();
+
+    public long getRuntimeStartedAt() {
+        return RUNTIME_STARTED_AT;
+    }
+
     public DeviceRuntimeSnapshot(String deviceId, DeviceRuntimePhase phase, boolean running, boolean starting,
                                  boolean connected, boolean reconnecting, long reconnectNextRetryAt, long startedAt,
                                  long generation, long lastSuccessfulCollectionAt, int consecutiveFailures,

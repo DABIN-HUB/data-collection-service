@@ -123,7 +123,7 @@ class CloudDeliveryCoordinator {
             return true;
         }
         long publishAttempt = publishing == null ? 0L : publishing.token();
-        CompletableFuture<ReportResult> future = reportSafely(publishing == null ? aggregatedData : publishing.data(), reportConfig);
+        CompletableFuture<ReportResult> future = reportSafely(aggregatedData, reportConfig, publishing);
         String stagedMessageId = outboxMessageId;
         future.whenComplete((result, throwable) ->
                 handleBatchFlushResult(aggregatedData, members, result, throwable,
@@ -314,7 +314,7 @@ class CloudDeliveryCoordinator {
             return;
         }
         long publishAttempt = publishing == null ? 0L : publishing.token();
-        CompletableFuture<ReportResult> future = reportSafely(publishing == null ? data : publishing.data(), config);
+        CompletableFuture<ReportResult> future = reportSafely(data, config, publishing);
         future.whenComplete((result, throwable) ->
                 handleChunkResult(data, result, throwable, tracker, chunkKey, config,
                         highPriority, attempt, outboxMessageId, publishAttempt));
@@ -355,7 +355,7 @@ class CloudDeliveryCoordinator {
         }
 
         boolean success = throwable == null && result != null && result.isSuccess();
-        boolean deferred = isDeferredResult(result);
+        boolean deferred = result != null && result.deferred();
         boolean retryable = isRetryableResult(result, throwable);
         boolean scheduledRetry = false;
 
@@ -416,9 +416,11 @@ class CloudDeliveryCoordinator {
         return outboxMessageId == null ? null : cloudOutboxService.beginPublishing(outboxMessageId, config).orElse(null);
     }
 
-    private CompletableFuture<ReportResult> reportSafely(ReportData data, ReportConfig config) {
+    private CompletableFuture<ReportResult> reportSafely(ReportData data, ReportConfig config,
+                                                          CloudOutboxService.PublishingAttempt publishing) {
         try {
-            return reportManager.reportAsync(data, config);
+            // 聚合和单条首发必须与发件箱恢复投递使用相同的单次语义及持久快照。
+            return reportManager.reportAsync(publishing == null ? data : publishing.data(), config);
         } catch (RuntimeException exception) {
             return CompletableFuture.failedFuture(exception);
         }
@@ -461,19 +463,6 @@ class CloudDeliveryCoordinator {
             return 0L;
         }
     }
-    private boolean isDeferredResult(ReportResult result) {
-        if (result == null || result.getMetadata() == null) {
-            return false;
-        }
-        Object deferred = result.getMetadata().get("deferred");
-        if (deferred instanceof Boolean bool) {
-            return bool;
-        }
-        if (deferred instanceof String text) {
-            return Boolean.parseBoolean(text);
-        }
-        return false;
-    }
 
     private void scheduleDeferredRetry(ReportData data,
                                        ReportConfig config,
@@ -498,7 +487,7 @@ class CloudDeliveryCoordinator {
     }
 
     private boolean isRetryableResult(ReportResult result, Throwable throwable) {
-        if (throwable != null || result == null || isDeferredResult(result)) {
+        if (throwable != null || result == null || result.deferred()) {
             return true;
         }
         Map<String, Object> metadata = result.getMetadata();

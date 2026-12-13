@@ -7,7 +7,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
-/** Response-side mapping identity: explicit responseKey, address, code, then id. */
+/** 响应映射标识依次取显式 responseKey、地址、编码和标识符。 */
 public final class HttpPointMappingResolver {
     private HttpPointMappingResolver() { }
 
@@ -16,7 +16,7 @@ public final class HttpPointMappingResolver {
         Object explicit = point.getAdditionalConfig() == null ? null : point.getAdditionalConfig().get("responseKey");
         add(keys, explicit == null ? null : explicit.toString());
         String address = point.getAddress();
-        // A historical slash-delimited address is response-side identity, not a request endpoint.
+        // 旧版斜杠分隔的地址用于匹配响应，不是请求端点。
         if (address != null && !address.isBlank()) {
             add(keys, address);
             if (address.contains("/")) add(keys, address.substring(address.lastIndexOf('/') + 1));

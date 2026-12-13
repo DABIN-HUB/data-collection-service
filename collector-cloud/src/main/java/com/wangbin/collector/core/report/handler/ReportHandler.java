@@ -50,6 +50,14 @@ public interface ReportHandler {
     ReportResult report(ReportData data, ReportConfig config) throws Exception;
 
     /**
+     * 为已领取的发件箱尝试至多发送一次，保留离线、失败及确认元数据。
+     * 旧处理器可能在普通入口内重试，未明确支持单次投递时禁止回退直发。
+     */
+    default ReportResult reportOnce(ReportData data, ReportConfig config) throws Exception {
+        throw new UnsupportedOperationException("该上报处理器不支持单次可靠投递");
+    }
+
+    /**
      * 批量上报数据
      *
      * @param dataList 数据列表

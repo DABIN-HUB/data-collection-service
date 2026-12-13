@@ -7,7 +7,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** HTTP request/response configuration shared by validation and runtime. */
+/** 校验与运行时共用的 HTTP 请求及响应配置。 */
 public final class HttpConfigurationContract {
     private static final Set<String> REQUEST_MODES = Set.of("DIRECT", "ENVELOPE", "AUTO_COMPAT");
     private static final Set<String> RESPONSE_MODES = Set.of("RAW", "JSON_PATH", "POINT_ARRAY");
@@ -35,7 +35,7 @@ public final class HttpConfigurationContract {
         return normalized;
     }
 
-    /** path is canonical; apiPrefix is read only when path was not supplied by an older configuration. */
+    /** 以 path 为准，仅在旧配置未指定 path 时读取 apiPrefix。 */
     public static String path(DeviceConnection config) {
         Object canonical = config.getProperty("path");
         String legacy = config.getString("apiPrefix", "");

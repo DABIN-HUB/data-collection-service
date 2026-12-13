@@ -149,7 +149,7 @@ class ConnectionManagerTest {
         Fixture fixture = new Fixture(executor);
         ConnectionAdapter<?> adapter = fixture.add("dev-fins", false, true);
 
-        // A failed connection is queued for reconnect; device stop removes its managed adapter.
+        // 连接失败后会排队重连；停止设备时移除受管适配器。
         fixture.manager.startHeartbeatMonitor();
         assertEquals(1, submitted.size());
         fixture.manager.removeConnection("dev-fins");

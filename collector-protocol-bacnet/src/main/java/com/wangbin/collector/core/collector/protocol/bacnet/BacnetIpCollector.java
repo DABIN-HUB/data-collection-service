@@ -1059,7 +1059,7 @@ public class BacnetIpCollector extends ConnectionBackedCollector implements Prot
                 && (covScheduler == null || covExecutor == null)) {
             throw new IllegalStateException("有限 COV 租期需要共享调度器和 I/O 执行器");
         }
-        // 初始 COV 可能早于 Subscribe ACK；发送前登记，失败时只撤销本次绑定。
+        // 首次 COV 通知可能早于订阅确认；发送前登记，失败时只撤销本次绑定。
         if (!runIfCurrentCovCallback(callback, () -> subscriptionBindings.put(resolvePointCacheKey(point), binding))) {
             throw new IllegalStateException("BACnet 订阅回调身份已失效");
         }

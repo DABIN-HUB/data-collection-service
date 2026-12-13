@@ -209,21 +209,38 @@ public class RealtimeChangeTracker {
      * @return 发生变化的点位键
      */
     public List<PointKey> findChangedKeys(long sinceRevision, long upperRevision, String deviceId, int limit) {
+        boolean observe = log.isDebugEnabled();
+        boolean allDevices = deviceId == null || deviceId.isBlank();
+        long scanStart = observe ? System.nanoTime() : 0L;
+        // 并发写入时，实际遍历量不能用查询前后的 pointStates.size() 代替。
+        long scannedKeys = 0L;
+        long windowKeys = 0L;
         List<ChangedPoint> changedPoints = new ArrayList<>();
         for (Map.Entry<PointKey, PointState> entry : pointStates.entrySet()) {
+            scannedKeys++;
             PointKey key = entry.getKey();
             long latestRevision = entry.getValue().latestRevision();
-            if (latestRevision > sinceRevision
-                    && latestRevision <= upperRevision
-                    && (deviceId == null || deviceId.isBlank() || deviceId.equals(key.deviceId()))) {
+            if (latestRevision <= sinceRevision || latestRevision > upperRevision) {
+                continue;
+            }
+            windowKeys++;
+            if (allDevices || deviceId.equals(key.deviceId())) {
                 changedPoints.add(new ChangedPoint(key, latestRevision));
             }
         }
+        long sortStart = observe ? System.nanoTime() : 0L;
         changedPoints.sort(Comparator.comparingLong(ChangedPoint::revision)
                 .thenComparing(point -> point.key().deviceId())
                 .thenComparing(point -> point.key().pointId()));
+        long sortNanos = observe ? System.nanoTime() - sortStart : 0L;
         int end = Math.min(Math.max(limit, 0), changedPoints.size());
-        return changedPoints.subList(0, end).stream().map(ChangedPoint::key).toList();
+        List<PointKey> keys = changedPoints.subList(0, end).stream().map(ChangedPoint::key).toList();
+        if (observe) {
+            log.debug("实时增量扫描 scope={} scannedKeys={} windowKeys={} candidateKeys={} returnedKeys={} scanNanos={} sortNanos={}",
+                    allDevices ? "all" : "device", scannedKeys, windowKeys, changedPoints.size(), keys.size(),
+                    sortStart - scanStart, sortNanos);
+        }
+        return keys;
     }
 
     /**

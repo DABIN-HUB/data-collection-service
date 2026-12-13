@@ -11,8 +11,10 @@ import com.wangbin.collector.storage.repository.DataRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
+import java.sql.SQLException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +34,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AlarmHistoryService {
 
     private static final String ALARM_EVENT_TYPE_COLUMN = "alarm_event_type";
+    /** TDengine 设备告警子表尚不存在时的驱动错误码，仅用于定向读取。 */
+    private static final int TDENGINE_TABLE_NOT_FOUND = 0x2603;
 
     private final AlarmRepository alarmRepository;
     private final DataRepository dataRepository;
@@ -142,17 +146,27 @@ public class AlarmHistoryService {
         ensureSchema();
         int resolvedLimit = limit == null || limit <= 0 ? properties.getQueryDefaultLimit() : limit;
         int guardedLimit = Math.max(1, Math.min(resolvedLimit, properties.getQueryMaxLimit()));
-        List<Map<String, Object>> rows = alarmRepository.queryAlarmHistory(
-                sanitizeIdentifier(properties.getDatabase()),
-                resolveSubTableName(deviceId),
-                blankToNull(pointId),
-                blankToNull(pointCode),
-                blankToNull(level),
-                blankToNull(ruleId),
-                startTs,
-                endTs,
-                guardedLimit
-        );
+        List<Map<String, Object>> rows;
+        try {
+            rows = alarmRepository.queryAlarmHistory(
+                    sanitizeIdentifier(properties.getDatabase()),
+                    resolveSubTableName(deviceId),
+                    blankToNull(pointId),
+                    blankToNull(pointCode),
+                    blankToNull(level),
+                    blankToNull(ruleId),
+                    startTs,
+                    endTs,
+                    guardedLimit
+            );
+        } catch (DataAccessException exception) {
+            if (!(exception.getMostSpecificCause() instanceof SQLException sqlException)
+                    || sqlException.getErrorCode() != TDENGINE_TABLE_NOT_FOUND) {
+                throw exception;
+            }
+            // 子表在首次写入告警时创建。缺表时按原设备和筛选条件查询超级表，不能把读取失败当成零条。
+            return queryRecentAlarmHistory(deviceId, pointId, pointCode, level, ruleId, startTs, endTs, guardedLimit);
+        }
         rows.forEach(this::addCompatibilityKeys);
         return rows;
     }

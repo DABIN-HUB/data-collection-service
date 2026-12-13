@@ -6,7 +6,11 @@ import com.wangbin.collector.common.constant.MessageConstant;
 import com.wangbin.collector.common.domain.entity.DataPoint;
 import com.wangbin.collector.common.enums.QualityEnum;
 import com.wangbin.collector.core.processor.ProcessResult;
+import lombok.AccessLevel;
 import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
+import lombok.ToString;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -38,6 +42,21 @@ public class ReportData {
     private final Map<String, Long> propertyTs = new LinkedHashMap<>();
     private final Map<String, Map<String, Object>> propertyMetadata = new LinkedHashMap<>();
     private final Map<String, Object> events = new LinkedHashMap<>();
+
+    // 只标记本次从持久快照恢复的独占对象，不进入业务报文、配置或下次投递快照。
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    @ToString.Exclude
+    private transient boolean singleAttempt;
+
+    /** 领取发布尝试后禁止处理器内部重试，不能再切回普通直发。 */
+    public void requireSingleAttempt() {
+        singleAttempt = true;
+    }
+
+    public boolean requiresSingleAttempt() {
+        return singleAttempt;
+    }
 
     /**
      * 执行当前业务逻辑。

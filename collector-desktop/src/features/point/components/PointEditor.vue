@@ -13,8 +13,8 @@
         <el-button @click="fileInputRef?.click()">导入 CSV</el-button>
         <el-button @click="exportCsv">导出 CSV</el-button>
         <el-button :loading="realtimeLoading" @click="loadRealtime">刷新实时值</el-button>
-        <el-button :loading="pointLoading" @click="pointStore.load(deviceId, true)">刷新配置</el-button>
-        <el-button type="primary" :loading="pointSaving" @click="savePoints">保存</el-button>
+        <el-button :loading="pointLoading" :disabled="pointSaving" @click="pointStore.load(deviceId, true)">刷新配置</el-button>
+        <el-button type="primary" :loading="pointSaving" :disabled="pointLoading || !isCurrent(deviceId)" @click="savePoints">保存</el-button>
       </div>
     </div>
 
@@ -279,6 +279,7 @@ import type { ProtocolSchema } from "@/types/protocol";
 
 const props = defineProps<{
   deviceId: string;
+  isCurrent: (id: string) => boolean;
   protocol?: ProtocolSchema | null;
   protocolCode?: string;
 }>();
@@ -400,10 +401,12 @@ function currentPointRealtimeContext() {
   return buildPointRealtimeRequestContext(props.deviceId);
 }
 
+let editorActive = true;
 async function savePoints() {
+  if (!editorActive || pointLoading.value || !props.isCurrent(props.deviceId)) return;
   applyAdditionalConfigJson(false);
   applyAlarmRuleJson(false);
-  await pointStore.save(props.deviceId);
+  await pointStore.save(props.deviceId, id => editorActive && props.isCurrent(id));
 }
 
 function confirmImportPreview() {
@@ -575,13 +578,16 @@ function formatTime(value: unknown): string {
 }
 
 onMounted(async () => {
-  await pointStore.load(props.deviceId);
+  const id = props.deviceId;
+  await pointStore.load(id);
+  if (!editorActive || !props.isCurrent(id)) return;
   selectedPointId.value = points.value[0]?.pointId || "";
   syncDetailModels();
   void loadRealtime();
 });
 watch(() => props.deviceId, async (nextDeviceId) => {
   await pointStore.load(nextDeviceId);
+  if (!editorActive || !props.isCurrent(nextDeviceId)) return;
   selectedPointId.value = pointStore.getPoints(nextDeviceId)[0]?.pointId || "";
   syncDetailModels();
   void loadRealtime();
@@ -589,6 +595,7 @@ watch(() => props.deviceId, async (nextDeviceId) => {
 watch(() => [selectedPoint.value?.pointId, pointFields.value.length], () => syncDetailModels());
 
 onBeforeUnmount(() => {
+  editorActive = false;
   realtimeRequestOwner.invalidate();
   realtimeLoading.value = false;
 });

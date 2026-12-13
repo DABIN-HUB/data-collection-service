@@ -339,7 +339,7 @@ public class ConfigManager {
                 }
                 DeviceContext candidate = changes.get(id);
                 results.put(id, new DeviceConfigCommitResult(id, versions.get(id),
-                        deviceConfigVersions.getOrDefault(id, versions.get(id)),
+                        deviceConfigVersions.getOrDefault(id, 0L),
                         candidate == null ? 0 : candidate.getDataPoints().size(),
                         candidate == null ? 0L : committedRevisions.get(id), true));
             }
@@ -378,7 +378,8 @@ public class ConfigManager {
             DeviceContext candidate = entry.getValue();
             boolean runtimeOwner = ownsActiveLocalRuntime(id);
             runtimeOwners.put(id, runtimeOwner);
-            long version = runtimeOwner ? nextConfigVersion() : previousVersions.getOrDefault(id, 0L);
+            // 删除事件独占一个正版本；停止设备重建后仍无运行版本，不能沿用上次删除的令牌。
+            long version = candidate == null || runtimeOwner ? nextConfigVersion() : 0L;
             newVersions.put(id, version);
             ConfigUpdateEvent event = configChangeEvent(id, candidate == null ? ConfigUpdateType.LOCAL_DELETE : type,
                     source, previousVersions.getOrDefault(id, 0L), version,
@@ -1345,9 +1346,9 @@ public class ConfigManager {
         lock.writeLock().lock();
         try {
             DeletedConfigurationVersion deleted = deletedConfigurationVersions.get(configVersion);
-            if (deleted == null || !deviceId.equals(deleted.deviceId)
+            if (deleted == null || !deviceId.equals(deleted.deviceId) || localRecoveryRequired.contains(deviceId)
                     || deviceCache.containsKey(deviceId)
-                    || deviceConfigVersions.getOrDefault(deviceId, 0L) != configVersion) return null;
+                    || !Objects.equals(deviceConfigVersions.get(deviceId), configVersion)) return null;
             deleted.references++;
             java.util.concurrent.atomic.AtomicBoolean released = new java.util.concurrent.atomic.AtomicBoolean();
             return () -> {
@@ -1370,7 +1371,7 @@ public class ConfigManager {
             DeletedConfigurationVersion deleted = deletedConfigurationVersions.get(configVersion);
             if (deleted == null || !deviceId.equals(deleted.deviceId)) return;
             if (--deleted.references == 0) {
-                deletedConfigurationVersions.remove(configVersion);
+                deletedConfigurationVersions.remove(configVersion, deleted);
                 if (!deviceCache.containsKey(deviceId)) deviceConfigVersions.remove(deviceId, configVersion);
             }
         } finally {
@@ -3120,6 +3121,10 @@ public class ConfigManager {
                 if (previous != null && ownsActiveLocalRuntime(deviceId)) {
                     localConfigurationRevisions.put(deviceId, stored.deviceRevision());
                     localRecoveryRequired.remove(deviceId);
+                } else if (deletedConfigurationVersions.containsKey(version)) {
+                    // 远端同 ID 重建也可能没有运行投影；仅撤销旧墓碑的当前资格，引用仍由原消费者释放。
+                    deviceConfigVersions.remove(deviceId, version);
+                    version = 0L;
                 }
                 // 重启失败可能已释放旧代次；仅发布目标事件，由生命周期核对运行意图并按需安装。
                 events.add(configChangeEvent(deviceId, ConfigUpdateType.ALL, "remote-sync", version, version, false));
@@ -3145,7 +3150,7 @@ public class ConfigManager {
         publishConfigurationEvents(events, true);
     }
 
-    /** 在现有删除版本读锁内检查远端应用归属和持久配置，避免误清理已重建但尚未 START 的设备。 */
+    /** 在设备锁和配置读锁外确认持久缺失；进入生命周期后仍须复核来源、应用尝试和删除版本。 */
     public boolean isCommittedRemoteRemovalCurrent(ConfigUpdateEvent event) {
         if (!configSyncService.isCurrentApplicationAttempt(event)) return false;
         boolean absent = configSyncService.readAuthority(remote -> {
@@ -3153,6 +3158,17 @@ public class ConfigManager {
             return localConfigurationPersistence.readCurrentDevice(remote, event.getDeviceId(), CurrentDetail.DEVICE).isEmpty();
         });
         return absent && configSyncService.isCurrentApplicationAttempt(event);
+    }
+
+    /** 删除版本读锁内只重新核对内存中的已提交来源和应用身份，不等待 SQLite。 */
+    public boolean isRemoteRemovalAttemptCurrent(ConfigUpdateEvent event) {
+        if (!configSyncService.isCurrentApplicationAttempt(event)) return false;
+        return configSyncService.readAuthority(remote -> {
+            if (remote == null || remote.committing()) throw localConfigurationUnavailable(event.getDeviceId());
+            return remote.authority() != null && remote.authority().sourceRevision() == event.getSourceRevision()
+                    && !remote.authority().deviceRevisions().containsKey(event.getDeviceId())
+                    && configSyncService.isCurrentApplicationAttempt(event);
+        });
     }
 
 }

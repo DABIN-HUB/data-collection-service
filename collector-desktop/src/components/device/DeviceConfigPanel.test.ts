@@ -55,10 +55,13 @@ afterEach(() => {
 });
 async function settle() { await nextTick(); await new Promise(resolve => setTimeout(resolve, 0)); await nextTick(); }
 
-async function mountPanel() {
+async function mountPanel(ownership: { isCurrent?: (id: string) => boolean } = { isCurrent: id => id === "dev" }) {
   host = document.createElement("div");
   document.body.append(host);
-  app = createApp(DeviceConfigPanel, { device: { normalizedId: "dev", displayName: "设备", protocolType: "MODBUS_TCP" } });
+  app = createApp(DeviceConfigPanel, {
+    device: { normalizedId: "dev", deviceId: "dev", displayName: "设备", protocolType: "MODBUS_TCP" },
+    ...ownership
+  });
   app.config.warnHandler = () => {};
   const stub = defineComponent({ setup: (_, { slots }) => () => h("div", slots.default?.()) });
   for (const name of ["el-button", "el-alert", "el-tag", "el-table", "el-pagination", "el-dialog", "el-empty"]) app.component(name, stub);
@@ -70,6 +73,67 @@ async function mountPanel() {
 }
 
 describe("DeviceConfigPanel 持久修订", () => {
+  it.each([
+    { reason: "未提供目标核验", ownership: {} },
+    { reason: "当前目标是其他设备", ownership: { isCurrent: (id: string) => id === "other" } }
+  ])("$reason 时，已加载的配置包也不能授权保存", async ({ ownership }) => {
+    mocks.protocol.mockResolvedValue({ protocol: "MODBUS_TCP", connectionFields: [{ name: "host", type: "string" }] });
+    mocks.bundle.mockResolvedValue({ configVersion: 4, device: { deviceId: "dev" }, connection: { host: "old" }, points: [] });
+    mocks.realtime.mockResolvedValue([]);
+    mocks.validate.mockResolvedValue({ valid: true });
+    const state = await mountPanel(ownership);
+    expect(state.protocolModel.host).toBe("old");
+    state.protocolModel.host = "draft";
+    await state.saveProtocolConfig();
+    expect(mocks.validate).not.toHaveBeenCalled();
+    expect(mocks.commit).not.toHaveBeenCalled();
+    expect(state.protocolModel.host).toBe("draft");
+  });
+
+  it("设备 ID 未变但校验期间失去目标授权，不发出提交", async () => {
+    let currentId = "dev";
+    mocks.protocol.mockResolvedValue({ protocol: "MODBUS_TCP", connectionFields: [] });
+    mocks.bundle.mockResolvedValue({ configVersion: 4, device: { deviceId: "dev" }, connection: {}, points: [] });
+    mocks.realtime.mockResolvedValue([]);
+    mocks.validate.mockResolvedValue({ valid: true });
+    const state = await mountPanel({ isCurrent: id => id === currentId });
+    const saving = state.saveProtocolConfig();
+    expect(mocks.validate).toHaveBeenCalledWith("dev", expect.objectContaining({ baseVersion: 4 }));
+    currentId = "other";
+    await saving;
+    expect(mocks.commit).not.toHaveBeenCalled();
+    expect(state.protocolError).toContain("操作目标已变化");
+  });
+
+  it("新会话已读取 v9 后，迟到的 v2 回执不能覆盖新配置和草稿", async () => {
+    mocks.protocol.mockResolvedValue({ protocol: "MODBUS_TCP", connectionFields: [{ name: "host", type: "string" }] });
+    mocks.bundle.mockResolvedValueOnce({ configVersion: 1, persistedRevision: 0, device: { deviceId: "dev" }, connection: { host: "old" }, points: [] })
+      .mockResolvedValueOnce({ configVersion: 9, persistedRevision: 8, device: { deviceId: "dev" }, connection: { host: "new" }, points: [] });
+    mocks.realtime.mockResolvedValue([]);
+    mocks.validate.mockResolvedValue({ valid: true });
+    let complete!: () => void;
+    mocks.commit.mockImplementationOnce(() => new Promise(resolve => {
+      complete = () => resolve({ deviceId: "dev", configVersion: 2, persistedRevision: 1 });
+    }));
+    const state = await mountPanel();
+    state.protocolModel.host = "submitted";
+    const saving = state.saveProtocolConfig();
+    await settle();
+    expect(mocks.commit).toHaveBeenCalledWith("dev", expect.objectContaining({ baseVersion: 1, baseRevision: 0 }));
+
+    // 此处隔离存储层写锁，直接验证面板对已生效重读的保护。
+    await state.loadProtocolConfig(true);
+    expect(state.protocolModel.host).toBe("new");
+    expect(state.configBundle).toMatchObject({ configVersion: 9, persistedRevision: 8 });
+    state.protocolModel.host = "new-draft";
+    complete();
+    await saving;
+    expect(state.configBundle).toMatchObject({ configVersion: 9, persistedRevision: 8 });
+    expect(state.protocolModel.host).toBe("new-draft");
+    expect(state.protocolError).toBe("");
+    expect(mocks.commit).toHaveBeenCalledTimes(1);
+  });
+
   it("503 UNKNOWN 保留草稿并禁止再次提交，显式重新加载后恢复权威版本", async () => {
     mocks.protocol.mockResolvedValue({ protocol: "MODBUS_TCP", connectionFields: [{ name: "host", type: "string" }] });
     mocks.bundle.mockResolvedValueOnce({ configVersion: 4, persistedRevision: 0, device: { deviceId: "dev" }, connection: { host: "old" }, points: [] });

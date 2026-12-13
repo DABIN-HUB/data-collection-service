@@ -74,11 +74,11 @@ public final class SqlitePersistenceRuntime implements AutoCloseable {
             hikari.setInitializationFailTimeout(connectionTimeoutMs);
             hikari.setAutoCommit(true);
             dataSource = new HikariDataSource(hikari);
-            // Hikari may schedule the minimum-idle fill asynchronously. Borrow and return one
-            // connection before exposing the runtime so close() cannot race that first physical
-            // SQLite connection creation on Windows.
+            // Hikari 可能异步补足最小空闲连接数。对外提供运行实例前先借还一次连接，
+            // 防止 Windows 上关闭连接池与首次创建 SQLite 物理连接
+            // 并发执行。
             try (var connection = dataSource.getConnection()) {
-                // The physical connection has passed SqliteDatabase's PRAGMA and file checks.
+                // 物理连接已通过 SqliteDatabase 的 PRAGMA 和文件检查。
             }
 
             Environment environment = new Environment("wangbin-sqlite",

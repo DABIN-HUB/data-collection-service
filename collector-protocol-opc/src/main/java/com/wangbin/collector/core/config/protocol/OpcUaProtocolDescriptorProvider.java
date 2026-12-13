@@ -22,9 +22,12 @@ public class OpcUaProtocolDescriptorProvider implements ProtocolDescriptorProvid
      */
     @Override
     public void register(ProtocolDescriptorRegistry registry) {
-        registry.registerPrimary(new ProtocolBatchPolicy(100, 200, 100, 50), registry.descriptor("OPC_UA", "OPC UA",
+        LegacyProtocolAlias standard = LegacyProtocolAlias.OPCUA;
+        LegacyProtocolAlias plc4x = LegacyProtocolAlias.OPCUA_PLC4X;
+        LegacyProtocolAlias milo = LegacyProtocolAlias.OPCUA_MILO;
+        registry.registerPrimary(new ProtocolBatchPolicy(100, 200, 100, 50), registry.descriptor(standard.primaryCode(), "OPC UA",
                 "基于 Eclipse Milo 的 OPC UA 统一架构采集器，直接使用标准 NodeId 读取 ProtoForge/OPC UA 服务。",
-                List.of("OPCUA"), OpcUaCollector.class, "OPC_UA_MILO", 4840, ProtocolAddressingMode.SYMBOLIC,
+                List.of(standard.alias()), OpcUaCollector.class, "OPC_UA_MILO", 4840, ProtocolAddressingMode.SYMBOLIC,
                 ProtocolCapabilityState.SUPPORTED,
                 ProtocolCapabilityState.SUPPORTED,
                 ProtocolCapabilityState.RUNTIME_DEPENDENT,
@@ -32,9 +35,9 @@ public class OpcUaProtocolDescriptorProvider implements ProtocolDescriptorProvid
                 List.of("ns=2;s=Channel1.Device1.Tag1", "ns=3;i=1001"),
                 opcUaMiloFields(registry))
                 .withDriverPrimarySchema("OPC UA 驱动数据类型", opcUaDriverDataTypes(), opcUaPointFields(registry)));
-        registry.registerPrimary(new ProtocolBatchPolicy(100, 200, 100, 50), registry.descriptor("OPC_UA_PLC4X", "OPC UA（PLC4X 别名）",
+        registry.registerPrimary(new ProtocolBatchPolicy(100, 200, 100, 50), registry.descriptor(plc4x.primaryCode(), "OPC UA（PLC4X 别名）",
                 "保留的 PLC4X OPC UA 采集器历史别名，用于兼容旧配置。",
-                List.of("OPCUA_PLC4X"), Plc4xOpcUaCollector.class, "OPC_UA_PLC4X", 4840, ProtocolAddressingMode.SYMBOLIC,
+                List.of(plc4x.alias()), Plc4xOpcUaCollector.class, "OPC_UA_PLC4X", 4840, ProtocolAddressingMode.SYMBOLIC,
                 ProtocolCapabilityState.SUPPORTED,
                 ProtocolCapabilityState.SUPPORTED,
                 ProtocolCapabilityState.RUNTIME_DEPENDENT,
@@ -42,9 +45,9 @@ public class OpcUaProtocolDescriptorProvider implements ProtocolDescriptorProvid
                 List.of("ns=2;s=Channel1.Device1.Tag1", "ns=3;i=1001;REAL"),
                 opcUaFields(registry))
                 .withDriverPrimarySchema("OPC UA 驱动数据类型", opcUaDriverDataTypes(), opcUaPointFields(registry)));
-        registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("OPC_UA_MILO", "OPC UA（Milo 实验驱动）",
+        registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor(milo.primaryCode(), "OPC UA（Milo 实验驱动）",
                 "使用 Eclipse Milo 的独立 OPC UA 客户端，需要完成实服契约测试后再用于生产。",
-                List.of("OPCUA_MILO"), OpcUaCollector.class, "OPC_UA_MILO", 4840, ProtocolAddressingMode.SYMBOLIC,
+                List.of(milo.alias()), OpcUaCollector.class, "OPC_UA_MILO", 4840, ProtocolAddressingMode.SYMBOLIC,
                 ProtocolCapabilityState.EXPERIMENTAL,
                 ProtocolCapabilityState.SUPPORTED,
                 ProtocolCapabilityState.RUNTIME_DEPENDENT,

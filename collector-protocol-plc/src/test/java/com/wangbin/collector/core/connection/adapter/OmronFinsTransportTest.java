@@ -720,7 +720,7 @@ class OmronFinsTransportTest {
 
     @Test
     void autoTimeoutDoesNotSwitchToTcp() throws Exception {
-        // Windows may allocate an ephemeral TCP port already owned by an unrelated UDP socket.
+        // Windows 分配的临时 TCP 端口可能已由无关的 UDP 套接字占用。
         for (int attempt = 0; attempt < 8; attempt++) {
             try (ServerSocket tcp = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
                 UdpPeer peer;

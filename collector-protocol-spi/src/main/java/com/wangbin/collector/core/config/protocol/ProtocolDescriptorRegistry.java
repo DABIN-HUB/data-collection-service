@@ -55,7 +55,7 @@ public class ProtocolDescriptorRegistry {
         if (protocol == null || protocol.isBlank()) {
             return null;
         }
-        String normalized = normalize(protocol);
+        String normalized = normalizeCode(protocol);
         if (descriptors.containsKey(normalized)) {
             return normalized;
         }
@@ -105,16 +105,18 @@ public class ProtocolDescriptorRegistry {
     }
 
     public String applyConnectionDefaults(String protocol, DeviceConnection cfg) {
-        ProtocolDescriptor descriptor = resolve(protocol);
-        String canonical = descriptor != null ? descriptor.connectionType() : normalize(protocol);
-        AliasDescriptor alias = aliases.get(normalize(protocol));
+        String key = normalizeCode(protocol);
+        ProtocolDescriptor descriptor = resolve(key);
+        if (descriptor == null) {
+            // 独立连接类型由连接工厂的 Provider 索引判定，不把它注册成协议。
+            return key;
+        }
+        AliasDescriptor alias = aliases.get(key);
         if (alias != null && alias.customizer() != null) {
             alias.customizer().accept(cfg);
         }
-        if (descriptor != null) {
-            applyDefaultPort(cfg, descriptor.defaultPort());
-        }
-        return canonical;
+        applyDefaultPort(cfg, descriptor.defaultPort());
+        return descriptor.connectionType();
     }
 
     public ProtocolSchema toSchema(String protocol) {
@@ -170,12 +172,14 @@ public class ProtocolDescriptorRegistry {
         }
         List<ProtocolDescriptorProvider> orderedProviders = new java.util.ArrayList<>(providers);
         AnnotationAwareOrderComparator.sort(orderedProviders);
+        int registration = 0;
         for (ProtocolDescriptorProvider provider : orderedProviders) {
             if (provider == null) {
                 continue;
             }
             String previous = currentProviderName;
-            currentProviderName = provider.getClass().getName();
+            // 同一实现类的不同 Bean 也不能互相接管别名默认值。
+            currentProviderName = provider.getClass().getName() + "#" + (++registration);
             try {
                 provider.register(this);
             } finally {
@@ -231,6 +235,12 @@ public class ProtocolDescriptorRegistry {
         if (!descriptors.containsKey(normalizedPrimary)) {
             throw new IllegalStateException("Alias " + normalizedAlias + " references unknown primary code "
                     + normalizedPrimary + ", provider=" + currentProviderName);
+        }
+        String primaryOwner = descriptorOwners.get(normalizedPrimary);
+        if (!currentProviderName.equals(primaryOwner)) {
+            throw new IllegalStateException("协议别名不能由其他 Provider 声明或追加默认值: " + normalizedAlias
+                    + ", primary=" + normalizedPrimary + ", provider=" + currentProviderName
+                    + ", primaryProvider=" + primaryOwner);
         }
         if (normalizedAlias.equals(normalizedPrimary)) {
             return;
@@ -400,14 +410,15 @@ public class ProtocolDescriptorRegistry {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(name + " must not be blank, provider=" + currentProviderName);
         }
-        return normalize(value);
+        return normalizeCode(value);
     }
 
-    private String normalize(String protocol) {
-        if (protocol == null) {
+    /** 仅统一键的大小写和连字符；不解析别名，不在协议编码与连接类型之间转换。 */
+    public static String normalizeCode(String code) {
+        if (code == null) {
             return "";
         }
-        return protocol.trim().toUpperCase(Locale.ROOT).replace("-", "_");
+        return code.trim().toUpperCase(Locale.ROOT).replace('-', '_');
     }
 
     private record AliasDescriptor(String primaryCode,

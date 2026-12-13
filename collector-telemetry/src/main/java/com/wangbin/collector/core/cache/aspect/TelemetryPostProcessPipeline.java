@@ -2,6 +2,7 @@ package com.wangbin.collector.core.cache.aspect;
 
 import com.wangbin.collector.common.logging.RateLimitedLogReporter;
 import com.wangbin.collector.core.cache.config.TelemetryExecutorNames;
+import com.wangbin.collector.core.collector.scheduler.CollectionProcessingReason;
 import com.wangbin.collector.core.config.manager.ConfigManager;
 import com.wangbin.collector.core.processor.ProcessResultMetadataKeys;
 import lombok.extern.slf4j.Slf4j;
@@ -33,6 +34,13 @@ import java.util.concurrent.atomic.LongAdder;
 public class TelemetryPostProcessPipeline {
 
     private static final int LATENCY_SAMPLE_LIMIT = 20_000;
+
+    /** 仅标识已核对身份后被采样时间门拒绝的点，不代表其他提交许可失效。 */
+    static final class StaleSampleException extends CancellationException {
+        StaleSampleException(String message) {
+            super(message);
+        }
+    }
 
     private ConfigManager configManager;
     private AcquisitionRuntimeTracker acquisitionRuntimeTracker;
@@ -185,7 +193,7 @@ public class TelemetryPostProcessPipeline {
         if (stage.type() == TelemetryStageType.CACHE && acquisitionRuntimeTracker != null
                 && context.sampleAt() > 0L && !acquisitionRuntimeTracker.acceptsSample(
                 context.deviceId(), context.generation(), context.point(), context.sampleAt())) {
-            throw new CancellationException("旧样本不能覆盖更新事实");
+            throw new StaleSampleException("样本时间早于已提交的点位事实");
         }
         // 已在 guard/config/receipt/point 门内；源许可必须覆盖 CACHE 的最终写入而非仅入口预检。
         if (!context.processResult().commitIfSourceCurrent(action)) {
@@ -214,9 +222,6 @@ public class TelemetryPostProcessPipeline {
                     completion.complete(committed && context.validValue());
                 } catch (Exception exception) {
                     if (exception instanceof CancellationException) {
-                        if (context.receipt() != null && "旧样本不能覆盖更新事实".equals(exception.getMessage())) {
-                            context.receipt().complete(context.point().getPointId(), false, "STALE_SAMPLE", context.sampleAt());
-                        }
                         log.debug("跳过失效遥测阶段，阶段={}，设备={}，点位={}，原因={}",
                                 stage.name(), context.deviceId(), context.point().getPointId(), exception.getMessage());
                     } else {
@@ -253,7 +258,7 @@ public class TelemetryPostProcessPipeline {
         try {
             commitStage(stage, context, () -> {
                 acquisitionRuntimeTracker.recordPointFailure(context.deviceId(), context.generation(),
-                        context.point().getPointId(), "PROCESS_ERROR", context.sampleAt());
+                        context.point().getPointId(), CollectionProcessingReason.PROCESS_ERROR.legacyCode(), context.sampleAt());
             });
         } catch (CancellationException cancelled) {
             log.debug("旧配置或旧样本的核心失败不覆盖当前事实，设备={}，点位={}",

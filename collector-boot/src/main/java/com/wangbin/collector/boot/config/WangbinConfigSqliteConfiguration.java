@@ -73,9 +73,9 @@ public class WangbinConfigSqliteConfiguration {
     }
 
     /**
-     * Exposing the independent SQLite factory means MyBatis auto-configuration can no longer
-     * infer the TDengine factory when both data sources exist. Recreate that original binding
-     * explicitly instead of allowing storage mappers to bind to SQLite or disappear.
+     * 暴露独立的 SQLite 会话工厂后，双数据源下 MyBatis 自动配置
+     * 无法再推断 TDengine 的会话工厂。显式恢复原有绑定，
+     * 避免存储映射器误连 SQLite 或未被注册。
      */
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnProperty(prefix = "telemetry.tdengine", name = "enabled", havingValue = "true")

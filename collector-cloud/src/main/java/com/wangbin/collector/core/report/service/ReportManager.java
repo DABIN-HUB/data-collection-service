@@ -83,10 +83,15 @@ public class ReportManager {
         }
     }
 
-    /**
-     * 执行当前业务逻辑。
-     */
+    private enum DeliveryMode { DIRECT, OUTBOX_ATTEMPT }
+
+    private static DeliveryMode deliveryMode(ReportData data) {
+        return data != null && data.requiresSingleAttempt() ? DeliveryMode.OUTBOX_ATTEMPT : DeliveryMode.DIRECT;
+    }
+
+    /** 保留统一提交入口，在跨线程前冻结本次策略，不改变共享配置或处理器状态。 */
     public CompletableFuture<ReportResult> reportAsync(ReportData data, ReportConfig config) {
+        DeliveryMode mode = deliveryMode(data);
         if (!reportProperties.isEnabled()) {
             return CompletableFuture.completedFuture(disabledResult(data, config));
         }
@@ -94,7 +99,7 @@ public class ReportManager {
         try {
             reportExecutor.execute(() -> {
                 try {
-                    future.complete(report(data, config));
+                    future.complete(report(data, config, mode));
                 } catch (Exception e) {
                     future.completeExceptionally(e);
                 }
@@ -121,6 +126,10 @@ public class ReportManager {
      * 执行当前业务逻辑。
      */
     public ReportResult report(ReportData data, ReportConfig config) {
+        return report(data, config, deliveryMode(data));
+    }
+
+    private ReportResult report(ReportData data, ReportConfig config, DeliveryMode mode) {
         if (!reportProperties.isEnabled()) {
             return disabledResult(data, config);
         }
@@ -144,8 +153,11 @@ public class ReportManager {
                         "未找到协议处理器: " + config.getProtocol(), config.getTargetId());
             }
 
-            return handler.report(data, config);
-
+            return mode == DeliveryMode.OUTBOX_ATTEMPT
+                    ? handler.reportOnce(data, config) : handler.report(data, config);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return ReportResult.error(data.getPointCode(), "上报已中断", config.getTargetId());
         } catch (Exception e) {
             log.error("上报失败: {} -> {}", data.getPointCode(), config.getTargetId(), e);
             return ReportResult.error(data.getPointCode(),

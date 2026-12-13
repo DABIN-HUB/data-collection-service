@@ -171,7 +171,7 @@ public class Iec104ConnectionAdapter extends AbstractConnectionAdapter<Connectio
                 return value;
             }
         } catch (NumberFormatException ignored) {
-            // Fall through to the explicit configuration error below.
+            // 继续向下执行，统一抛出明确的配置错误。
         }
         throw new IllegalArgumentException("IEC104 " + key + " must be between 1 and " + maximum);
     }

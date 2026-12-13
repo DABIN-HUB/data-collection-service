@@ -15,6 +15,7 @@ import type {
   DeviceConnection,
   DeviceConnectionConfigResponse,
   DeviceIdResponse,
+  LocalDeleteReceipt,
   LocalDeviceConfigRequest,
   LocalDeviceConfigResponse
 } from "@/types/config";
@@ -29,8 +30,17 @@ export function getConfigDevices(): Promise<ConfigDeviceListResponse> {
   return requestApiData<ConfigDeviceListResponse>({ url: "/api/config/devices", method: "GET" });
 }
 
+// 保存可能返回仅含对账信息的回执，不能把缺少成功标志的响应当成已保存。
+async function saveLocalConfig(url: string, method: "POST" | "PUT", data: LocalDeviceConfigRequest): Promise<LocalDeviceConfigResponse> {
+  const result = await requestEnvelope<LocalDeviceConfigResponse>({ url, method, data });
+  if (!result?.data || result.success === false || (result.status !== "success" && result.success !== true)) {
+    throw new Error("本地保存回执未确认，请回读配置核对");
+  }
+  return result.data;
+}
+
 export function createLocalDevice(payload: LocalDeviceConfigRequest): Promise<LocalDeviceConfigResponse> {
-  return requestApiData<LocalDeviceConfigResponse>({ url: "/api/config/local/devices", method: "POST", data: payload });
+  return saveLocalConfig("/api/config/local/devices", "POST", payload);
 }
 
 export function getLocalDevice(deviceId: string): Promise<LocalDeviceConfigResponse> {
@@ -38,11 +48,31 @@ export function getLocalDevice(deviceId: string): Promise<LocalDeviceConfigRespo
 }
 
 export function updateLocalDevice(deviceId: string, payload: LocalDeviceConfigRequest): Promise<LocalDeviceConfigResponse> {
-  return requestApiData<LocalDeviceConfigResponse>({ url: `/api/config/local/device/${encodeURIComponent(deviceId)}`, method: "PUT", data: payload });
+  return saveLocalConfig(`/api/config/local/device/${encodeURIComponent(deviceId)}`, "PUT", payload);
 }
 
-export function deleteLocalDevice(deviceId: string): Promise<DeviceIdResponse> {
-  return requestApiData<DeviceIdResponse>({ url: `/api/config/local/device/${encodeURIComponent(deviceId)}`, method: "DELETE" });
+export async function deleteLocalDevice(deviceId: string, baseRevision?: number): Promise<LocalDeleteReceipt> {
+  // 旧调用方缺少修订时在请求发出前拒绝，不能降级为只按 ID 删除。
+  if (!deviceId || deviceId !== deviceId.trim() || baseRevision == null || !Number.isSafeInteger(baseRevision) || baseRevision < 0) {
+    throw new Error("请先读取并确认本地设备及持久修订");
+  }
+  const receipt = await requestEnvelope<LocalDeleteReceipt>({
+    url: `/api/config/local/device/${encodeURIComponent(deviceId)}`,
+    method: "DELETE",
+    params: { baseRevision }
+  });
+  const data = receipt?.data;
+  if (!data || receipt.success === false || (receipt.status !== "success" && receipt.success !== true)) {
+    throw new Error("删除回执不完整，请回读本地配置");
+  }
+  if (data.committed === true) {
+    if (Array.isArray(data.deviceIds) && data.deviceIds.length === 1 && data.deviceIds[0] === deviceId
+      && (data.deviceId == null || data.deviceId === deviceId)) return data;
+  } else if (data.committed === undefined && !data.reloadRequired && data.deviceId === deviceId
+    && data.configSource === "local" && data.temporaryConfig === true) {
+    return data;
+  }
+  throw new Error("无法核实删除回执，请回读本地配置");
 }
 
 export function getDeviceConfig(deviceId: string): Promise<DeviceConfigDetailResponse> {

@@ -361,7 +361,7 @@ public class HttpConnectionAdapter extends AbstractConnectionAdapter<HttpClient>
             default: throw new IllegalArgumentException("HTTP unsupported method");
         }
 
-        // A dynamically acquired token overrides configured credentials after authentication.
+        // 认证成功后，动态取得的令牌优先于配置中的凭据。
         boolean dynamicAuth = customHeaders.keySet().stream().anyMatch(k -> "Authorization".equalsIgnoreCase(k));
         if (!dynamicAuth && config.getUsername() != null && !config.getUsername().isBlank()
                 && config.getPassword() != null && !config.getPassword().isBlank()) {

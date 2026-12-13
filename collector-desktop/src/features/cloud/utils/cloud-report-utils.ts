@@ -1,4 +1,28 @@
+import type { CloudReportResultPage } from "@/types/cloud";
 import type { CloudReportMetricsResponse } from "@/types/monitor";
+
+/** 归档统计只使用本轮可信证据；补写和缺口是独立的全局读数。 */
+export function historyCounts(page: CloudReportResultPage | null) {
+  const success = page?.readStatus === "SUCCESS" && Array.isArray(page.items);
+  const hasDiagnostics = success || page?.readStatus === "UNAVAILABLE";
+  const pendingCount = hasDiagnostics ? validCount(page?.pendingCount) : null;
+  const missingCount = hasDiagnostics ? validCount(page?.missingCount) : null;
+  const total = validCount(page?.total);
+  const ackCount = validCount(page?.ackCount);
+  const reliable = success && pendingCount === 0 && missingCount === 0
+    && total !== null && total >= page.items.length && ackCount !== null && ackCount <= total;
+  return {
+    pendingCount, missingCount,
+    hasGaps: (pendingCount !== null && pendingCount > 0) || (missingCount !== null && missingCount > 0),
+    total: reliable ? total : null,
+    ackCount: reliable ? ackCount : null,
+    complete: reliable && page?.complete === true
+  };
+}
+
+function validCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
 
 export interface CloudMetricRow {
   label: string;
@@ -6,11 +30,11 @@ export interface CloudMetricRow {
 }
 
 export interface ReportSummary {
-  pending: number;
-  pendingAck: number;
-  isolated: number;
-  processors: number;
-  riskLevel: "LOW" | "MEDIUM" | "HIGH";
+  pending: number | null;
+  pendingAck: number | null;
+  isolated: number | null;
+  processors: number | null;
+  riskLevel: "LOW" | "MEDIUM" | "HIGH" | "UNKNOWN";
 }
 
 export type CloudOperationalStatus = "DISABLED" | "READY" | "DEGRADED" | "UNAVAILABLE";
@@ -54,11 +78,13 @@ export function summarizeReportMetrics(report: CloudReportMetricsResponse | null
   const record = asRecord(report);
   const outbox = asRecord(record.outbox);
   const ackRuntime = asRecord(record.ackRuntime);
-  const pending = toNumber(outbox.pendingCount ?? outbox.pending ?? record.pendingCount);
-  const pendingAck = toNumber(outbox.pendingAckCount ?? ackRuntime.pendingCount ?? record.pendingAckCount);
-  const isolated = toNumber(outbox.isolatedCount ?? record.isolatedCount);
-  const processors = Array.isArray(record.processors) ? record.processors.length : toNumber(record.processorCount);
-  const riskLevel = isolated > 0 || pendingAck > 100 ? "HIGH" : pending > 0 || pendingAck > 0 ? "MEDIUM" : "LOW";
+  const pending = validCount(outbox.pendingCount ?? outbox.pending ?? record.pendingCount);
+  const pendingAck = validCount(outbox.pendingAckCount ?? ackRuntime.pendingCount ?? record.pendingAckCount);
+  const isolated = validCount(outbox.isolatedCount ?? record.isolatedCount);
+  const processors = Array.isArray(record.processors) ? record.processors.length : validCount(record.processorCount);
+  const riskLevel = (isolated !== null && isolated > 0) || (pendingAck !== null && pendingAck > 100) ? "HIGH"
+    : (pending !== null && pending > 0) || (pendingAck !== null && pendingAck > 0) ? "MEDIUM"
+      : pending === null || pendingAck === null || isolated === null ? "UNKNOWN" : "LOW";
   return { pending, pendingAck, isolated, processors, riskLevel };
 }
 
@@ -109,7 +135,7 @@ export function classifyCloudOperationalState(
     };
   }
   const summary = summarizeReportMetrics(report);
-  if (["WARN", "WARNING", "DEGRADED", "ERROR", "FAILED", "DOWN"].includes(explicitStatus) || summary.riskLevel !== "LOW" || buildCloudRisks(report).some((risk) => risk !== "未发现已知上报风险")) {
+  if (["WARN", "WARNING", "DEGRADED", "ERROR", "FAILED", "DOWN"].includes(explicitStatus) || ["HIGH", "MEDIUM"].includes(summary.riskLevel) || buildCloudRisks(report).some((risk) => risk !== "未发现已知上报风险")) {
     return {
       status: "DEGRADED",
       text: "链路降级",
@@ -128,12 +154,11 @@ export function classifyCloudOperationalState(
 export function buildCloudSummaryCards(report: CloudReportMetricsResponse | null | undefined): CloudMetricRow[] {
   const record = asRecord(report);
   const outbox = asRecord(record.outbox);
-  const executor = asRecord(record.executor);
   const ackRuntime = asRecord(record.ackRuntime);
   return [
-    { label: "待发送", value: String(valueOf(outbox, ["pendingCount"], valueOf(executor, ["queueSize"], "-"))) },
-    { label: "待 ACK", value: String(valueOf(outbox, ["pendingAckCount"], valueOf(ackRuntime, ["pendingCount"], "-"))) },
-    { label: "隔离消息", value: String(valueOf(outbox, ["isolatedCount"], "-")) }
+    { label: "待发送", value: String(validCount(outbox.pendingCount) ?? "-") },
+    { label: "待 ACK", value: String(validCount(outbox.pendingAckCount ?? ackRuntime.pendingCount) ?? "-") },
+    { label: "隔离消息", value: String(validCount(outbox.isolatedCount) ?? "-") }
   ];
 }
 
@@ -147,7 +172,7 @@ export function buildCloudStrategyRows(report: CloudReportMetricsResponse | null
     { label: "总开关", value: record.enabled ? "已启用" : "未启用" },
     { label: "上报模式", value: String(valueOf(record, ["mode"], "-")) },
     { label: "云服务商", value: String(valueOf(record, ["cloudProvider", "provider"], "-")) },
-    { label: "可上报点位", value: `${valueOf(configured, ["reportablePointCount"], 0)} / ${valueOf(configured, ["pointCount"], 0)}` },
+    { label: "可上报点位", value: `${validCount(configured.reportablePointCount) ?? "未知"} / ${validCount(configured.pointCount) ?? "未知"}` },
     { label: "批量聚合", value: batch.enabled ? `最多 ${valueOf(batch, ["maxPropertiesPerPack"], "-")} 属性` : "未启用" },
     { label: "ACK 提交点", value: String(valueOf(ack, ["commitOn"], "-")) },
     { label: "ACK 超时", value: valueOf(ack, ["timeoutMs"], null) === null ? "-" : `${valueOf(ack, ["timeoutMs"], "-")} ms` },
@@ -157,16 +182,12 @@ export function buildCloudStrategyRows(report: CloudReportMetricsResponse | null
 
 export function buildCloudOperationalRows(report: CloudReportMetricsResponse | null | undefined): CloudMetricRow[] {
   const record = asRecord(report);
-  const outbox = asRecord(record.outbox);
   const ack = asRecord(record.ack);
   const ackRuntime = asRecord(record.ackRuntime);
-  const executor = asRecord(record.executor);
   return [
-    { label: "待发送", value: String(valueOf(outbox, ["pendingCount"], valueOf(executor, ["queueSize"], "-"))) },
-    { label: "待 ACK", value: String(valueOf(outbox, ["pendingAckCount"], valueOf(ackRuntime, ["pendingCount"], "-"))) },
-    { label: "隔离消息", value: String(valueOf(outbox, ["isolatedCount"], "-")) },
-    { label: "ACK 成功", value: String(valueOf(ackRuntime, ["successCount"], "-")) },
-    { label: "ACK 失败", value: String(valueOf(ackRuntime, ["failureCount"], "-")) },
+    ...buildCloudSummaryCards(report),
+    { label: "ACK 成功", value: String(validCount(ackRuntime.successCount) ?? "-") },
+    { label: "ACK 失败", value: String(validCount(ackRuntime.failureCount) ?? "-") },
     { label: "ACK 提交点", value: String(valueOf(ack, ["commitOn"], "-")) },
     { label: "ACK 超时", value: valueOf(ack, ["timeoutMs"], null) === null ? "-" : `${valueOf(ack, ["timeoutMs"], "-")} ms` }
   ];
@@ -189,9 +210,4 @@ function valueOf(value: unknown, keys: string[], fallback: unknown): unknown {
     }
   }
   return fallback;
-}
-
-function toNumber(value: unknown): number {
-  const numberValue = Number(value);
-  return Number.isFinite(numberValue) ? numberValue : 0;
 }

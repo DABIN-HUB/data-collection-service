@@ -161,6 +161,14 @@ export interface LocalDeviceConfigResponse {
   [key: string]: unknown;
 }
 
+/** 普通删除返回设备身份；异常提交回执只有对账信息，不应推断为普通成功。 */
+export interface LocalDeleteReceipt extends DeviceIdResponse {
+  committed?: boolean | "UNKNOWN";
+  reconciled?: boolean;
+  reloadRequired?: boolean;
+  deviceIds?: string[];
+}
+
 export interface DeviceIdResponse {
   deviceId?: string;
   configSource?: string;

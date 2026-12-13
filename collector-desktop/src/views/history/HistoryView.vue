@@ -4,13 +4,14 @@
       <div>
         <div class="history-title-line">
           <h1>历史趋势</h1>
+          <button v-if="fromRealtime" type="button" class="history-button" @click="router.back()">返回实时数据</button>
         </div>
       </div>
       <div class="history-heading-meta">
         <span>已加载结果</span>
         <span class="history-heading-count">{{ historyPresentation.recordCount }} 条</span>
         <span aria-hidden="true">·</span>
-        <span>对比 {{ loadedComparePointRefs.length }} 个点位</span>
+        <span>对比成功 {{ loadedHistoryContext ? successfulCompareRefs.length : '—' }} 个点位</span>
         <span class="history-badge" :class="{ 'is-warning': Boolean(historyError || historyPartialWarning) }">
           {{ historyPresentation.stateLabel }}
         </span>
@@ -21,57 +22,44 @@
       <section class="history-panel history-query-panel" aria-label="历史查询条件">
         <div class="history-query-head">
           <h2>查询条件</h2>
+          <span v-if="!initialized || pointsLoading" role="status">{{ initialized ? '正在读取点位清单' : '正在核实设备' }}</span>
+          <span v-else-if="pointRef">{{ historyDraftChanged || !loadedHistoryContext ? '已选未查' : '与已加载条件一致' }} · 对比 {{ comparePointRefs.length }} 个</span>
         </div>
         <div class="history-query-fields">
           <label class="history-field">
             <span>设备</span>
-            <select v-model="deviceId" @change="handleDeviceChange">
+            <select v-model="deviceId" :disabled="!initialized" @change="handleDeviceChange">
               <option value="">选择设备</option>
-              <option v-for="device in devices" :key="deviceIdOf(device)" :value="deviceIdOf(device)">
-                {{ device.deviceName || deviceIdOf(device) }}
+              <option v-for="device in devices" :key="device.normalizedId" :value="device.normalizedId">
+                {{ device.displayName }} · {{ device.normalizedId }}
               </option>
             </select>
           </label>
-          <label class="history-field">
-            <span>点位</span>
-            <select v-model="pointRef">
-              <option value="">选择点位</option>
-              <option v-for="point in points" :key="pointKey(point)" :value="pointKey(point)">
-                {{ point.pointName || point.pointCode || point.pointId || point.address }}
-              </option>
-            </select>
-          </label>
+          <HistoryPointPicker :key="`main-${pickerGeneration}`" :device-id="deviceId" :options="pointOptions" :main="pointRef"
+            :selected="comparePointRefs" @select="selectMainPoint" />
           <label class="history-field">
             <span>开始</span>
-            <input v-model="startTime" type="datetime-local" title="开始时间" @input="usesDefaultTimeWindow = false" />
+            <input v-model="startTime" type="datetime-local" title="开始时间" @input="usesDefaultTimeWindow = false; cancelHistoryQuery()" />
           </label>
           <label class="history-field">
             <span>结束</span>
-            <input v-model="endTime" type="datetime-local" title="结束时间" @input="usesDefaultTimeWindow = false" />
+            <input v-model="endTime" type="datetime-local" title="结束时间" @input="usesDefaultTimeWindow = false; cancelHistoryQuery()" />
           </label>
           <label class="history-field history-limit">
             <span>条数</span>
-            <input v-model.number="limit" type="number" min="10" max="2000" step="10" title="最大条数" />
+            <input v-model.number="limit" type="number" min="10" max="2000" step="10" title="最大条数" @input="cancelHistoryQuery" />
           </label>
           <div class="history-query-actions">
             <button type="button" class="history-button primary" :disabled="historyQueryDisabled || !deviceId || !pointRef" @click="loadHistory">查询历史</button>
             <button type="button" class="history-button" :disabled="loading || !canExportHistory" @click="downloadHistory">导出趋势</button>
           </div>
         </div>
-        <div class="history-compare-row">
-          <label class="history-field history-compare-field">
-            <span>对比点位</span>
-            <select v-model="comparePointRefs" multiple size="3" class="history-compare-select" title="按住 Ctrl/Command 多选对比点位">
-              <option v-for="point in comparePointOptions" :key="`compare-${point.key}`" :value="point.key">
-                {{ point.label }}
-              </option>
-            </select>
-          </label>
-          <p>按住 Ctrl / Command 多选</p>
-        </div>
+        <HistoryPointPicker :key="`compare-${pickerGeneration}`" compare :device-id="deviceId" :options="pointOptions"
+          :main="pointRef" :selected="comparePointRefs" @change="selectComparePoints" />
       </section>
 
-      <el-alert v-if="historyCapabilityMessage && !appStore.capabilities?.history.available" class="history-notice" :title="historyCapabilityMessage" type="warning" :closable="false" />
+      <el-alert v-if="targetError" class="history-notice" :title="targetError" type="warning" :closable="false" />
+      <el-alert v-if="historyCapabilityMessage" class="history-notice" :title="historyCapabilityMessage" type="warning" :closable="false" />
       <el-alert v-if="historyReadStatusText" class="history-notice" :title="historyReadStatusText" :type="historyReadStatusType" :closable="false" />
       <el-alert v-if="historyDraftStatusText" class="history-notice" :title="historyDraftStatusText" type="info" :closable="false" />
       <el-alert v-if="historyPartialWarning" class="history-notice" :title="historyPartialWarning" type="warning" :closable="false" />
@@ -87,11 +75,15 @@
       <div class="history-trend-grid">
         <section class="history-panel history-curve-panel">
           <div class="history-panel-head">
-            <h2>点位历史曲线</h2>
+            <div>
+              <h2>点位历史曲线</h2>
+              <p class="history-chart-note">按样本序号，横向位置不代表相同时间</p>
+            </div>
             <span>{{ historyResultPointLabel }}</span>
           </div>
+          <p v-if="unitWarning" class="history-compare-note" role="note">{{ unitWarning }}</p>
           <div v-if="historyChartPresentation" class="history-chart-wrap">
-            <div class="history-chart-caption"><span>数值</span><span>按事件时间升序排列</span></div>
+            <div class="history-chart-caption"><span>原始数值 · 不换算单位</span><span>各曲线分别按事件时间升序排列</span></div>
             <svg class="history-chart-svg" viewBox="0 0 780 320" role="img" aria-label="主点位与对比点位历史折线，按各自样本序号排列，使用统一原始数值轴">
               <g class="history-chart-grid">
                 <path d="M64 56H744M64 107H744M64 158H744M64 209H744M64 260H744" />
@@ -103,15 +95,16 @@
                 </text>
               </g>
               <g class="history-chart-sample-labels">
-                <text v-for="tick in historyChartPresentation.sampleTicks" :key="tick.index" :x="tick.x" y="290" text-anchor="middle">样本 {{ tick.index }}</text>
+                <text v-for="tick in historyChartPresentation.sampleTicks" :key="tick.index" :x="tick.x" y="290" text-anchor="middle">{{ tick.label }}</text>
               </g>
               <svg x="64" y="30.5" width="680" height="255" viewBox="0 0 100 40" preserveAspectRatio="none" class="history-chart-curves">
                 <polyline
-                  v-for="series in historySeries"
+                  v-for="(series, index) in historySeries"
                   :key="series.key"
                   :points="series.points"
                   fill="none"
                   :stroke="series.color"
+                  :stroke-dasharray="index ? '6 4' : undefined"
                   stroke-width="2.5"
                   stroke-linecap="round"
                   stroke-linejoin="round"
@@ -124,21 +117,21 @@
             <strong>{{ historyPresentation.chartEmptyTitle }}</strong>
             <p>{{ historyPresentation.chartEmptyDetail }}</p>
           </div>
-          <div v-if="historyPresentation.hasResult" class="history-legend">
-            <span v-for="series in historySeries" :key="series.key">
-              <i :style="{ backgroundColor: series.color }"></i>
-              {{ series.label }} <b>{{ series.latestText }}</b>
+          <div v-if="historyPresentation.hasResult" class="history-legend" aria-label="当前曲线">
+            <span v-for="(series, index) in historySeries" :key="series.key">
+              <i :class="{ 'is-compare': index > 0 }" :style="{ color: series.color }"></i>
+              {{ index ? '对比' : '主点' }} · {{ series.label }} <b>{{ series.latestText }} {{ series.unit || '单位未知' }}</b>
             </span>
           </div>
-          <p v-if="historyChartPresentation" class="history-chart-note">横轴按样本顺序排列，不代表等时间间隔；数值不换算单位。</p>
-          <p v-if="failedComparePointRefs.length" class="history-compare-note">摘要统计成功曲线；标题和下方的对比点位数为已选择数量。</p>
+          <p v-if="failedComparePointRefs.length" class="history-compare-note">对比失败 {{ failedComparePointRefs.length }} 个：{{ failedComparePointRefs.map(pointLabelOf).join('、') }}。未计入曲线及样本统计。</p>
           <div class="history-stat-row">
             <span>主曲线记录数 <b>{{ historyPresentation.recordCount }}</b></span>
-            <span>对比点位 <b>{{ loadedComparePointRefs.length }}</b></span>
+            <span>对比成功 <b>{{ loadedHistoryContext ? successfulCompareRefs.length : '—' }}</b></span>
             <span>最小值 <b>{{ historyMin }}</b></span>
             <span>最大值 <b>{{ historyMax }}</b></span>
             <span>最新值 <b>{{ historyLatest }}</b></span>
           </div>
+          <HistorySampleDetails v-if="historySeries.length" :series="historySeries" />
         </section>
 
       </div>
@@ -164,7 +157,8 @@
             <div><dt>主点位</dt><dd :title="loadedPointRef">{{ historyResultPointLabel || loadedPointRef || '尚未查询' }}</dd></div>
             <div><dt>时间范围</dt><dd>{{ historyResultTimeRangeText }}</dd></div>
             <div><dt>查询上限</dt><dd>{{ loadedHistoryContext ? `${loadedHistoryContext.limit} 条 / 点位` : '尚未查询' }}</dd></div>
-            <div><dt>已选对比</dt><dd>{{ loadedComparePointRefs.length }} 个点位</dd></div>
+            <div><dt>当前对比</dt><dd>{{ loadedHistoryContext ? successfulCompareRefs.map(pointLabelOf).join('、') || '无' : '尚未查询' }}</dd></div>
+            <div v-if="failedComparePointRefs.length"><dt>对比失败</dt><dd>{{ failedComparePointRefs.map(pointLabelOf).join('、') }}</dd></div>
           </dl>
           <div class="history-context-status" role="status">
             <strong>{{ historyReadStatusText || historyPresentation.stateLabel }}</strong>
@@ -241,12 +235,16 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 
 import { getDeviceAlarmHistory, getPointHistory } from "@/api/data.api";
 import { getDevicePointsConfig } from "@/api/config.api";
+import HistoryPointPicker from "@/features/history/components/HistoryPointPicker.vue";
+import HistorySampleDetails from "@/features/history/components/HistorySampleDetails.vue";
+import { resolveOperationTarget } from "@/features/device/utils/resolve-operation-target";
+import { historyUnavailableReason, indexDevicePoints, pointKey, readPointTarget, type PointTarget } from "@/router/point-navigation";
 import { normalizeAlarmHistoryRows } from "@/features/alarm/utils/alarm-history-utils";
 import { formatHistoryTime, historyDisplayValue, historyNumericValue, latestHistoryValueText, normalizeHistoryRows, type HistoryRow } from "@/features/history/utils/history-data-utils";
 import { resolveHistoryPartialFailure, type HistoryPartialFailureState } from "@/features/history/utils/history-partial-failure";
@@ -266,18 +264,22 @@ import { buildContextualReadStatus, hasLastGoodForContext, shouldClearLastGoodFo
 import { createLatestRequestOwner } from "@/features/request/utils/latest-request-owner";
 import { useAppStore } from "@/stores/app.store";
 import { useDeviceStore } from "@/stores/device.store";
-import type { AlarmRow } from "@/types/monitor";
-import type { DeviceViewModel } from "@/types/device";
+import type { AlarmRow, HistoryDataResponse } from "@/types/monitor";
 import type { DataPoint } from "@/types/point";
 
 const route = useRoute();
+const router = useRouter();
+const fromRealtime = ref(false);
 const appStore = useAppStore();
 const deviceStore = useDeviceStore();
 
 const deviceId = ref("");
 const pointRef = ref("");
 const comparePointRefs = ref<string[]>([]);
-const points = ref<DataPoint[]>([]);
+const pointOptions = shallowRef(new Map<string, DataPoint>());
+const pickerGeneration = ref(0);
+const targetError = ref("");
+const pointsLoading = ref(false);
 const historyRows = ref<HistoryRow[]>([]);
 const comparePointRows = ref<Record<string, HistoryRow[]>>({});
 const relatedAlarms = ref<AlarmRow[]>([]);
@@ -293,7 +295,8 @@ const endTime = ref(defaultDateTimeLocal(0, initialWindowEnd));
 const usesDefaultTimeWindow = ref(true);
 const pendingAutoHistoryQuery = ref(false);
 const initialized = ref(false);
-const lastAppliedRouteKey = ref("__initial__");
+let active = true;
+let waitingForCatalog = false;
 const pendingHistoryQueryContext = ref<HistoryQueryContext | null>(null);
 const lastSuccessfulHistoryContext = ref<HistoryQueryContext | null>(null);
 const historyLastSuccessAt = ref<number | null>(null);
@@ -306,31 +309,30 @@ const devices = computed(() => deviceStore.devices);
 const loadedHistoryContext = computed(() => lastSuccessfulHistoryContext.value);
 const loadedPointRef = computed(() => loadedHistoryContext.value?.pointRef || "");
 const loadedComparePointRefs = computed(() => loadedHistoryContext.value?.comparePointRefs || []);
+const successfulCompareRefs = computed(() => loadedComparePointRefs.value.filter(key => !failedComparePointRefs.value.includes(key)));
 const historyResultDeviceId = computed(() => loadedHistoryContext.value?.deviceId || "");
 const historyResultDeviceLabel = computed(() => {
   if (!historyResultDeviceId.value) {
     return "尚未查询";
   }
-  return deviceStore.devices.find((device) => deviceMatchesId(device, historyResultDeviceId.value))?.displayName
+  return deviceStore.devices.find(device => device.normalizedId === historyResultDeviceId.value)?.displayName
     || historyResultDeviceId.value;
 });
 const historyResultPointLabel = computed(() => loadedPointRef.value ? pointLabelOf(loadedPointRef.value) : "未选择点位");
-
-const comparePointOptions = computed(() => points.value
-  .map((point) => ({ key: pointKey(point), label: point.pointName || point.pointCode || point.pointId || point.address || "未命名点位" }))
-  .filter((item) => item.key && item.key !== pointRef.value));
 
 const historySeries = computed(() => {
   if (!loadedHistoryContext.value) {
     return [];
   }
-  return buildHistoryTrendSeries([
-    { key: loadedPointRef.value, label: historyResultPointLabel.value, rows: historyRows.value },
-    ...loadedComparePointRefs.value
-      .filter((ref) => ref && ref !== loadedPointRef.value)
-      .filter((ref) => !failedComparePointRefs.value.includes(ref))
-      .map((ref) => ({ key: ref, label: pointLabelOf(ref), rows: comparePointRows.value[ref] || [] }))
-  ]);
+  return buildHistoryTrendSeries([loadedPointRef.value, ...successfulCompareRefs.value].map(key => ({
+    key, label: pointLabelOf(key), unit: pointOptions.value.get(key)?.unit,
+    rows: key === loadedPointRef.value ? historyRows.value : comparePointRows.value[key] || []
+  })));
+});
+const unitWarning = computed(() => {
+  const units = new Set(historySeries.value.map(item => item.unit?.trim()));
+  return historySeries.value.length > 1 && (units.size > 1 || units.has(undefined) || units.has(""))
+    ? "单位不同或未知。曲线共用原始数值轴，仅供观察变化，不能直接比较大小。" : "";
 });
 
 const numericValues = computed(() => historyRows.value.map(historyNumericValue).filter((value): value is number => value !== undefined));
@@ -348,6 +350,7 @@ const historySummaryCards = computed(() => loadedHistoryContext.value ? buildHis
   timeRangeText: historyResultTimeRangeText.value
 }) : []);
 const historyExportText = computed(() => loadedHistoryContext.value ? buildHistoryTrendExportText({
+  query: loadedHistoryContext.value,
   deviceId: historyResultDeviceId.value,
   pointRef: loadedPointRef.value,
   pointLabel: historyResultPointLabel.value,
@@ -390,134 +393,151 @@ const historyQueryDisabled = computed(() => !appStore.capabilities?.history.avai
   pendingHistoryQueryContext.value,
   currentHistoryQueryContext()
 ));
-const historyCapabilityMessage = computed(() => appStore.capabilities?.history.reason || appStore.capabilitiesError);
+const historyCapabilityMessage = computed(() => historyUnavailableReason(appStore.capabilities?.history, appStore.capabilitiesError));
 
 onMounted(async () => {
   await appStore.initialize();
+  if (!active) return;
+  if (!appStore.capabilities) void appStore.refreshCapabilities();
   await deviceStore.refresh();
-  if (appStore.capabilities == null) {
-    await appStore.refreshCapabilities();
-  }
-  await applyRouteQuery({ autoQuery: true });
+  if (!active) return;
   initialized.value = true;
+  applyRouteQuery();
 });
 
 watch(() => appStore.capabilities?.history.available, (available) => {
-  if (available === true && pendingAutoHistoryQuery.value) {
-    void autoQueryHistory();
-  }
+  if (available === true) void autoQueryHistory();
+  else if (loading.value) cancelHistoryQuery();
 });
 
-watch(() => [route.query.deviceId, route.query.pointId, route.query.pointRef], () => {
-  if (!initialized.value) {
-    return;
-  }
-  void applyRouteQuery({ autoQuery: true });
+watch(() => route.fullPath, () => {
+  if (initialized.value && route.path === "/history") applyRouteQuery();
+});
+
+watch(() => deviceStore.catalogState, state => {
+  if (waitingForCatalog && state !== "loading" && route.path === "/history") applyRouteQuery();
 });
 
 onBeforeUnmount(() => {
+  active = false;
   historyPointsOwner.invalidate();
-  historyQueryOwner.invalidate();
-  pendingAutoHistoryQuery.value = false;
-  loading.value = false;
-  pendingHistoryQueryContext.value = null;
+  cancelHistoryQuery();
 });
 
-async function handleDeviceChange() {
-  deviceStore.selectDevice(deviceId.value);
-  await loadPoints({ autoQuery: true });
-}
-
-async function loadPoints(options: { preferredPointRef?: string; autoQuery?: boolean } = {}) {
-  const snapshot = buildHistoryPointsRequestSnapshot({
-    deviceId: deviceId.value,
-    preferredPointRef: options.preferredPointRef,
-    autoQuery: options.autoQuery
-  });
+function cancelHistoryQuery() {
   historyQueryOwner.invalidate();
+  pendingAutoHistoryQuery.value = false;
   loading.value = false;
   pendingHistoryQueryContext.value = null;
-  pendingAutoHistoryQuery.value = false;
-  pointRef.value = "";
-  comparePointRefs.value = [];
-  historyRows.value = [];
-  comparePointRows.value = {};
-  relatedAlarms.value = [];
-  clearHistoryLastGoodState();
-  clearHistoryFeedbackState();
-  if (!snapshot.deviceId) {
-    historyPointsOwner.invalidate();
-    points.value = [];
-    return;
-  }
-  const ticket = historyPointsOwner.begin(buildHistoryPointsRequestContext(snapshot));
-  try {
-    const response = await getDevicePointsConfig(snapshot.deviceId);
-    const nextPoints = extractPoints(response);
-    if (!historyPointsOwner.canCommit(ticket, currentHistoryPointsRequestContext())) {
-      return;
-    }
-    points.value = nextPoints;
-    const resolvedPointRef = resolvePointRefFromPoints(nextPoints, snapshot.preferredPointRef);
-    pointRef.value = resolvedPointRef || pointKey(nextPoints[0]);
-    if (snapshot.autoQuery && pointRef.value) {
-      pendingAutoHistoryQuery.value = true;
-      await autoQueryHistory();
-    }
-  } catch (error) {
-    if (!historyPointsOwner.canCommit(ticket, currentHistoryPointsRequestContext())) {
-      return;
-    }
-    points.value = [];
-    ElMessage.warning(error instanceof Error ? error.message : "点位配置加载失败");
-  }
 }
 
-async function applyRouteQuery(options: { autoQuery: boolean }) {
-  const routeKey = routeQueryKey();
-  if (routeKey === lastAppliedRouteKey.value) {
+function selectMainPoint(key: string) {
+  if (!pointOptions.value.has(key)) return;
+  cancelHistoryQuery();
+  targetError.value = "";
+  pointRef.value = key;
+  comparePointRefs.value = comparePointRefs.value.filter(item => item !== key);
+}
+
+function selectComparePoints(keys: string[]) {
+  cancelHistoryQuery();
+  comparePointRefs.value = [...new Set(keys.filter(key => key !== pointRef.value && pointOptions.value.has(key)))];
+}
+
+function resetSelection() {
+  historyPointsOwner.invalidate();
+  cancelHistoryQuery();
+  pickerGeneration.value++;
+  pointsLoading.value = false;
+  pointOptions.value = new Map();
+  targetError.value = "";
+  pointRef.value = "";
+  comparePointRefs.value = [];
+  clearHistoryInvestigationState();
+  clearHistoryLastGoodState();
+  clearHistoryFeedbackState();
+}
+
+function handleDeviceChange() {
+  waitingForCatalog = false;
+  resetSelection();
+  if (deviceId.value) void loadPoints(deviceId.value);
+}
+
+function applyRouteQuery() {
+  resetSelection();
+  deviceId.value = "";
+  fromRealtime.value = router.options.history.state.fromRealtime === true;
+  waitingForCatalog = deviceStore.catalogState === "loading";
+  if (waitingForCatalog) {
+    targetError.value = "正在核实设备清单。";
     return;
   }
-  lastAppliedRouteKey.value = routeKey;
+  const { target, error } = readPointTarget(route.query);
+  if (error) {
+    targetError.value = error;
+    return;
+  }
+  const selected = devices.value.find(device => device.normalizedId === deviceStore.selectedDeviceId);
+  const id = target?.deviceId ?? selected?.normalizedId ?? devices.value[0]?.normalizedId;
+  if (!id) {
+    targetError.value = deviceStore.catalogState === "ready" && !deviceStore.remoteUnavailable
+      ? "暂无可查询的设备。" : "设备清单暂不可用，无法核实查询目标。";
+    return;
+  }
+  void loadPoints(id, target);
+}
 
-  const queryDeviceId = firstQueryValue(route.query.deviceId);
-  const queryPointRef = firstQueryValue(route.query.pointId) || firstQueryValue(route.query.pointRef);
-  const targetDeviceId = resolveTargetDeviceId(queryDeviceId);
-  if (!targetDeviceId) {
-    historyPointsOwner.invalidate();
-    historyQueryOwner.invalidate();
-    loading.value = false;
-    pendingHistoryQueryContext.value = null;
-    pendingAutoHistoryQuery.value = false;
+async function loadPoints(id: string, target: PointTarget | null = null) {
+  const resolution = resolveOperationTarget(id, deviceStore.catalogState, devices.value,
+    deviceStore.unverifiedDeviceIds, deviceStore.remoteUnavailable);
+  if (!resolution.device) {
     deviceId.value = "";
-    points.value = [];
-    pointRef.value = "";
-    comparePointRefs.value = [];
-    historyRows.value = [];
-    comparePointRows.value = {};
-    relatedAlarms.value = [];
-    clearHistoryLastGoodState();
-    clearHistoryFeedbackState();
+    targetError.value = resolution.state === "failed" || resolution.state === "loading"
+      ? "设备清单暂不可用，无法核实查询目标。" : `设备 ${id} 不存在或标识不唯一，未选择其他设备。`;
     return;
   }
-
-  if (deviceStore.selectedDeviceId !== targetDeviceId) {
-    deviceStore.selectDevice(targetDeviceId);
-  }
-
-  if (deviceId.value !== targetDeviceId || points.value.length === 0) {
-    deviceId.value = targetDeviceId;
-    await loadPoints({ preferredPointRef: queryPointRef, autoQuery: options.autoQuery });
-    return;
-  }
-
-  const resolvedPointRef = resolvePointRef(queryPointRef);
-  if (resolvedPointRef) {
-    pointRef.value = resolvedPointRef;
-    if (options.autoQuery) {
-      pendingAutoHistoryQuery.value = true;
-      await autoQueryHistory();
+  deviceId.value = id;
+  deviceStore.selectDevice(id);
+  const snapshot = buildHistoryPointsRequestSnapshot({ deviceId: id, preferredPointRef: target?.pointId || target?.pointRef, autoQuery: true });
+  const ticket = historyPointsOwner.begin(buildHistoryPointsRequestContext(snapshot));
+  pointsLoading.value = true;
+  try {
+    const response = await getDevicePointsConfig(snapshot.deviceId);
+    if (!historyPointsOwner.canCommit(ticket, currentHistoryPointsRequestContext())) return;
+    const list = response.points;
+    if ((response.deviceId != null && response.deviceId !== snapshot.deviceId) || !Array.isArray(list)
+      || (response.count != null && response.count !== list.length)
+      || list.some(point => !point || (point.deviceId && point.deviceId !== snapshot.deviceId))) {
+      targetError.value = "点位清单不完整或与设备不符，未发起查询。";
+      return;
     }
+    const index = indexDevicePoints(list);
+    const options = new Map<string, DataPoint>();
+    for (const point of list) {
+      const key = pointKey(point);
+      if (key && index.resolve({ pointId: point.pointId, pointRef: key }) === point) options.set(key, point);
+    }
+    pointOptions.value = options;
+    if (target && !snapshot.preferredPointRef) {
+      targetError.value = "链接未指定点位，请选择主点位后查询。";
+      return;
+    }
+    const match = target ? index.resolve(target) : options.values().next().value;
+    if (!match) {
+      targetError.value = match === null ? "指定点位引用不唯一，请核对编码或标识。"
+        : target ? "该设备下未找到指定点位，未选择其他点位。" : "该设备暂无可唯一识别的点位。";
+      return;
+    }
+    pointRef.value = pointKey(match);
+    pendingAutoHistoryQuery.value = snapshot.autoQuery;
+    void autoQueryHistory();
+  } catch (error) {
+    if (historyPointsOwner.canCommit(ticket, currentHistoryPointsRequestContext())) {
+      targetError.value = error instanceof Error ? `点位配置加载失败：${error.message}` : "点位配置加载失败";
+    }
+  } finally {
+    if (historyPointsOwner.isLatest(ticket)) pointsLoading.value = false;
   }
 }
 
@@ -558,11 +578,11 @@ async function loadHistory() {
   try {
     const params = buildHistoryDataQueryParams(requestContext);
     const mainRequest = getPointHistory(requestContext.deviceId, requestContext.pointRef, params)
-      .then((response) => normalizeHistoryRows(response));
+      .then(response => checkedRows(response, requestContext.deviceId, requestContext.pointRef));
     const compareRequests = requestContext.comparePointRefs.map((ref) => ({
       ref,
       request: getPointHistory(requestContext.deviceId, ref, params)
-        .then((response) => normalizeHistoryRows(response))
+        .then(response => checkedRows(response, requestContext.deviceId, ref))
     }));
     const relatedAlarmRequest = loadRelatedAlarms(requestContext);
     const settledResults = await Promise.allSettled([
@@ -611,7 +631,7 @@ async function loadHistory() {
 
 async function loadRelatedAlarms(snapshot: HistoryQueryContext): Promise<AlarmRow[]> {
   const response = await getDeviceAlarmHistory(snapshot.deviceId, buildHistoryRelatedAlarmQuery(snapshot));
-  return normalizeAlarmHistoryRows(response);
+  return normalizeAlarmHistoryRows(response, snapshot.deviceId);
 }
 
 function applyHistoryPartialState(state: HistoryPartialFailureState) {
@@ -695,90 +715,17 @@ function downloadHistory() {
   URL.revokeObjectURL(url);
 }
 
-function extractPoints(value: unknown): DataPoint[] {
-  if (Array.isArray(value)) {
-    return value as DataPoint[];
+function checkedRows(response: HistoryDataResponse, device: string, point: string): HistoryRow[] {
+  if (response.status?.toLowerCase() === "disabled") throw new Error(response.message || "当前服务未启用历史存储");
+  if ((response.deviceId != null && response.deviceId !== device) || (response.pointId != null && response.pointId !== point)) {
+    throw new Error("历史数据与请求的设备或点位不符");
   }
-  if (!value || typeof value !== "object") {
-    return [];
-  }
-  const record = value as Record<string, unknown>;
-  for (const key of ["points", "data", "items", "records", "rows"]) {
-    if (Array.isArray(record[key])) {
-      return record[key] as DataPoint[];
-    }
-    const nested = extractPoints(record[key]);
-    if (nested.length > 0) {
-      return nested;
-    }
-  }
-  return [];
-}
-
-function resolveTargetDeviceId(preferredDeviceId: string): string {
-  const matchedDevice = preferredDeviceId ? devices.value.find((device) => deviceMatchesId(device, preferredDeviceId)) : undefined;
-  if (matchedDevice) {
-    return deviceIdOf(matchedDevice);
-  }
-  if (preferredDeviceId && devices.value.length === 0) {
-    return preferredDeviceId;
-  }
-  if (deviceStore.selectedDeviceId && (devices.value.length === 0 || devices.value.some((device) => deviceMatchesId(device, deviceStore.selectedDeviceId)))) {
-    return deviceStore.selectedDeviceId;
-  }
-  return deviceIdOf(devices.value[0]);
-}
-
-function deviceMatchesId(device: DeviceViewModel, value: string): boolean {
-  return [device.deviceId || device.id || device.normalizedId]
-    .filter((item) => item !== undefined && item !== null)
-    .map(String)
-    .includes(value);
-}
-
-function resolvePointRef(value?: string): string {
-  if (!value) {
-    return "";
-  }
-  const point = points.value.find((item) => pointMatchesRef(item, value));
-  return pointKey(point);
-}
-
-function resolvePointRefFromPoints(pointList: DataPoint[], value?: string): string {
-  if (!value) {
-    return "";
-  }
-  const point = pointList.find((item) => pointMatchesRef(item, value));
-  return pointKey(point);
-}
-
-function pointMatchesRef(point: DataPoint, value: string): boolean {
-  return [point.pointId, point.pointCode, point.id, point.address]
-    .filter((item) => item !== undefined && item !== null)
-    .map(String)
-    .includes(value);
-}
-
-function firstQueryValue(value: unknown): string {
-  const raw = Array.isArray(value) ? value[0] : value;
-  return typeof raw === "string" ? raw : "";
-}
-
-function routeQueryKey(): string {
-  return [firstQueryValue(route.query.deviceId), firstQueryValue(route.query.pointId), firstQueryValue(route.query.pointRef)].join("|");
-}
-
-function deviceIdOf(device?: DeviceViewModel): string {
-  return String(device?.deviceId || device?.id || device?.normalizedId || "");
-}
-
-function pointKey(point?: DataPoint): string {
-  return String(point?.pointId || point?.pointCode || point?.id || point?.address || "");
+  return normalizeHistoryRows(response);
 }
 
 function pointLabelOf(ref: string): string {
-  const point = points.value.find((item) => pointKey(item) === ref);
-  return point ? `${point.pointName || point.pointCode || point.pointId || point.address || ref} · ${point.dataType || "未知类型"}` : ref;
+  const point = pointOptions.value.get(ref);
+  return [point?.pointName, point?.pointCode || ref, point?.dataType].filter(Boolean).join(" · ");
 }
 
 function formatHistoryQueryTimeRange(context: HistoryQueryContext | null): string {
@@ -843,10 +790,12 @@ const historyChartPresentation = computed(() => {
   const minimum = allValues.reduce((result, value) => Math.min(result, value), allValues[0]);
   const maximum = allValues.reduce((result, value) => Math.max(result, value), allValues[0]);
   const sampleCount = Math.max(...valuesBySeries.map((values) => values.length));
-  const tickCount = Math.min(6, sampleCount);
+  const differentLengths = valuesBySeries.some(values => values.length > 0 && values.length !== sampleCount);
+  const tickCount = differentLengths ? 2 : Math.min(6, sampleCount);
   const sampleTicks = Array.from({ length: tickCount }, (_, index) => {
     const sampleIndex = tickCount === 1 ? 0 : Math.round(index * (sampleCount - 1) / (tickCount - 1));
-    return { index: sampleIndex + 1, x: sampleCount === 1 ? 64 : 64 + sampleIndex / (sampleCount - 1) * 680 };
+    const label = differentLengths ? (index === 0 ? "首个样本" : "末个样本") : `样本 ${sampleIndex + 1}`;
+    return { label, index: sampleIndex + 1, x: sampleCount === 1 ? 64 : 64 + sampleIndex / (sampleCount - 1) * 680 };
   });
   const valueTicks = Array.from({ length: minimum === maximum ? 1 : 5 }, (_, index) => {
     const fraction = minimum === maximum ? 1 : index / 4;

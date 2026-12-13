@@ -45,6 +45,20 @@ public class ReportResult {
         return result;
     }
 
+    /** 协议处理器尚未发布，供直发和可靠调度判断延后；不是平台业务回执字段。 */
+    private static final String DEFERRED = "deferred";
+
+    /** 仅在尚未发送时标记延后，保留原错误和元数据。 */
+    public void markDeferred() {
+        addMetadata(DEFERRED, true);
+    }
+
+    /** 兼容旧处理器返回的布尔值及文本标记。 */
+    public boolean deferred() {
+        Object value = metadata == null ? null : metadata.get(DEFERRED);
+        return Boolean.TRUE.equals(value) || (value instanceof String text && Boolean.parseBoolean(text));
+    }
+
     // 添加元数据
     /**
      * 执行当前业务逻辑。

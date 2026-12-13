@@ -33,7 +33,7 @@ class MitsubishiMcConnectionAdapterTest {
                         Thread.sleep(100);
                     }
                 } catch (Exception ignored) {
-                    // Closing the timed-out client socket terminates the peer's drip.
+                    // 关闭超时的客户端套接字，终止对端的逐字节慢速发送。
                 }
             });
             MitsubishiMcConnectionAdapter adapter = connect(server.getLocalPort());
@@ -63,7 +63,7 @@ class MitsubishiMcConnectionAdapterTest {
                     client.getOutputStream().write(new byte[]{(byte) 0xD0, 0, 0, (byte) 0xFF, (byte) 0xFF, 3, 0, 1, 0});
                     client.getOutputStream().flush();
                 } catch (Exception ignored) {
-                    // The client closes its stream when the peer frame is invalid.
+                    // 对端帧无效时，客户端会关闭数据流。
                 }
             });
             MitsubishiMcConnectionAdapter adapter = connect(server.getLocalPort());

@@ -9,13 +9,14 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 处理配置变更后的设备 debounce 重启。
@@ -31,13 +32,26 @@ public class ConfigRestartCoordinator {
     private final ConfigSyncService configSyncService;
     private final TimeSliceConfigCoordinator timeSliceConfigCoordinator;
     private final ScheduledExecutorService timeSliceScheduler;
-    private final Map<String, ScheduledFuture<?>> pendingConfigRestartTasks = new ConcurrentHashMap<>();
-    private final Map<String, ScheduledFuture<?>> pendingConfigStopTasks = new ConcurrentHashMap<>();
-    private final Map<String, ConfigUpdateEvent> pendingConfigRestartEvents = new ConcurrentHashMap<>();
-    private final Map<String, ConfigUpdateEvent> pendingConfigStopEvents = new ConcurrentHashMap<>();
-    private final Map<String, Runnable> pendingDeletionReleases = new ConcurrentHashMap<>();
+    private final Map<String, PendingTask> pendingConfigRestartTasks = new ConcurrentHashMap<>();
+    private final Map<String, PendingTask> pendingConfigStopTasks = new ConcurrentHashMap<>();
     private final Object lifecycleLock = new Object();
     private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    /** 每次调度独占一个身份，不能用可变事件的值相等性判定任务或墓碑租约归属。 */
+    private static final class PendingTask {
+        final ConfigUpdateEvent event;
+        final long revision;
+        final long version;
+        final Runnable release;
+        volatile ScheduledFuture<?> future;
+
+        PendingTask(ConfigUpdateEvent event, long revision, long version, Runnable release) {
+            this.event = event;
+            this.revision = revision;
+            this.version = version;
+            this.release = release;
+        }
+    }
 
     public ConfigRestartCoordinator(DeviceLifecycleCoordinator deviceLifecycleCoordinator,
                                     TimeSliceConfigCoordinator timeSliceConfigCoordinator,
@@ -63,7 +77,7 @@ public class ConfigRestartCoordinator {
         this.deviceLifecycleCoordinator = deviceLifecycleCoordinator;
         this.timeSliceConfigCoordinator = timeSliceConfigCoordinator;
         this.timeSliceScheduler = timeSliceScheduler;
-        deviceLifecycleCoordinator.setConfigTaskCancellation(this::cancelPendingDevice);
+        deviceLifecycleCoordinator.setConfigTaskCancellation(this::captureCancellation);
         deviceLifecycleCoordinator.setConfigRestartPending(this::hasPendingRestart);
     }
 
@@ -79,11 +93,13 @@ public class ConfigRestartCoordinator {
             reloadChangedDevices();
             return;
         }
+        long observedRevision = deviceLifecycleCoordinator.getIntentRevision(deviceId);
         boolean running = deviceLifecycleCoordinator.isDeviceRunning(deviceId);
         boolean starting = deviceLifecycleCoordinator.isDeviceStarting(deviceId);
         if (ConfigUpdateType.LOCAL_DELETE.getValue().equals(event.getConfigType())) {
             if (configManager != null) {
-                long version = event.getConfigVersion() == null ? configManager.getDeviceConfigVersion(deviceId) : event.getConfigVersion();
+                // 迟到的无版本事件不能借用同 ID 后一次删除的墓碑。
+                long version = event.getConfigVersion() == null ? 0L : event.getConfigVersion();
                 Runnable release = configManager.retainDeletedConfigurationVersion(deviceId, version);
                 if (release == null) {
                     recordApplicationResult(event, "CANCELLED", 0L, deviceLifecycleCoordinator.getIntentRevision(deviceId), "删除事件已被更新配置替代");
@@ -92,11 +108,15 @@ public class ConfigRestartCoordinator {
                 Long originalStop = event.getExpectedApplicationIntent();
                 long revision = 0L;
                 try {
+                    if (originalStop == null && !isRemovalCurrent(event)) {
+                        release.run();
+                        recordApplicationResult(event, "CANCELLED", 0L, 0L, "持久配置已替代删除事件");
+                        return;
+                    }
                     // 补偿不改写生命周期意图；停止任务在设备锁内校验原 STOP。
-                    revision = originalStop != null ? originalStop : event.getSourceRevision() == null
-                            ? deviceLifecycleCoordinator.invalidateDeviceForDeletion(deviceId, version, configManager)
+                    revision = originalStop != null ? originalStop
                             : deviceLifecycleCoordinator.invalidateDeviceForDeletion(deviceId, version, configManager,
-                                    () -> configManager.isCommittedRemoteRemovalCurrent(event));
+                                    () -> !closed.get() && isRemovalAttemptCurrent(event));
                     if (revision < 0L) {
                         release.run();
                         recordApplicationResult(event, "CANCELLED", 0L, deviceLifecycleCoordinator.getIntentRevision(deviceId), "删除事件已失效");
@@ -112,13 +132,12 @@ public class ConfigRestartCoordinator {
                     throw exception;
                 }
             } else {
-                cancelPendingDevice(deviceId);
                 long revision = deviceLifecycleCoordinator.invalidateDeviceForDeletion(deviceId);
                 scheduleStopDevice(event, deviceId, running, starting, revision, 0L, () -> {});
             }
             return;
         }
-        long revision = deviceLifecycleCoordinator.getIntentRevision(deviceId);
+        long revision = observedRevision;
         Long expectedIntent = event.getExpectedApplicationIntent();
         if (expectedIntent != null && (expectedIntent != revision
                 || !deviceLifecycleCoordinator.isRunningIntent(deviceId, revision))) {
@@ -139,12 +158,22 @@ public class ConfigRestartCoordinator {
                     deviceLifecycleCoordinator.lastGeneration(deviceId), revision, "设备运行配置未变化");
             return;
         }
-        if ((running || starting) && !deviceLifecycleCoordinator.invalidateDeviceForConfigChange(deviceId, revision)) {
+        if ((running || starting) && !invalidateIfCurrent(event, deviceId, revision)) {
             recordApplicationResult(event, "CANCELLED", deviceLifecycleCoordinator.lastGeneration(deviceId), revision,
-                    "配置重启前运行意图已失效");
+                    "配置重启前事件或运行意图已失效");
             return;
         }
         scheduleRestart(event, deviceId, running, starting, revision);
+    }
+
+    private boolean invalidateIfCurrent(ConfigUpdateEvent event, String deviceId, long revision) {
+        if (configManager == null || event.getConfigVersion() == null) {
+            return deviceLifecycleCoordinator.invalidateDeviceForConfigChange(deviceId, revision);
+        }
+        // 必须在使代次失效之前查版本；之后旧 START 的清理可能已释放运行投影。
+        long version = event.getConfigVersion();
+        return deviceLifecycleCoordinator.invalidateDeviceForConfigChange(deviceId, revision,
+                () -> !closed.get() && isApplicationCurrent(event) && configManager.getDeviceConfigVersion(deviceId) == version);
     }
 
     /** 全量配置变更只处理配置版本有差异且用户期望运行的设备。 */
@@ -154,94 +183,79 @@ public class ConfigRestartCoordinator {
             ConfigUpdateEvent event = new ConfigUpdateEvent();
             event.setDeviceId(deviceId);
             event.setConfigType(deviceLifecycleCoordinator.hasDeviceConfiguration(deviceId) ? "all" : "local-delete");
+            if (configManager != null && ConfigUpdateType.LOCAL_DELETE.getValue().equals(event.getConfigType())) {
+                event.setConfigVersion(configManager.getDeviceConfigVersion(deviceId));
+            }
             handleConfigUpdate(event);
         }
     }
 
     private void scheduleStopDevice(ConfigUpdateEvent event, String deviceId, boolean wasRunning,
                                     boolean wasStarting, long revision, long configVersion, Runnable release) {
-        if (closed.get()) {
-            log.debug("配置重启协调器已关闭，拒绝调度删除停止任务, 设备={}", deviceId);
-            release.run();
-            recordApplicationResult(event, "CANCELLED", 0L, revision, "应用正在关闭");
+        PendingTask task = new PendingTask(event, revision, configVersion, release);
+        // 配置锁和协调器锁不嵌套。检查后若发生第二次删除，锁内还须比较事件版本。
+        boolean current = configManager == null || (configManager.getDeviceConfigVersion(deviceId) == configVersion
+                && isApplicationCurrent(event));
+        PendingTask oldStop = null;
+        PendingTask restart = null;
+        synchronized (lifecycleLock) {
+            PendingTask pending = pendingConfigStopTasks.get(deviceId);
+            current = current && !closed.get()
+                    && (pending == null || (pending.revision <= revision && pending.version <= configVersion))
+                    && (configManager == null || (deviceLifecycleCoordinator.getIntentRevision(deviceId) == revision
+                    && deviceLifecycleCoordinator.getDesiredState(deviceId) == SchedulerRuntimeState.DesiredState.STOPPED));
+            if (current) {
+                oldStop = pendingConfigStopTasks.put(deviceId, task);
+                restart = removeRestartThrough(deviceId, revision);
+            }
+        }
+        if (!current) {
+            cancelTask(task, "删除任务已失效或应用正在关闭");
             return;
         }
-        synchronized (lifecycleLock) {
-            pendingConfigStopTasks.compute(deviceId, (key, oldTask) -> {
-                if (closed.get()) {
-                    cancelIfPending(oldTask);
-                    releasePendingDeletion(deviceId);
-                    release.run();
-                    return null;
-                }
-                cancelIfPending(oldTask);
-                releasePendingDeletion(deviceId);
-                pendingDeletionReleases.put(deviceId, release);
-                pendingConfigStopEvents.put(deviceId, event);
-                AtomicReference<ScheduledFuture<?>> selfReference = new AtomicReference<>();
-                try {
-                    ScheduledFuture<?> stopTask = timeSliceScheduler.schedule(
-                            () -> stopDeviceAfterConfigDelete(event, deviceId, wasRunning, wasStarting, revision, configVersion, selfReference, release),
-                            0L,
-                            TimeUnit.MILLISECONDS);
-                    selfReference.set(stopTask);
-                    return stopTask.isDone() ? null : stopTask;
-                } catch (Exception e) {
-                    log.error("配置删除后调度停止设备失败, 设备={}", deviceId, e);
-                    pendingDeletionReleases.remove(deviceId, release);
-                    pendingConfigStopEvents.remove(deviceId, event);
-                    release.run();
-                    recordApplicationResult(event, "FAILED", 0L, revision, "配置删除后的停止任务提交失败");
-                    return null;
-                }
-            });
-        }
+        cancelTask(oldStop, "配置撤下任务已被更新");
+        cancelTask(restart, "配置已删除，取消待执行的重启");
+        submit(pendingConfigStopTasks, deviceId, task, 0L,
+                () -> stopDeviceAfterConfigDelete(deviceId, task, wasRunning, wasStarting));
     }
 
-    private void stopDeviceAfterConfigDelete(ConfigUpdateEvent event, String deviceId,
-                                             boolean wasRunning,
-                                             boolean wasStarting,
-                                             long revision,
-                                             long configVersion,
-                                             AtomicReference<ScheduledFuture<?>> selfReference,
-                                             Runnable release) {
+    private boolean isRemovalCurrent(ConfigUpdateEvent event) {
+        return event.getSourceRevision() == null || configManager.isCommittedRemoteRemovalCurrent(event);
+    }
+
+    private boolean isRemovalAttemptCurrent(ConfigUpdateEvent event) {
+        return event.getSourceRevision() == null || configManager.isRemoteRemovalAttemptCurrent(event);
+    }
+
+    private void stopDeviceAfterConfigDelete(String deviceId, PendingTask task, boolean wasRunning, boolean wasStarting) {
+        ConfigUpdateEvent event = task.event;
+        long revision = task.revision;
         try {
-            if (pendingConfigStopEvents.get(deviceId) != event) {
-                recordApplicationResult(event, "CANCELLED", 0L, revision, "配置撤下任务已被更新或取消");
+            if (!owns(pendingConfigStopTasks, deviceId, task)) return;
+            if (configManager == null) {
+                deviceLifecycleCoordinator.stopDeletedDevice(deviceId, revision, wasRunning, wasStarting);
                 return;
             }
-            if (!closed.get()) {
-                if (configManager == null || event.getSourceRevision() == null) {
-                    boolean stopped = configManager == null
-                            ? deviceLifecycleCoordinator.stopDeletedDevice(deviceId, revision, wasRunning, wasStarting)
-                            : deviceLifecycleCoordinator.stopDeletedDevice(deviceId, revision, wasRunning, wasStarting, configVersion, configManager);
-                    recordApplicationResult(event, stopped ? "REMOVED" : "FAILED", 0L, revision,
-                            stopped ? "运行配置已撤下" : "运行配置撤下失败");
-                    return;
-                }
-                var outcome = deviceLifecycleCoordinator.stopDeletedDevice(deviceId, revision, wasRunning, wasStarting,
-                        configVersion, configManager, () -> !closed.get() && pendingConfigStopEvents.get(deviceId) == event
-                                && configManager.isCommittedRemoteRemovalCurrent(event));
+            var outcome = isRemovalCurrent(event)
+                    ? deviceLifecycleCoordinator.stopDeletedDevice(deviceId, revision, wasRunning, wasStarting,
+                            task.version, configManager, () -> isRemovalAttemptCurrent(event)
+                                    && owns(pendingConfigStopTasks, deviceId, task))
+                    : DeviceLifecycleCoordinator.DeletionOutcome.CANCELLED;
+            if (owns(pendingConfigStopTasks, deviceId, task)) {
                 recordApplicationResult(event, outcome.name(), deviceLifecycleCoordinator.lastGeneration(deviceId), revision,
                         switch (outcome) {
                             case REMOVED -> "运行配置已撤下";
                             case FAILED -> "运行配置撤下失败";
                             case CANCELLED -> "撤下任务的原意图或配置已失效";
                         });
-            } else {
-                recordApplicationResult(event, "CANCELLED", 0L, revision, "应用正在关闭");
             }
         } catch (Exception e) {
             log.error("配置删除后停止设备失败, 设备={}", deviceId, e);
-            recordApplicationResult(event, "FAILED", 0L, revision, "配置删除后的停止执行失败");
-        } finally {
-            pendingDeletionReleases.remove(deviceId, release);
-            release.run();
-            pendingConfigStopEvents.remove(deviceId, event);
-            ScheduledFuture<?> self = selfReference.get();
-            if (self != null) {
-                pendingConfigStopTasks.remove(deviceId, self);
+            if (owns(pendingConfigStopTasks, deviceId, task)) {
+                recordApplicationResult(event, "FAILED", 0L, revision, "配置删除后的停止执行失败");
             }
+        } finally {
+            if (pendingConfigStopTasks.remove(deviceId, task)) task.release.run();
         }
     }
 
@@ -249,88 +263,47 @@ public class ConfigRestartCoordinator {
                                  boolean wasRunningBeforeInvalidation,
                                  boolean wasStartingBeforeInvalidation,
                                  long revision) {
-        if (closed.get() || !deviceLifecycleCoordinator.isRunningIntent(deviceId, revision)) {
-            log.debug("配置重启协调器已关闭，拒绝调度重启任务, 设备={}", deviceId);
+        long version = event.getConfigVersion() == null ? 0L : event.getConfigVersion();
+        PendingTask task = new PendingTask(event, revision, version, () -> { });
+        PendingTask oldTask = null;
+        boolean current = isApplicationCurrent(event);
+        synchronized (lifecycleLock) {
+            PendingTask pending = pendingConfigRestartTasks.get(deviceId);
+            current = current && !closed.get() && deviceLifecycleCoordinator.isRunningIntent(deviceId, revision)
+                    && (pending == null || pending.revision < revision || (pending.revision == revision
+                    && (version == 0L || pending.version <= version)));
+            // 失效事件绝不能移除已经登记的新任务。
+            if (current) oldTask = pendingConfigRestartTasks.put(deviceId, task);
+        }
+        if (!current) {
             recordApplicationResult(event, "CANCELLED", deviceLifecycleCoordinator.lastGeneration(deviceId), revision,
-                    "运行意图已取消或应用正在关闭");
+                    "配置重启已过期或应用正在关闭");
             return;
         }
-        synchronized (lifecycleLock) {
-            pendingConfigRestartTasks.compute(deviceId, (key, oldTask) -> {
-                if (closed.get() || !deviceLifecycleCoordinator.isRunningIntent(deviceId, revision)) {
-                    cancelIfPending(oldTask);
-                    recordApplicationResult(event, "CANCELLED", 0L, revision, "运行意图已取消或应用正在关闭");
-                    return null;
-                }
-                cancelIfPending(oldTask);
-                pendingConfigRestartEvents.put(deviceId, event);
-                AtomicReference<ScheduledFuture<?>> selfReference = new AtomicReference<>();
-                ScheduledFuture<?> restartTask;
-                try {
-                    restartTask = timeSliceScheduler.schedule(
-                        () -> restartDevice(
-                                event,
-                                deviceId,
-                                selfReference,
-                                wasRunningBeforeInvalidation,
-                                wasStartingBeforeInvalidation,
-                                revision),
-                        CONFIG_RESTART_DEBOUNCE_MS,
-                        TimeUnit.MILLISECONDS);
-                } catch (java.util.concurrent.RejectedExecutionException rejected) {
-                    pendingConfigRestartEvents.remove(deviceId, event);
-                    recordApplicationResult(event, "FAILED", 0L, revision, "配置重启任务提交失败");
-                    return null;
-                }
-                selfReference.set(restartTask);
-                return restartTask.isDone() ? null : restartTask;
-            });
-        }
+        cancelTask(oldTask, "旧配置重启任务已被新任务替代");
+        submit(pendingConfigRestartTasks, deviceId, task, CONFIG_RESTART_DEBOUNCE_MS,
+                () -> restartDevice(deviceId, task, wasRunningBeforeInvalidation, wasStartingBeforeInvalidation));
     }
 
-    private void restartDevice(ConfigUpdateEvent event, String deviceId,
-                               AtomicReference<ScheduledFuture<?>> selfReference,
-                               boolean wasRunningBeforeInvalidation,
-                               boolean wasStartingBeforeInvalidation,
-                               long revision) {
+    private void restartDevice(String deviceId, PendingTask task, boolean wasRunning, boolean wasStarting) {
         try {
-            if (!isRestartCurrent(deviceId, selfReference)) {
-                recordApplicationResult(event, "CANCELLED", deviceLifecycleCoordinator.lastGeneration(deviceId), revision,
-                        "旧配置重启任务已被新任务替代");
-                return;
-            }
-            startDeviceIfOpen(event, deviceId, revision, wasRunningBeforeInvalidation, wasStartingBeforeInvalidation, selfReference);
+            if (!owns(pendingConfigRestartTasks, deviceId, task)) return;
+            startDeviceIfOpen(deviceId, task, wasRunning, wasStarting);
         } catch (Exception e) {
             log.error("配置变更后重启设备失败, 设备={}", deviceId, e);
-            recordApplicationResult(event, "FAILED", deviceLifecycleCoordinator.lastGeneration(deviceId), revision,
-                    "配置重启执行失败");
+            if (owns(pendingConfigRestartTasks, deviceId, task)) {
+                recordApplicationResult(task.event, "FAILED", deviceLifecycleCoordinator.lastGeneration(deviceId),
+                        task.revision, "配置重启执行失败");
+            }
         } finally {
-            ScheduledFuture<?> self = selfReference.get();
-            if (self != null) {
-                pendingConfigRestartTasks.remove(deviceId, self);
-            }
-            pendingConfigRestartEvents.remove(deviceId, event);
+            pendingConfigRestartTasks.remove(deviceId, task);
         }
     }
 
-    private void cancelPendingRestart(String deviceId) {
-        synchronized (lifecycleLock) {
-            pendingConfigRestartTasks.computeIfPresent(deviceId, (key, future) -> {
-                cancelIfPending(future);
-                return null;
-            });
-            ConfigUpdateEvent event = pendingConfigRestartEvents.remove(deviceId);
-            if (event != null) {
-                recordApplicationResult(event, "CANCELLED", deviceLifecycleCoordinator.lastGeneration(deviceId),
-                        deviceLifecycleCoordinator.getIntentRevision(deviceId), "设备停止取消了待执行的配置重启");
-            }
-        }
-    }
-
-    private void startDeviceIfOpen(ConfigUpdateEvent event, String deviceId, long revision,
-                                   boolean wasRunning, boolean wasStarting,
-                                   AtomicReference<ScheduledFuture<?>> selfReference) throws Exception {
-        if (!isRestartCurrent(deviceId, selfReference)
+    private void startDeviceIfOpen(String deviceId, PendingTask task, boolean wasRunning, boolean wasStarting) throws Exception {
+        ConfigUpdateEvent event = task.event;
+        long revision = task.revision;
+        if (!owns(pendingConfigRestartTasks, deviceId, task)
                 || !isApplicationCurrent(event) || !deviceLifecycleCoordinator.isRunningIntent(deviceId, revision)) {
             recordApplicationResult(event, "CANCELLED", deviceLifecycleCoordinator.lastGeneration(deviceId), revision,
                     "配置重启任务执行前运行意图已取消");
@@ -339,9 +312,9 @@ public class ConfigRestartCoordinator {
         // 全局协调器锁不包围设备停止、网络连接或设备生命周期锁。
         DeviceLifecycleCoordinator.StartReservation reservation = deviceLifecycleCoordinator.reserveStartForConfigRestart(
                 deviceId, revision, wasRunning, wasStarting,
-                () -> isRestartCurrent(deviceId, selfReference) && isApplicationCurrent(event));
+                () -> owns(pendingConfigRestartTasks, deviceId, task) && isApplicationCurrent(event));
         if (reservation == null) {
-            boolean stillCurrent = isRestartCurrent(deviceId, selfReference)
+            boolean stillCurrent = owns(pendingConfigRestartTasks, deviceId, task)
                     && deviceLifecycleCoordinator.isRunningIntent(deviceId, revision);
             recordApplicationResult(event, stillCurrent ? "FAILED" : "CANCELLED", 0L, revision,
                     "配置重启预留已失效");
@@ -350,7 +323,7 @@ public class ConfigRestartCoordinator {
         boolean handedOff = false;
         try {
             beforeReservedStartContinuationForTest(deviceId, reservation);
-            if (!isRestartCurrent(deviceId, selfReference)
+            if (!owns(pendingConfigRestartTasks, deviceId, task)
                     || !isApplicationCurrent(event) || !deviceLifecycleCoordinator.isRunningIntent(deviceId, revision)) {
                 recordApplicationResult(event, "CANCELLED", reservation.generation(), revision,
                         "配置重启预留后运行意图已取消");
@@ -358,13 +331,14 @@ public class ConfigRestartCoordinator {
             }
             handedOff = true;
             boolean applied = deviceLifecycleCoordinator.continueReservedStart(reservation);
-            boolean current = isRestartCurrent(deviceId, selfReference)
-                    && deviceLifecycleCoordinator.isRunningIntent(deviceId, revision)
+            boolean current = owns(pendingConfigRestartTasks, deviceId, task) && isApplicationCurrent(event)
+                    && deviceLifecycleCoordinator.isRunningIntent(deviceId, revision);
+            boolean appliedToGeneration = current
                     && deviceLifecycleCoordinator.lastGeneration(deviceId) == reservation.generation();
-            recordApplicationResult(event, current ? (applied ? "APPLIED" : "FAILED") : "CANCELLED",
+            recordApplicationResult(event, appliedToGeneration ? (applied ? "APPLIED" : "FAILED") : "CANCELLED",
                     reservation.generation(), revision,
-                    applied && current ? "配置已安装并完成设备重启" : "配置重启未完成");
-            if (applied && !closed.get()) {
+                    applied && appliedToGeneration ? "配置已安装并完成设备重启" : "配置重启未完成");
+            if (applied && current && !closed.get()) {
                 timeSliceConfigCoordinator.adjustTimeSlicesAfterWorkloadChange();
             }
         } finally {
@@ -372,9 +346,9 @@ public class ConfigRestartCoordinator {
         }
     }
 
-    private boolean isRestartCurrent(String deviceId, AtomicReference<ScheduledFuture<?>> selfReference) {
-        ScheduledFuture<?> self = selfReference.get();
-        return !closed.get() && self != null && !self.isCancelled() && pendingConfigRestartTasks.get(deviceId) == self;
+    private boolean owns(Map<String, PendingTask> tasks, String deviceId, PendingTask task) {
+        ScheduledFuture<?> future = task.future;
+        return !closed.get() && tasks.get(deviceId) == task && (future == null || !future.isCancelled());
     }
 
     private void recordApplicationResult(ConfigUpdateEvent event, String status, long generation,
@@ -389,25 +363,70 @@ public class ConfigRestartCoordinator {
                 || configSyncService.isCurrentApplicationAttempt(event);
     }
 
-    void cancelPendingDevice(String deviceId) {
-        cancelPendingRestart(deviceId);
-        synchronized (lifecycleLock) {
-            pendingConfigStopTasks.computeIfPresent(deviceId, (key, future) -> {
-                cancelIfPending(future);
-                return null;
-            });
-            ConfigUpdateEvent event = pendingConfigStopEvents.remove(deviceId);
-            if (event != null) {
-                recordApplicationResult(event, "CANCELLED", deviceLifecycleCoordinator.lastGeneration(deviceId),
-                        deviceLifecycleCoordinator.getIntentRevision(deviceId), "设备停止取消了待执行的配置撤下");
+    /** 先登记身份再提交，零延时任务可先于 schedule 返回；取消与提交交错时补取消迟到的句柄。 */
+    private void submit(Map<String, PendingTask> tasks, String deviceId, PendingTask task, long delay, Runnable action) {
+        if (!owns(tasks, deviceId, task)) return;
+        ScheduledFuture<?> future;
+        try {
+            future = timeSliceScheduler.schedule(action, delay, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException failure) {
+            log.error("配置变更任务提交失败, 设备={}", deviceId, failure);
+            if (tasks.remove(deviceId, task)) {
+                task.release.run();
+                recordApplicationResult(task.event, "FAILED", 0L, task.revision, "配置变更任务提交失败");
             }
-            releasePendingDeletion(deviceId);
+            return;
         }
+        if (future.isDone()) {
+            // 正常完成由任务自身移除；执行器直接返回已取消句柄时没有执行侧 finally。
+            if (tasks.remove(deviceId, task)) cancelTask(task, "配置变更任务提交后已终止");
+            return;
+        }
+        synchronized (lifecycleLock) {
+            if (!closed.get() && tasks.get(deviceId) == task) {
+                task.future = future;
+                return;
+            }
+        }
+        cancelIfPending(future);
     }
 
-    private void releasePendingDeletion(String deviceId) {
-        Runnable release = pendingDeletionReleases.remove(deviceId);
-        if (release != null) release.run();
+    /** 重复 STOP 可复用修订，因此撤下任务必须捕获具体实例；设备锁内不取协调器锁。 */
+    private Runnable captureCancellation(String deviceId, long stopRevision) {
+        PendingTask capturedStop = pendingConfigStopTasks.get(deviceId);
+        return () -> {
+            PendingTask restart;
+            boolean removedStop;
+            synchronized (lifecycleLock) {
+                restart = removeRestartThrough(deviceId, stopRevision);
+                removedStop = capturedStop != null && capturedStop.revision <= stopRevision
+                        && pendingConfigStopTasks.remove(deviceId, capturedStop);
+            }
+            cancelTask(restart, "设备停止取消了待执行的配置重启");
+            if (removedStop) cancelTask(capturedStop, "设备停止取消了待执行的配置撤下");
+        };
+    }
+
+    /** 调用方持有协调器锁，仅取走不晚于该 STOP 的重启，不能取消后续 START 的任务。 */
+    private PendingTask removeRestartThrough(String deviceId, long stopRevision) {
+        PendingTask task = pendingConfigRestartTasks.get(deviceId);
+        return task != null && task.revision <= stopRevision && pendingConfigRestartTasks.remove(deviceId, task)
+                ? task : null;
+    }
+
+    void cancelPendingDevice(String deviceId) {
+        captureCancellation(deviceId, deviceLifecycleCoordinator.getIntentRevision(deviceId)).run();
+    }
+
+    private void cancelTask(PendingTask task, String message) {
+        if (task == null) return;
+        try {
+            cancelIfPending(task.future);
+        } finally {
+            task.release.run();
+        }
+        recordApplicationResult(task.event, "CANCELLED", deviceLifecycleCoordinator.lastGeneration(task.event.getDeviceId()),
+                task.revision, message);
     }
 
     /**
@@ -424,23 +443,17 @@ public class ConfigRestartCoordinator {
 
     void cancelAll() {
         deviceLifecycleCoordinator.beginShutdown();
+        List<PendingTask> cancelled = new ArrayList<>();
         synchronized (lifecycleLock) {
             closed.set(true);
-            pendingConfigRestartTasks.values().forEach(this::cancelIfPending);
-            pendingConfigRestartTasks.clear();
-            pendingConfigRestartEvents.forEach((deviceId, event) -> recordApplicationResult(event, "CANCELLED",
-                    deviceLifecycleCoordinator.lastGeneration(deviceId), deviceLifecycleCoordinator.getIntentRevision(deviceId),
-                    "应用正在关闭"));
-            pendingConfigRestartEvents.clear();
-            pendingConfigStopTasks.values().forEach(this::cancelIfPending);
-            pendingConfigStopTasks.clear();
-            pendingConfigStopEvents.forEach((deviceId, event) -> recordApplicationResult(event, "CANCELLED",
-                    deviceLifecycleCoordinator.lastGeneration(deviceId), deviceLifecycleCoordinator.getIntentRevision(deviceId),
-                    "应用正在关闭"));
-            pendingConfigStopEvents.clear();
-            pendingDeletionReleases.values().forEach(Runnable::run);
-            pendingDeletionReleases.clear();
+            for (Map<String, PendingTask> tasks : List.of(pendingConfigRestartTasks, pendingConfigStopTasks)) {
+                tasks.forEach((id, task) -> {
+                    if (tasks.remove(id, task)) cancelled.add(task);
+                });
+            }
         }
+        // 墓碑释放要取配置写锁，不能放在协调器锁或配置读锁中。
+        cancelled.forEach(task -> cancelTask(task, "应用正在关闭"));
     }
 
     int pendingTaskCountForTest() {
@@ -448,8 +461,10 @@ public class ConfigRestartCoordinator {
     }
 
     private boolean hasPendingRestart(String deviceId) {
-        ScheduledFuture<?> pending = pendingConfigRestartTasks.get(deviceId);
-        return !closed.get() && pending != null && !pending.isCancelled() && !pending.isDone();
+        PendingTask task = pendingConfigRestartTasks.get(deviceId);
+        return task != null && task.future != null && !task.future.isDone()
+                && deviceLifecycleCoordinator.isRunningIntent(deviceId, task.revision)
+                && owns(pendingConfigRestartTasks, deviceId, task);
     }
 
     int pendingStopTaskCountForTest() {
