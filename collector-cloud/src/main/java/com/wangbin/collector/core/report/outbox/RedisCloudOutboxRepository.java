@@ -47,6 +47,20 @@ public class RedisCloudOutboxRepository implements CloudOutboxRepository {
             + "if not raw then return 0 end;"
             + "local current=cjson.decode(raw);"
             + "if current.status~=ARGV[2] or (current.revision or 0)~=tonumber(ARGV[3]) then return 0 end;";
+    // 单次只读核对活动索引、正文与隔离集合，禁止从分页监控列表反推期末集合。
+    private static final DefaultRedisScript<String> ACTIVE_IDS = new DefaultRedisScript<>(LIFECYCLE_TYPES + """
+            local n=redis.call('ZCARD',KEYS[2]); local total=redis.call('HLEN',KEYS[1]);
+            if n>tonumber(ARGV[1]) or total~=redis.call('ZCARD',KEYS[3])
+               or total~=n+redis.call('SCARD',KEYS[4]) then return nil end;
+            if n==0 then return '[]' end;
+            local ids=redis.call('ZRANGE',KEYS[2],0,n-1);
+            for _,id in ipairs(ids) do
+                if string.len(id)>128 or redis.call('HEXISTS',KEYS[1],id)==0
+                   or not redis.call('ZSCORE',KEYS[3],id) or redis.call('SISMEMBER',KEYS[4],id)==1 then
+                    return nil end;
+            end;
+            return cjson.encode(ids);
+            """, String.class);
     private static final DefaultRedisScript<String> SAVE_SCRIPT = new DefaultRedisScript<>(LIFECYCLE_TYPES + """
             local raw=redis.call('HGET',KEYS[1],ARGV[1]);
             if raw then return raw end;
@@ -297,6 +311,18 @@ public class RedisCloudOutboxRepository implements CloudOutboxRepository {
             offset += ids.size();
         }
         return result;
+    }
+
+    @Override
+    public Set<String> activeMessageIds(int limit) {
+        String result = redisTemplate.execute(ACTIVE_IDS, List.of(dataKey(), dueKey(), createdKey(), isolatedKey()),
+                Integer.toString(Math.min(512, Math.max(1, limit))));
+        if (result == null) throw new IllegalStateException("发件箱检查点超限或索引不一致");
+        try {
+            return Set.of(objectMapper.readValue(result, String[].class));
+        } catch (JsonProcessingException failure) {
+            throw new IllegalStateException("发件箱检查点不可读");
+        }
     }
 
     private String dataKey() {

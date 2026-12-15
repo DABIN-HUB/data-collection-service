@@ -47,7 +47,17 @@ public class WebSocketProtocolDescriptorProvider implements ProtocolDescriptorPr
                                 List.of("true", "false"), "security"),
                         registry.field("productKey", "string", "Product key", false, "", null, "security"),
                         registry.field("deviceSecret", "password", "Device secret", false, "", null, "security"),
-                        registry.field("authParams", "object", "Extended auth params", false, "{}", null, "security"))));
+                        registry.field("authParams", "object", "Extended auth params", false, "{}", null, "security")))
+                .withCapabilities(new ProtocolCapabilities(
+                        "JDK WebSocket", "JDK 17 基线",
+                        "目标服务需实现匹配的握手与消息契约",
+                        "读取已收消息或发送请求，依赖对端点位映射",
+                        "通过消息请求与缓存映射多点",
+                        "发送写消息，执行结果依赖对端响应",
+                        "依赖服务端实现订阅消息和推送格式",
+                        "未提供通用浏览入口",
+                        "自定义命令消息，不能仅凭发送成功判断执行结果",
+                        null)));
 
         registry.registerAlias("WEBSOCKET_SSL", "WEBSOCKET", cfg -> {
             cfg.setSslEnabled(true);

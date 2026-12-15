@@ -13,9 +13,7 @@ import com.wangbin.collector.core.collector.protocol.modbus.base.ModbusTransport
 import com.wangbin.collector.core.collector.protocol.modbus.domain.ModbusAddress;
 import com.wangbin.collector.core.collector.protocol.modbus.domain.RegisterType;
 import com.wangbin.collector.core.collector.protocol.modbus.plan.ModbusReadPlan;
-import com.wangbin.collector.core.collector.protocol.modbus.plan.PointOffset;
 import com.wangbin.collector.core.collector.runtime.AcquisitionRuntimeTracker;
-import com.wangbin.collector.core.collector.scheduler.CollectionTaskGuard;
 import com.wangbin.collector.core.collector.protocol.modbus.utils.ModbusUtils;
 import com.wangbin.collector.core.config.CollectorProperties;
 import com.wangbin.collector.core.connection.adapter.Plc4xModbusTcpConnectionAdapter;
@@ -49,6 +47,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 /**
@@ -66,7 +65,6 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
     private volatile boolean retired;
     private final ThreadLocal<RequestScope> requestScope = new ThreadLocal<>();
     private AcquisitionRuntimeTracker requestRuntimeTracker;
-    private CollectionTaskGuard requestTaskGuard;
     private ByteOrder byteOrder = ByteOrder.BIG_ENDIAN;
     private Parity parity = Parity.none;
 
@@ -80,12 +78,7 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
                 return readBitArea(unitId, registerType, startAddress, quantity);
             }
 
-            PlcReadResponse response = request(false, client -> client
-                    .readRequestBuilder()
-                    .addTagAddress(FIELD_NAME, Plc4xModbusTagBuilder.build(
-                            registerType, startAddress, quantity, unitId))
-                    .build()
-                    .execute());
+            PlcReadResponse response = readArea(unitId, registerType, startAddress, quantity);
 
             return switch (registerType) {
                 case COIL, DISCRETE_INPUT -> throw new IllegalStateException("bit 区域已在前置分支处理");
@@ -140,6 +133,17 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
         return "MODBUS_TCP";
     }
 
+    /** 寄存器按实际合并请求计数，位区则在逐位展开后计数，未通过原请求门的调用不计。 */
+    private PlcReadResponse readArea(int unitId, RegisterType registerType, int address, int quantity) throws Exception {
+        return request(false, client -> {
+            var read = client.readRequestBuilder()
+                    .addTagAddress(FIELD_NAME, Plc4xModbusTagBuilder.build(registerType, address, quantity, unitId))
+                    .build();
+            recordDriverReadRequest();
+            return read.execute();
+        });
+    }
+
     /**
      * PLC4X 对部分 Modbus bit 区域批量 BOOL 标签只返回单个值，逐点读取后重新打包。
      */
@@ -147,15 +151,15 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
         boolean scoped = requestScope.get() != null;
         if (!scoped) requestScope.set(captureRequestScope());
         try {
+            RequestScope scope = requestScope.get();
             List<Boolean> values = new ArrayList<>(quantity);
             for (int offset = 0; offset < quantity; offset++) {
+                // 位区逐位发包；在进入请求失败处理前截断，取消本批不应使物理连接失效。
+                if (scope.batchRead && !batchTaskCurrent(deviceInfo.getDeviceId(), scope.generation)) {
+                    throw new CancellationException("Modbus 批读已取消或超过截止时间");
+                }
                 int address = startAddress + offset;
-                PlcReadResponse response = request(false, client -> client
-                        .readRequestBuilder()
-                        .addTagAddress(FIELD_NAME, Plc4xModbusTagBuilder.build(
-                                registerType, address, 1, unitId))
-                        .build()
-                        .execute());
+                PlcReadResponse response = readArea(unitId, registerType, address, 1);
                 byte[] coilBytes = Plc4xModbusValueExtractor.coilBytes(response, FIELD_NAME, 1, parity);
                 values.add(Boolean.TRUE.equals(ModbusUtils.getCoilValue(coilBytes, 1, parity)));
             }
@@ -170,6 +174,7 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
      */
     @Override
     protected void doConnect() throws Exception {
+        bindDriverReadObservation();
         log.info("Starting PLC4X Modbus TCP 连接:{}", deviceInfo.getDeviceId());
         DeviceConnection desiredConfig = requireConnectionConfig();
         if (retired) throw new CancellationException("采集器已退役");
@@ -237,11 +242,6 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
     public void setAcquisitionRuntimeTracker(AcquisitionRuntimeTracker tracker) {
         super.setAcquisitionRuntimeTracker(tracker);
         requestRuntimeTracker = tracker;
-    }
-
-    @Autowired(required = false)
-    public void setRequestTaskGuard(CollectionTaskGuard guard) {
-        requestTaskGuard = guard;
     }
 
     @Override
@@ -337,19 +337,12 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
             requestScope.set(scope);
             List<DataPoint> valid = points == null ? List.of() : points.stream()
                     .filter(point -> point != null && point.isEnabled()).toList();
-            Map<String, Object> raw = new LinkedHashMap<>();
-            List<DataPoint> readable = new ArrayList<>();
             for (DataPoint point : valid) {
                 validateReadPointOwnership(point);
-                try {
-                    parseModbusAddressForPoint(point, point.getAddress());
-                    readable.add(point);
-                } catch (Exception error) {
-                    raw.put(point.getPointId(), new ReadFailure(error, System.currentTimeMillis()));
-                }
             }
             scope.points = valid;
-            raw.putAll(doReadPoints(readable));
+            scope.batchRead = true;
+            Map<String, Object> raw = doReadPoints(valid);
             // 先统计整批已经发生的失败，随后任何源门拒绝也不能丢掉原超时。
             for (DataPoint point : valid) {
                 if (raw.get(point.getPointId()) instanceof ReadFailure failure) {
@@ -361,10 +354,17 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
             Map<String, Object> values = new LinkedHashMap<>();
             Map<String, ProcessResult> snapshots = new LinkedHashMap<>();
             for (DataPoint point : valid) {
+                if (!batchTaskCurrent(deviceInfo.getDeviceId(), scope.generation)) {
+                    throw new CancellationException("Modbus 批读已取消或超过截止时间");
+                }
                 Object value = raw.get(point.getPointId());
                 if (value == null) {
-                    ReadFailure missing = new ReadFailure(
-                            new IllegalStateException("本轮读取计划未返回点位值"), System.currentTimeMillis());
+                    // 致命错误后不再发下一帧，未执行的点仍保留原失败类型和时间。
+                    ReadFailure missing = scope.fatalFailure.get();
+                    if (missing == null) {
+                        missing = new ReadFailure(new IllegalStateException("本轮读取计划未返回点位值"),
+                                System.currentTimeMillis());
+                    }
                     value = missing;
                     totalErrorCount.incrementAndGet();
                     scope.errorCounted = true;
@@ -406,52 +406,18 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
         }
     }
 
-    /** 保留原计划及既有执行器，但计划失败不能再被吞成缺值。 */
+    /** 批读沿用入口捕获的请求，不在分帧之间重新获取连接或切换线程上下文。 */
     @Override
-    protected Map<String, Object> doReadPoints(List<DataPoint> points) {
+    protected BooleanSupplier captureBatchSource(String deviceId) {
         RequestScope scope = requestScope.get();
-        Set<String> requested = new LinkedHashSet<>();
-        points.forEach(point -> requested.add(point.getPointId()));
-        Map<Integer, List<ModbusReadPlan>> groups = new LinkedHashMap<>();
-        for (ModbusReadPlan plan : readPlans) {
-            if (plan.getPointOffsets().stream().anyMatch(offset -> requested.contains(offset.getPointId()))) {
-                groups.computeIfAbsent(plan.getUnitId(), ignored -> new ArrayList<>()).add(plan);
-            }
-        }
-        Map<String, Object> results = new ConcurrentHashMap<>();
-        List<CompletableFuture<Void>> tasks = new ArrayList<>();
-        for (List<ModbusReadPlan> group : groups.values()) {
-            tasks.add(CompletableFuture.runAsync(() -> {
-                requestScope.set(scope);
-                try {
-                    for (ModbusReadPlan plan : group) {
-                        try {
-                            byte[] raw = transport.read(plan.getUnitId(), plan.getRegisterType(),
-                                    plan.getStartAddress(), plan.getQuantity());
-                            boolean bits = plan.getRegisterType() == RegisterType.COIL
-                                    || plan.getRegisterType() == RegisterType.DISCRETE_INPUT;
-                            List<Boolean> values = bits
-                                    ? ModbusUtils.getCoilValues(raw, plan.getQuantity(), parity) : List.of();
-                            for (PointOffset offset : plan.getPointOffsets()) {
-                                if (!requested.contains(offset.getPointId())) continue;
-                                Object value = bits ? values.get(offset.getOffset()) : ModbusUtils.parseValue(
-                                        raw, offset.getOffset(), DataType.valueOf(offset.getDataType()), byteOrder);
-                                results.put(offset.getPointId(), value);
-                            }
-                        } catch (Exception error) {
-                            ReadFailure failure = readFailure(scope, error);
-                            for (PointOffset offset : plan.getPointOffsets()) {
-                                if (requested.contains(offset.getPointId())) results.put(offset.getPointId(), failure);
-                            }
-                        }
-                    }
-                } finally {
-                    requestScope.remove();
-                }
-            }, resolveModbusReadExecutor()));
-        }
-        CompletableFuture.allOf(tasks.toArray(new CompletableFuture[0])).join();
-        return results;
+        return () -> scope.fatalFailure.get() == null && configurationCurrent(scope)
+                && ownerCurrent(scope) && physicalCurrent(scope);
+    }
+
+    @Override
+    protected void recordReadFailure(Map<String, Object> results, List<String> pointIds, Exception error) {
+        ReadFailure failure = readFailure(requestScope.get(), error);
+        for (String pointId : pointIds) results.put(pointId, failure);
     }
 
     private ProcessResult completePointRead(RequestScope scope, DataPoint point, Object raw, long startedAt) {
@@ -1119,6 +1085,7 @@ public class Plc4xModbusTcpCollector extends AbstractModbusCollector {
         private final Set<String> reportedFailures = ConcurrentHashMap.newKeySet();
         private volatile List<DataPoint> points = List.of();
         private volatile ReadFailure unknownWrite;
+        private boolean batchRead;
         private boolean errorCounted;
 
         private RequestScope(Plc4xModbusTcpConnectionAdapter adapter, PlcConnection client, long generation, long version) {

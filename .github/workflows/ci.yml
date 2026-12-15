@@ -59,9 +59,17 @@ jobs:
           echo "检查 Jar：$jar_file"
           jar tf "$jar_file" | grep '^BOOT-INF/classes/com/wangbin/collector/Application.class$' > /dev/null
           python3 .github/verify-web-jar.py "$jar_file"
+          python3 .github/record-candidate.py "$jar_file" "$RUNNER_TEMP/candidate.json" --recipe ci
 
       - name: 扫描生产配置秘密
         run: node scripts/scan-config-secrets.mjs
+
+      - name: 保存本次构建来源与资源清单
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-candidate-manifest
+          path: ${{ runner.temp }}/candidate.json
+          if-no-files-found: error
 
       - name: 检查UTF-8编码
         shell: bash

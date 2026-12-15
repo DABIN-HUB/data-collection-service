@@ -112,7 +112,13 @@ class CloudFlushCoordinator {
     }
 
     private void flushDirtyDevices() {
-        Set<String> dirtyDevices = shadowManager.getDirtyDevices();
+        Set<String> dirtyDevices;
+        try {
+            dirtyDevices = shadowManager.getDirtyDevices();
+        } catch (RuntimeException failure) {
+            delivery.preparationUnknown(null, null);
+            throw failure;
+        }
         if (dirtyDevices.isEmpty()) {
             return;
         }
@@ -141,6 +147,7 @@ class CloudFlushCoordinator {
                 if (gatewayDeviceId == null || gatewayDeviceId.isBlank()) continue;
                 devicesByGateway.computeIfAbsent(gatewayDeviceId, key -> new ArrayList<>()).add(deviceId);
             } catch (RuntimeException exception) {
+                delivery.preparationUnknown(deviceId, null);
                 batchedDevices.add(deviceId);
                 log.warn("设备云身份恢复失败，设备={}，异常类型={}", deviceId, exception.getClass().getSimpleName());
             }
@@ -152,6 +159,7 @@ class CloudFlushCoordinator {
             try {
                 batchedDevices.addAll(tryFlushGatewayBatch(entry.getKey(), entry.getValue()));
             } catch (RuntimeException exception) {
+                entry.getValue().forEach(id -> delivery.preparationUnknown(id, entry.getKey()));
                 batchedDevices.addAll(entry.getValue());
                 log.warn("网关批量刷新准备失败，网关={}，异常类型={}", entry.getKey(), exception.getClass().getSimpleName());
             }
@@ -211,6 +219,7 @@ class CloudFlushCoordinator {
             }
         } catch (RuntimeException exception) {
             // 本轮异常保留脏数据，下轮再试；不能在持久化结果未知时立即改走单设备发送。
+            candidates.forEach(candidate -> delivery.preparationUnknown(candidate.deviceId, gatewayDeviceId));
             candidates.forEach(candidate -> handledDevices.add(candidate.deviceId));
             log.warn("网关批量刷新失败，网关={}，异常类型={}", gatewayDeviceId, exception.getClass().getSimpleName());
         } finally {
@@ -234,11 +243,13 @@ class CloudFlushCoordinator {
                 if (!gatewayDeviceId.equals(mappedGateway)) continue;
                 DeviceShadow shadow = shadowManager.getShadow(deviceId);
                 if (shadow == null || shadow.isEmpty()) {
+                    delivery.observeDecision(deviceId, gatewayDeviceId, true);
                     shadowManager.clearDirty(deviceId);
                     continue;
                 }
                 ReportData snapshot = buildSnapshot(shadow, gatewayDeviceId);
                 if (!snapshot.hasProperties()) {
+                    delivery.observeDecision(deviceId, gatewayDeviceId, true);
                     shadowManager.clearDirty(deviceId);
                     continue;
                 }
@@ -250,6 +261,7 @@ class CloudFlushCoordinator {
                 retained = true;
             } catch (RuntimeException exception) {
                 handledDevices.add(deviceId);
+                delivery.observeDecision(deviceId, gatewayDeviceId, false);
                 log.warn("设备批量刷新候选读取失败，设备={}，异常类型={}", deviceId, exception.getClass().getSimpleName());
             } finally {
                 if (session != null && !retained) abortFlush(session);
@@ -268,13 +280,14 @@ class CloudFlushCoordinator {
         return Optional.empty();
     }
     private void flushDevice(String deviceId) {
-        FlushSession session = tryOpenFlushSession(deviceId);
-        if (session == null) return;
-
+        FlushSession session = null;
         try {
+            session = tryOpenFlushSession(deviceId);
+            if (session == null) return;
             flushDeviceInSession(deviceId, session);
         } catch (RuntimeException exception) {
-            abortFlush(session);
+            delivery.preparationUnknown(deviceId, null);
+            if (session != null) abortFlush(session);
             throw exception;
         }
     }
@@ -283,11 +296,13 @@ class CloudFlushCoordinator {
         String gatewayDeviceId = ingress.restoreCloudContext(deviceId);
         DeviceShadow shadow = shadowManager.getShadow(deviceId);
         if (gatewayDeviceId == null) {
+            delivery.observeDecision(deviceId, null, false);
             log.warn("保留待上报影子，设备云身份暂时无法恢复，设备={}", deviceId);
             abortFlush(session);
             return;
         }
         if (shadow == null || shadow.isEmpty()) {
+            delivery.observeDecision(deviceId, gatewayDeviceId, true);
             shadowManager.clearDirty(deviceId);
             abortFlush(session);
             return;
@@ -295,6 +310,7 @@ class CloudFlushCoordinator {
 
         ReportData snapshot = buildSnapshot(shadow, gatewayDeviceId);
         if (!snapshot.hasProperties()) {
+            delivery.observeDecision(deviceId, gatewayDeviceId, true);
             shadowManager.clearDirty(deviceId);
             abortFlush(session);
             return;
@@ -302,6 +318,7 @@ class CloudFlushCoordinator {
 
         ReportConfig reportConfig = ingress.resolveReportConfig(deviceId);
         if (reportConfig == null || !reportConfig.validate()) {
+            delivery.observeDecision(deviceId, gatewayDeviceId, false);
             log.warn("跳过 刷新 because 上报 配置 is 无效, 设备={}", deviceId);
             abortFlush(session);
             return;
@@ -310,6 +327,7 @@ class CloudFlushCoordinator {
         if (delivery.shouldUseGatewayTopicForSubDevice(snapshot, reportConfig, gatewayDeviceId)) {
             ReportData propertyPack = delivery.buildSingleSubDevicePack(snapshot, reportConfig, gatewayDeviceId);
             if (propertyPack == null) {
+                delivery.observeDecision(deviceId, gatewayDeviceId, false);
                 log.warn("跳过 刷新 because 网关 属性包 is 无效, 设备={}", deviceId);
                 abortFlush(session);
                 return;
@@ -320,6 +338,7 @@ class CloudFlushCoordinator {
 
         List<ReportData> chunks = splitSnapshot(snapshot);
         if (chunks.isEmpty()) {
+            delivery.observeDecision(deviceId, gatewayDeviceId, true);
             shadowManager.clearDirty(deviceId);
             abortFlush(session);
             return;
@@ -451,6 +470,7 @@ class CloudFlushCoordinator {
                 data.addMetadata(CloudOutboxMetadataKeys.SHADOW_LIFECYCLE_ID, shadow.getLifecycleId());
             }
             Map<String, ValueMeta> latest = shadow.snapshot();
+            data.attachSources(shadow.snapshotSources());
             DeviceShadow.PointInfo primaryPoint = resolvePrimaryPointInfo(shadow, latest);
             if (primaryPoint != null) {
                 ReportData.applyPointInfo(data, primaryPoint.pointId(), primaryPoint.pointCode(), primaryPoint.pointName());

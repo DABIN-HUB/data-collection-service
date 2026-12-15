@@ -11,7 +11,7 @@
             <div class="state-pill"><dt>最近有效数据</dt><dd>{{ runtimeView.lastValid }}</dd></div>
           </dl>
           <div class="run-control-actions">
-            <el-button :loading="statusLoading" @click="loadConnectionStatus">{{ statusLoading ? '检查中' : '连接检查' }}</el-button>
+            <el-button :loading="statusLoading" @click="loadConnectionStatus">{{ statusLoading ? '检查中' : '刷新运行状态' }}</el-button>
             <el-button type="primary" :disabled="savingConnection || !ownsTarget(device.normalizedId)" @click="ownsTarget(device.normalizedId) && $emit('start', device.normalizedId)">启动采集</el-button>
             <el-button type="danger" plain :disabled="savingConnection || !ownsTarget(device.normalizedId)" @click="ownsTarget(device.normalizedId) && $emit('stop', device.normalizedId)">停止采集</el-button>
           </div>
@@ -37,15 +37,22 @@
             v-model="protocolModel"
             :fields="protocolFields"
             :protocol="protocolSchema.protocol"
-            :disabled="protocolLoading || savingConnection"
+            :disabled="versionWriting || !writable || protocolLoading || savingConnection || protocolConflict"
             @validate="protocolErrors = $event"
           />
+          <div v-if="protocolSchema && !protocolLoading" class="connection-preview">
+            <DeviceDebugPanel v-if="debugDraft" connection-only :device="debugDraft.device" :schema="protocolSchema"
+              :connection="debugDraft.connection" :target-device-id="device.normalizedId" :draft-id="debugDraft.draftId"
+              :points="noDebugPoints" :current="debugDraft.current" />
+            <p v-else role="status">{{ currentProtocolErrors.length ? '请先修正连接参数，再检查草稿。' : '请在配置操作结束后核对设备、协议与修订，再检查连接草稿。' }}</p>
+          </div>
           <div class="schema-actions">
-            <div class="schema-message"><span>保存更新协议连接配置；点位修改请在点位编辑中保存。</span><span v-if="connectionMessage" role="status">{{ connectionMessage }}</span></div>
+            <div class="schema-message"><span>{{ pointProtected ? '请先在点位编辑中保存或核对草稿，再更新连接配置。' : '保存更新协议连接配置；点位修改请在点位编辑中保存。' }}</span><span v-if="connectionMessage" role="status">{{ connectionMessage }}</span></div>
             <div class="schema-toolbar">
-              <el-button :loading="protocolLoading" :disabled="savingConnection" @click="loadProtocolConfig(true)">读取连接配置</el-button>
+              <el-button :loading="protocolLoading" :disabled="versionWriting || savingConnection || pointStore.isSaving(device.normalizedId)" @click="loadProtocolConfig(true)">读取连接配置</el-button>
               <el-button @click="showDiff">查看配置差异</el-button>
-              <el-button type="primary" :loading="savingConnection" :disabled="!ownsTarget(device.normalizedId) || protocolLoading || !configBundle || !protocolSchema" @click="saveProtocolConfig">保存协议配置</el-button>
+              <el-button v-if="!writable" :loading="access.loading" :title="permissionNotice" @click="refreshPermission">核对配置权限</el-button>
+              <el-button type="primary" :loading="savingConnection" :disabled="versionWriting || !writable || pointProtected || protocolConflict || !ownsTarget(device.normalizedId) || protocolLoading || !configBundle || !protocolSchema" @click="saveProtocolConfig">保存协议配置</el-button>
             </div>
           </div>
         </details>
@@ -59,6 +66,7 @@
               :key="tab.key"
               type="button"
               class="device-inner-tab"
+              :disabled="versionWriting"
               :class="{ 'is-active': activeTab === tab.key }"
               :aria-current="activeTab === tab.key ? 'page' : undefined"
               @click="setActiveTab(tab.key)"
@@ -69,7 +77,7 @@
           </nav>
           <div class="schema-toolbar data-toolbar">
             <el-button :loading="workbenchRowsLoading" @click="loadWorkbenchRows">刷新数据</el-button>
-            <el-button @click="pointEditVisible = !pointEditVisible">{{ pointEditVisible ? '收起编辑' : '编辑点位' }}</el-button>
+            <el-button @click="togglePointEditor">{{ pointEditVisible ? '收起编辑' : '编辑点位' }}</el-button>
           </div>
         </div>
 
@@ -127,7 +135,7 @@
               </template>
               <el-empty v-else description="点击表格行查看点位详情" />
               <div class="compact-detail-actions">
-                <button type="button" @click="pointEditVisible = !pointEditVisible">{{ pointEditVisible ? '收起' : '完整编辑' }}</button>
+                <button type="button" @click="togglePointEditor">{{ pointEditVisible ? '收起' : '完整编辑' }}</button>
                 <template v-if="selectedWorkbenchPoint">
                   <button type="button" @click="openPointRealtime(selectedWorkbenchPoint)">查看实时</button>
                   <button type="button" @click="$emit('open-history', { deviceId: device.normalizedId, pointRef: String(selectedWorkbenchPoint.pointId || selectedWorkbenchPoint.pointCode || selectedWorkbenchPoint.address || ''), pointName: selectedWorkbenchPoint.pointName, pointLabel: selectedWorkbenchPoint.pointCode || selectedWorkbenchPoint.pointName })">查看历史</button>
@@ -135,7 +143,10 @@
               </div>
             </aside>
           </div>
-          <PointEditor v-if="pointEditVisible" class="embedded-point-editor" :is-current="ownsTarget" :device-id="device.normalizedId" :protocol="protocolSchema" :protocol-code="protocolKey" @open-history="$emit('open-history', $event)" @open-realtime="$emit('open-realtime', $event)" />
+          <PointEditor v-if="pointEditVisible" ref="pointEditor" :key="device.normalizedId" :blocked="savingConnection || protocolLoading || protocolConflict"
+            :debug-draft="debugDraft" :connection-dirty="connectionDirty" class="embedded-point-editor" :is-current="ownsTarget"
+            :device-id="device.normalizedId" :protocol="protocolSchema" :protocol-code="protocolKey"
+            @open-history="$emit('open-history', $event)" @open-realtime="$emit('open-realtime', $event)" />
         </template>
         <RealtimeDataPanel
           v-else-if="activeTab === 'realtime'"
@@ -143,7 +154,16 @@
           :auto-refresh="true"
           :refresh-interval-ms="5000"
         />
-        <AlarmTablePanel v-else-if="activeTab === 'alarm'" :device-id="device.normalizedId" />
+        <AlarmTablePanel v-else-if="activeTab === 'alarm'" :key="device.normalizedId"
+          :device-id="device.normalizedId" :is-current="ownsTarget" />
+        <DeviceAcceptancePanel v-else-if="activeTab === 'acceptance'" :key="device.normalizedId"
+          :device-id="device.normalizedId" :is-current="ownsTarget" :operation="operation" />
+        <DeviceVersionPanel v-else-if="activeTab === 'versions' && device.configSource === 'local'" :key="device.normalizedId"
+          :device-id="device.normalizedId" :is-current="ownsTarget"
+          :diagnosis="diagnosis"
+          :blocked="savingConnection || protocolLoading || pointProtected || connectionDirty || protocolConflict"
+          @busy="versionWriting = $event" @restored="requireVersionReadback(device.normalizedId)" @reconcile="requireVersionReadback" />
+        <el-empty v-else-if="activeTab === 'versions'" description="只有本地配置可以查看和恢复版本。" />
         <LogPanel v-else :device-id="device.normalizedId" />
       </section>
 
@@ -175,9 +195,10 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 
-import { classifyConfigCommitResponse, getDeviceConfigBundle, getDeviceDiff, validateDeviceConfigBundle, commitDeviceConfigBundle } from "@/api/config.api";
+import { classifyConfigCommitResponse, getDeviceConfigBundle, getDeviceDiff, validateDeviceConfigBundle } from "@/api/config.api";
+import { ConfigPreviewError, saveWithConfigImpact } from "@/features/device/composables/useConfigSaveImpact";
 import { ApiRequestError } from "@/api/http";
 import { getDeviceRealtimeData } from "@/api/data.api";
 
@@ -186,8 +207,16 @@ import { normalizeRealtimeRows } from "@/features/realtime/utils/realtime-utils"
 import AlarmTablePanel from "@/components/alarm/AlarmTablePanel.vue";
 import LogPanel from "@/components/log/LogPanel.vue";
 import PointEditor from "@/features/point/components/PointEditor.vue";
+import DeviceDebugPanel from "@/features/device/components/DeviceDebugPanel.vue";
+import type { WorkbenchDebugDraft } from "@/api/device-debug.api";
+import DeviceAcceptancePanel from "@/features/acceptance/DeviceAcceptancePanel.vue";
+import DeviceVersionPanel from "@/features/device/components/DeviceVersionPanel.vue";
+import { preparePointJson } from "@/features/point/utils/point-json-draft";
+import { pointDifferences, verifyPointIdentities } from "@/features/point/utils/point-readback";
+import { usePointAccess } from "@/features/point/utils/use-point-access";
 import WorkbenchProtocolForm from "@/features/protocol/components/WorkbenchProtocolForm.vue";
 import RealtimeDataPanel from "@/components/realtime/RealtimeDataPanel.vue";
+import { usePointStore } from "@/stores/point.store";
 import { useDeviceStore } from "@/stores/device.store";
 import { normalizeDeviceStatusDetail, runtimePresentation, type DeviceStatusDetail } from "@/features/diagnostic/utils/device-runtime-utils";
 import { buildConnectionPayload, displayProtocolFieldDescription, extractProtocolModel, validateProtocolModel, type ConnectionPayload, type ProtocolFormModel } from "@/components/protocol/protocol-form-utils";
@@ -199,7 +228,7 @@ import {
   isSameDeviceRequestContext,
   shouldCommitDeviceProtocolSave
 } from "@/features/device/utils/device-request-lifecycle";
-import type { DeviceViewModel } from "@/types/device";
+import type { DeviceOperationResponse, DeviceViewModel } from "@/types/device";
 import type { DeviceConfigBundleResponse } from "@/types/config";
 import type { RealtimePointRow } from "@/types/monitor";
 import type { ProtocolSchema } from "@/types/protocol";
@@ -209,6 +238,8 @@ const deviceStore = useDeviceStore();
 let configSession = 0;
 const props = defineProps<{
   device: DeviceViewModel | null;
+  operation?: DeviceOperationResponse;
+  diagnosis?: { base: string; event?: string };
   isCurrent?: (id: string) => boolean;
 }>();
 
@@ -224,16 +255,21 @@ const emit = defineEmits<{
   "open-realtime": [{ deviceId: string; pointRef: string; pointName?: string; pointLabel?: string }];
 }>();
 
-type DeviceDataTab = "points" | "realtime" | "alarm" | "log";
+type DeviceDataTab = "points" | "realtime" | "alarm" | "log" | "versions" | "acceptance";
 
-const activeTab = ref<DeviceDataTab>("points");
+const activeTab = ref<DeviceDataTab>(props.diagnosis ? "versions" : "points");
 const dataTabs: Array<{ key: DeviceDataTab; label: string }> = [
   { key: "points", label: "点位列表" },
   { key: "realtime", label: "实时数据" },
   { key: "alarm", label: "告警" },
+  { key: "acceptance", label: "接入验收" },
+  { key: "versions", label: "配置版本" },
   { key: "log", label: "日志" }
 ];
 const protocolModel = ref<ProtocolFormModel>({});
+const versionWriting = ref(false);
+const modelBaseline = ref("{}");
+const connectionDirty = computed(() => JSON.stringify(protocolModel.value) !== modelBaseline.value);
 const protocolErrors = ref<string[]>([]);
 const protocolSchema = ref<ProtocolSchema | null>(null);
 const connectionConfig = ref<ConnectionPayload>({});
@@ -255,6 +291,28 @@ const workbenchRowsError = ref("");
 const currentPage = ref(1);
 const pageSize = ref(10);
 const pointEditVisible = ref(false);
+const pointEditor = ref<InstanceType<typeof PointEditor>>();
+const pointStore = usePointStore();
+const { access, writable, notice: permissionNotice, refresh: refreshPermission } = usePointAccess(() => ownsTarget(props.device?.normalizedId ?? ""));
+const pointProtected = computed(() => pointStore.protectedDraft(props.device?.normalizedId ?? ""));
+function requireVersionReadback(id: string) {
+  if (!ownsTarget(id)) return;
+  protocolConfigOwner.invalidate();
+  protocolLoading.value = false;
+  protocolConflict.value = true;
+  protocolError.value = "版本回退结果需要核对，请重新读取连接配置和点位。未自动启动采集。";
+  connectionMessage.value = "";
+  void loadWorkbenchRows();
+}
+async function togglePointEditor() {
+  if (versionWriting.value) return;
+  const editor = pointEditor.value;
+  const id = props.device?.normalizedId;
+  if (!id || !ownsTarget(id) || (editor && !await editor.mayLeave())) return;
+  if (editor !== pointEditor.value || !ownsTarget(id)) return;
+  pointEditVisible.value = !pointEditVisible.value;
+  if (pointEditVisible.value) activeTab.value = "points";
+}
 const selectedWorkbenchPoint = ref<RealtimePointRow | null>(null);
 
 const protocolConfigOwner = createLatestRequestOwner(isSameDeviceProtocolRequestContext);
@@ -286,6 +344,39 @@ const runtimeView = computed(() => {
     Boolean(deviceStore.runtimeErrors[id] || props.device?.runtimeStale));
 });
 const currentProtocolErrors = computed(() => validateProtocolModel(protocolFields.value, protocolModel.value));
+const noDebugPoints = Object.freeze([]);
+const connectionEpoch = ref(0);
+// 即使编辑后又改回原值，先前核对过的端点及其在途回执也不再属于本次草稿。
+// 表单按次替换模型；不随输入遍历完整点表，也不因运行状态轮询重建草稿。
+watch([configBundle, protocolModel, protocolSchema], () => { connectionEpoch.value++; }, { flush: "sync" });
+const debugTargetId = computed(() => {
+  const id = props.device?.normalizedId;
+  return id && ownsTarget(id) && !protocolConflict.value && !protocolLoading.value && !savingConnection.value
+    && !versionWriting.value && !pointStore.isSaving(id) && !protocolError.value ? id : null;
+});
+const debugDraft = computed<WorkbenchDebugDraft | null>(() => {
+  const id = debugTargetId.value;
+  const protocol = protocolKey.value;
+  const bundle = configBundle.value;
+  if (!id || !protocol || !bundle?.connection || bundle.deviceId !== id
+    || bundle.device?.deviceId !== id || bundle.device.protocolType !== protocol || protocolSchema.value?.protocol !== protocol
+    || (bundle.connection.deviceId != null && bundle.connection.deviceId !== id)
+    || [bundle.device.connectionType, bundle.connection.connectionType, bundle.connection.protocolType].some(code => code != null && code !== protocol)
+    || !Number.isSafeInteger(bundle.configVersion) || bundle.configVersion < 0 || bundle.persistedRevision == null
+    || !Number.isSafeInteger(bundle.persistedRevision) || bundle.persistedRevision < 0
+    || !protocolFields.value.length || currentProtocolErrors.value.length) return null;
+  const epoch = connectionEpoch.value;
+  const session = configSession;
+  const current = () => session === configSession && epoch === connectionEpoch.value
+    && debugTargetId.value === id && protocolKey.value === protocol;
+  try {
+    const connection = buildConnectionPayload(protocolFields.value, protocolModel.value, {
+      ...connectionConfig.value, deviceId: id, connectionType: protocol, protocolType: protocol
+    });
+    return { device: { normalizedId: id, protocolType: protocol }, draftId: `connection-${session}-${epoch}`,
+      connection, configVersion: bundle.configVersion, persistedRevision: bundle.persistedRevision, current };
+  } catch { return null; }
+});
 const protocolValidationText = computed(() => {
   if (protocolLoading.value) return "正在读取连接配置";
   if (protocolError.value) return "配置待处理，展开查看";
@@ -296,7 +387,20 @@ const protocolValidationText = computed(() => {
 const protocolValidationTone = computed(() => protocolError.value || currentProtocolErrors.value.length ? "is-warning" : protocolSchema.value && configBundle.value && !protocolLoading.value && protocolFields.value.length ? "is-success" : "is-muted");
 
 async function loadProtocolConfig(explicit = false) {
-  if (protocolConflict.value && !explicit) return;
+  if (versionWriting.value || protocolLoading.value) return;
+  if (connectionDirty.value) {
+    if (!explicit) return;
+    const id = props.device?.normalizedId;
+    const session = configSession;
+    const original = JSON.stringify(protocolModel.value);
+    try {
+      await ElMessageBox.confirm("读取将覆盖尚未保存的连接字段，不会修改点位草稿。", "放弃连接草稿？",
+        { confirmButtonText: "放弃并读取", cancelButtonText: "保留草稿", type: "warning" });
+    } catch { return; }
+    if (!id || !ownsTarget(id) || configSession !== session || versionWriting.value || savingConnection.value
+      || protocolLoading.value || original !== JSON.stringify(protocolModel.value)) return;
+  }
+  if (pointStore.isSaving(props.device?.normalizedId ?? "") || (protocolConflict.value && !explicit)) return;
   const requestContext = currentProtocolConfigContext();
   if (!requestContext.deviceId || !requestContext.protocolKey) {
     return;
@@ -334,6 +438,7 @@ async function loadProtocolConfig(explicit = false) {
     protocolError.value = "";
     connectionConfig.value = nextConnectionConfig;
     protocolModel.value = nextProtocolModel;
+    modelBaseline.value = JSON.stringify(nextProtocolModel);
     connectionMessage.value = "连接配置已读取";
   } catch (error) {
     if (!protocolConfigOwner.canCommit(ticket, currentProtocolConfigContext()) || epoch !== (deviceStore.deviceEpochs[requestContext.deviceId] || 0) || deviceStore.isDeviceOperating(requestContext.deviceId)) {
@@ -415,6 +520,8 @@ async function loadWorkbenchRows() {
 }
 
 async function saveProtocolConfig() {
+  if (versionWriting.value || !writable.value || pointProtected.value || protocolLoading.value || !protocolSchema.value) return;
+  const auth = access.generation;
   const targetContext = currentProtocolConfigContext();
   if (!ownsTarget(targetContext.deviceId) || !targetContext.protocolKey || !props.device) {
     return;
@@ -427,6 +534,7 @@ async function saveProtocolConfig() {
   const session = configSession;
   const targetFields = [...protocolFields.value];
   const targetModel = { ...protocolModel.value };
+  const submittedModel = JSON.stringify(targetModel);
   const targetConnectionConfig = cloneConnectionPayload(connectionConfig.value);
   const targetDeviceName = props.device.displayName || props.device.normalizedId || targetContext.deviceId;
   const errors = validateProtocolModel(targetFields, targetModel);
@@ -438,6 +546,12 @@ async function saveProtocolConfig() {
 
   protocolError.value = "";
   let revisionConflict = false;
+  let submitted = false;
+  let cancelled = false;
+  const readback: { bundle?: DeviceConfigBundleResponse } = {};
+  const current = () => session === configSession && auth === access.generation && writable.value && ownsTarget(targetContext.deviceId)
+    && submittedModel === JSON.stringify(protocolModel.value)
+    && shouldCommitDeviceProtocolSave(targetContext, currentProtocolConfigContext());
   try {
     const payload = buildConnectionPayload(targetFields, targetModel, {
       ...targetConnectionConfig,
@@ -446,25 +560,67 @@ async function saveProtocolConfig() {
       protocolType: targetContext.protocolKey
     });
     const currentBundle = configBundle.value;
-    if (!currentBundle?.device || !currentBundle.connection) {
-      throw new Error("完整设备配置尚未加载");
+    if (!currentBundle?.device || !currentBundle.connection || !Array.isArray(currentBundle.points)
+      || currentBundle.deviceId !== targetContext.deviceId || !Number.isSafeInteger(currentBundle.persistedRevision)
+      || Number(currentBundle.persistedRevision) < 0 || !Number.isSafeInteger(currentBundle.configVersion) || currentBundle.configVersion < 0) {
+      throw new Error("完整设备配置或修订尚未加载");
     }
+    // 连接保存同样提交完整点表，不能用空数组替代缺失数据或绕过点位 JSON 校验。
+    verifyPointIdentities(currentBundle.points, targetContext.deviceId);
+    const checked = preparePointJson(currentBundle.points, protocolSchema.value.pointFields ?? []);
+    if (!checked.ok) throw new Error(checked.issue.message);
     const bundlePayload = {
       baseVersion: currentBundle.configVersion,
       ...(currentBundle.persistedRevision !== undefined ? { baseRevision: currentBundle.persistedRevision } : {}),
       device: { ...currentBundle.device, deviceId: targetContext.deviceId },
       connection: payload,
-      points: currentBundle.points || []
+      points: currentBundle.points
     };
     const operation = await deviceStore.operate(async () => {
       try {
         const validation = await validateDeviceConfigBundle(targetContext.deviceId, bundlePayload);
-        if (session !== configSession || !ownsTarget(targetContext.deviceId) || !shouldCommitDeviceProtocolSave(targetContext, currentProtocolConfigContext())) {
+        if (!current() || pointProtected.value) {
           throw new DeviceOperationCancelled("操作目标已变化，未提交连接配置");
         }
-        if (!validation.valid) throw new Error(validation.errors?.join("；") || "设备配置校验失败");
-        return await commitDeviceConfigBundle(targetContext.deviceId, bundlePayload);
+        if (validation.currentVersion !== bundlePayload.baseVersion || ("currentRevision" in validation && validation.currentRevision !== bundlePayload.baseRevision)) {
+          revisionConflict = true;
+          throw new Error("配置已变化，本次未提交，请重新读取连接配置并核对。");
+        }
+        if (validation.valid !== true) throw new Error(validation.errors?.join("；") || "设备配置校验失败");
+        const result = await saveWithConfigImpact(targetContext.deviceId, bundlePayload,
+          () => current() && !pointProtected.value, false, () => { submitted = true; });
+        if (!result) {
+          cancelled = true;
+          throw new DeviceOperationCancelled("保存已取消，未提交连接配置");
+        }
+        if (!current()) throw new DeviceOperationCancelled("设备或权限已变化，原提交需重新核对");
+        if (classifyConfigCommitResponse(result, targetContext.deviceId) !== "normal") return result;
+        // 完整包包含点表，保留设备操作锁直至核对同一版本和每个点位。
+        try {
+          const data = await getDeviceConfigBundle(targetContext.deviceId);
+          if (!current()) throw new DeviceOperationCancelled("配置回读上下文已变化");
+          if (data.deviceId !== targetContext.deviceId || data.device?.deviceId !== targetContext.deviceId
+            || !data.connection || (data.connection.deviceId != null && data.connection.deviceId !== targetContext.deviceId)
+            || !Number.isSafeInteger(data.persistedRevision) || Number(data.persistedRevision) < Number(currentBundle.persistedRevision)
+            || !Number.isSafeInteger(data.configVersion) || data.configVersion < 0 || result.configVersion !== data.configVersion
+            || result.persistedRevision !== data.persistedRevision || result.previousVersion !== currentBundle.configVersion
+            || result.pointCount !== bundlePayload.points.length || result.reconciled === false || result.deviceIds !== undefined
+            || !Array.isArray(data.points) || pointDifferences(bundlePayload.points, data.points, targetContext.deviceId).length) {
+            throw new Error("配置回读不一致");
+          }
+          readback.bundle = data;
+          return result;
+        } catch (error) {
+          if (error instanceof DeviceOperationCancelled) throw error;
+          revisionConflict = true;
+          throw new Error("配置已保存，但回读失败或点位不一致。草稿已保留，请显式重新读取配置核对。", { cause: error });
+        }
       } catch (error) {
+        if (error instanceof DeviceOperationCancelled || revisionConflict) throw error;
+        if (error instanceof ConfigPreviewError) {
+          revisionConflict = error.conflict;
+          throw error;
+        }
         if (error instanceof ApiRequestError && (error.httpStatus === 409 || error.machineCode === "CONFIG_VERSION_CONFLICT")) {
           revisionConflict = true;
           throw new Error("设备持久配置已变化，草稿已保留；请显式重新加载连接配置并核对修改后再保存", { cause: error });
@@ -473,9 +629,21 @@ async function saveProtocolConfig() {
           revisionConflict = true;
           throw new Error("数据库提交结果待核对，草稿已保留；请勿重复提交，显式重新加载连接配置后核对", { cause: error });
         }
+        if (submitted && !(error instanceof ApiRequestError && [400, 422].includes(error.httpStatus ?? 0))) {
+          revisionConflict = true;
+          throw new Error("提交结果未确认，草稿已保留。请显式回读核对，勿重复提交。", { cause: error });
+        }
         throw error;
       }
     }, targetContext.deviceId);
+    if (auth !== access.generation || !writable.value) {
+      if (submitted && session === configSession) {
+        protocolConflict.value = true;
+        protocolError.value = "权限已变化，提交结果待核对。请重新核对权限及配置。";
+      }
+      return;
+    }
+    if (cancelled) return;
     if (!operation.ok || !operation.result) throw new Error(operation.error || "协议连接配置保存失败");
     const result = operation.result;
     let outcome: ReturnType<typeof classifyConfigCommitResponse>;
@@ -494,9 +662,15 @@ async function saveProtocolConfig() {
         ElMessage.warning(recoveryMessage);
         return;
       }
-      connectionConfig.value = payload;
-      configBundle.value = { ...currentBundle, connection: payload, configVersion: result.configVersion!,
-        ...(result.persistedRevision !== undefined ? { persistedRevision: result.persistedRevision } : {}) };
+      const verified = readback.bundle;
+      if (!verified?.connection) {
+        revisionConflict = true;
+        throw new Error("保存结果尚未核实，请重新读取配置");
+      }
+      connectionConfig.value = verified.connection;
+      configBundle.value = verified;
+      protocolModel.value = extractProtocolModel(targetFields, verified.connection);
+      modelBaseline.value = JSON.stringify(protocolModel.value);
       connectionMessage.value = `完整设备配置已保存，配置版本 v${result.configVersion}`;
       ElMessage.success("协议连接配置已保存");
       return;
@@ -556,6 +730,7 @@ function resetProtocolReadState() {
   pendingProtocolRead.value = false;
   configBundle.value = null;
   protocolModel.value = {};
+  modelBaseline.value = "{}";
   protocolErrors.value = [];
   protocolSchema.value = null;
   connectionConfig.value = {};
@@ -593,7 +768,10 @@ function capabilityTag(value?: string): "success" | "warning" | "danger" | "info
   return "info";
 }
 
-function setActiveTab(tab: DeviceDataTab) {
+async function setActiveTab(tab: DeviceDataTab) {
+  if (versionWriting.value) return;
+  const editor = pointEditor.value;
+  if (editor && tab !== "points" && (!await editor.mayLeave() || editor !== pointEditor.value)) return;
   activeTab.value = tab;
   if (tab === "points") {
     loadWorkbenchRows().catch(() => undefined);
@@ -692,6 +870,10 @@ function pointRowClassName({ row }: { row: RealtimePointRow }): string {
   return selectedWorkbenchPoint.value && pointRowKey(row) === pointRowKey(selectedWorkbenchPoint.value) ? "is-selected-point" : "";
 }
 
+watch(() => props.diagnosis, target => {
+  // 迟到的设备清单可以补定位，但不绕开点表草稿的离开保护。
+  if (target && !pointProtected.value && !versionWriting.value) void setActiveTab("versions");
+});
 watch(activeTab, (tab) => {
   if (tab === "points") {
     loadProtocolConfig().catch(() => undefined);
@@ -945,6 +1127,12 @@ onBeforeUnmount(() => {
 
 .protocol-config-collapse[open] > .el-alert {
   margin: 14px 18px;
+}
+
+.connection-preview {
+  min-width: 0;
+  margin-inline: 18px;
+  border-top: 1px solid var(--el-border-color-lighter);
 }
 
 .device-config-workbench-pane .protocol-config-collapse button.protocol-name-badge {

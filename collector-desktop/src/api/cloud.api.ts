@@ -3,6 +3,8 @@ import type {
   CloudFlushResponse,
   CloudOutboxDetail,
   CloudOutboxListItem,
+  CloudReconciliationReport,
+  CloudReconciliationScope,
   CloudReportResultPage,
   CloudReportResultQueryParams,
   CloudTestResponse
@@ -37,4 +39,50 @@ export function flushCloudOutbox(): Promise<CloudFlushResponse> {
 }
 export function testCloudLink(): Promise<CloudTestResponse> {
   return requestApiData<CloudTestResponse>({ url: "/api/cloud/test", method: "POST" });
+}
+
+const validCount = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const validTime = (value: unknown): value is number => typeof value === "number" && validCount(value)
+  && value > 0 && Number.isFinite(new Date(value).getTime());
+const validText = (value: unknown) => typeof value === "string" && value.trim().length > 0 && value.length <= 256;
+const validStatus = (value: unknown) => value == null || value === "PUBLISHED" || value === "FAILED" || value === "ACK_CONFIRMED";
+
+export async function reconcileCloudResults(params: CloudReconciliationScope): Promise<CloudReconciliationReport> {
+  const report = await requestApiData<CloudReconciliationReport>({
+    url: "/api/cloud/results/reconciliation", method: "GET", params
+  });
+  const scope = report?.scope;
+  if (!scope || scope.startTs !== params.startTs || scope.endTs !== params.endTs
+      || (scope.deviceId ?? "") !== (params.deviceId ?? "") || (scope.gatewayDeviceId ?? "") !== (params.gatewayDeviceId ?? "")
+      || (scope.cloudDeviceId ?? "") !== (params.cloudDeviceId ?? "") || !validTime(report.observedAt)
+      || !["READY", "STARTING", "DISABLED", "UNAVAILABLE"].includes(report.evidenceState)
+      || !["SUCCESS", "DISABLED", "UNAVAILABLE"].includes(report.readStatus)
+      || (report.pendingCount != null && !validCount(report.pendingCount))
+      || (report.missingCount != null && !validCount(report.missingCount))
+      || (report.firstCheckpoint != null && !validTime(report.firstCheckpoint))
+      || (report.lastCheckpoint != null && !validTime(report.lastCheckpoint))
+      || typeof report.complete !== "boolean" || typeof report.closed !== "boolean" || typeof report.truncated !== "boolean"
+      || !Array.isArray(report.warnings) || !report.warnings.every(validText) || !Array.isArray(report.items) || report.items.length > 500
+      || report.items.some(row => !validText(row?.messageId) || !Array.isArray(row.devices) || row.devices.length > 64
+        || !row.devices.every(validText) || new Set(row.devices).size !== row.devices.length
+        || (row.gateway != null && !validText(row.gateway)) || (row.cloud != null && !validText(row.cloud))
+        || !validStatus(row.terminal) || !validStatus(row.archived)
+        || (row.completedAt != null && (!validTime(row.completedAt) || row.completedAt < params.startTs || row.completedAt >= params.endTs))
+        || !Array.isArray(row.stages) || !row.stages.every(validText) || !Array.isArray(row.differences)
+        || !row.differences.every(validText) || typeof row.opening !== "boolean"
+        || typeof row.closing !== "boolean" || typeof row.added !== "boolean"
+        || (scope.deviceId && !row.devices.includes(scope.deviceId)) || (scope.gatewayDeviceId && row.gateway !== scope.gatewayDeviceId)
+        || (scope.cloudDeviceId && row.cloud !== scope.cloudDeviceId))
+      || new Set(report.items.map(row => row.messageId)).size !== report.items.length
+      || (report.closed && (report.truncated || report.warnings.length > 0
+        || report.readStatus !== "SUCCESS" || report.evidenceState !== "READY" || report.pendingCount !== 0
+        || report.missingCount !== 0 || !report.firstCheckpoint || report.firstCheckpoint >= params.startTs
+        || !report.lastCheckpoint || report.lastCheckpoint < params.endTs || report.lastCheckpoint > report.observedAt))
+      || (report.complete && (!report.closed || report.items.some(row => row.differences.length || row.closing
+        || row.devices.length === 0 || (row.terminal ?? null) !== (row.archived ?? null)
+        || (row.terminal != null && !row.completedAt) || row.stages.some(stage => ["REPORT_REJECTED", "PREPARATION_UNKNOWN",
+          "STAGE_UNKNOWN", "NOT_STAGED", "HISTORY_MISSING", "STAGING_FAILED"].includes(stage)))))) {
+    throw new Error("云结果对账响应不完整或归属不符");
+  }
+  return report;
 }

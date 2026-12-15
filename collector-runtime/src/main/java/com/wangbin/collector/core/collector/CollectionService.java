@@ -2,6 +2,7 @@ package com.wangbin.collector.core.collector;
 
 import com.wangbin.collector.core.collector.scheduler.CollectionScheduler;
 import com.wangbin.collector.core.collector.runtime.RuntimeStateCoordinator;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.StartOperation;
 import com.wangbin.collector.core.collector.statistics.CollectionStatistics;
 import com.wangbin.collector.core.config.manager.ConfigManager;
 import lombok.RequiredArgsConstructor;
@@ -29,15 +30,23 @@ public class CollectionService {
      * 处理组件生命周期。
      */
     public boolean startDevice(String deviceId) {
+        return startDevice(deviceId, null);
+    }
+
+    public boolean startDevice(String deviceId, StartOperation operation) {
         if (configManager.isPersistedConfigurationDevice(deviceId)) {
-            return collectionScheduler.startDevice(deviceId);
+            return scheduleStart(deviceId, operation);
         }
         boolean prepared = configManager.refreshDeviceConfig(deviceId);
         if (!prepared) {
             log.warn("设备 {} 配置重载失败，跳过启动", deviceId);
             return false;
         }
-        return collectionScheduler.startDevice(deviceId);
+        return scheduleStart(deviceId, operation);
+    }
+
+    private boolean scheduleStart(String deviceId, StartOperation operation) {
+        return operation == null ? collectionScheduler.startDevice(deviceId) : collectionScheduler.startDevice(deviceId, operation);
     }
 
     /**
@@ -45,11 +54,15 @@ public class CollectionService {
      * 该流程会避开远端刷新，避免删除仅存在于本地的配置。
      */
     public boolean startLocalDevice(String deviceId) {
+        return startLocalDevice(deviceId, null);
+    }
+
+    public boolean startLocalDevice(String deviceId, StartOperation operation) {
         if (!configManager.isLocalTemporaryDevice(deviceId)) {
             log.warn("设备 {} 不是本地临时设备，跳过本地启动", deviceId);
             return false;
         }
-        return collectionScheduler.startDevice(deviceId);
+        return scheduleStart(deviceId, operation);
     }
 
     /**

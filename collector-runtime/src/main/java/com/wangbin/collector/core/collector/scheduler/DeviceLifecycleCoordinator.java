@@ -5,6 +5,7 @@ import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.core.collector.manager.CollectionManager;
 import com.wangbin.collector.core.collector.protocol.base.ProtocolCollector;
 import com.wangbin.collector.core.collector.runtime.AcquisitionRuntimeTracker;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.StartOperation;
 import com.wangbin.collector.core.collector.statistics.CollectionStatistics;
 import com.wangbin.collector.core.port.CollectionHealthReporter;
 import com.wangbin.collector.core.config.manager.ConfigManager;
@@ -96,6 +97,11 @@ public class DeviceLifecycleCoordinator {
     }
 
     public boolean startDevice(String deviceId) {
+        return startDevice(deviceId, null);
+    }
+
+    /** 同一设备已在启动或运行时只返回原有受理语义，不能把本次操作挂到旧代次。 */
+    public boolean startDevice(String deviceId, StartOperation operation) {
         try {
             StartReservation reservation;
             DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
@@ -109,7 +115,7 @@ public class DeviceLifecycleCoordinator {
             } finally {
                 releaseLifecycleLock(deviceId, lifecycleLock);
             }
-            return reservation != null && continueReservedStart(reservation);
+            return reservation != null && continueReservedStart(reservation, operation);
         } catch (Exception e) {
             log.error("启动设备失败, 设备={}", deviceId, e);
             return false;
@@ -118,6 +124,7 @@ public class DeviceLifecycleCoordinator {
 
     /** 保存后启动只沿用已有 RUNNING 意图；并发 STOP 优先于保存请求。 */
     public StartAfterConfigSaveResult startDeviceAfterConfigSave(String deviceId, long expectedIntentRevision) {
+        StartOperation operation = StartOperation.create(deviceId);
         StartReservation reservation;
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
@@ -142,11 +149,15 @@ public class DeviceLifecycleCoordinator {
         } finally {
             releaseLifecycleLock(deviceId, lifecycleLock);
         }
-        boolean accepted = reservation != null && continueReservedStart(reservation);
-        return new StartAfterConfigSaveResult(accepted, accepted ? "ACCEPTED" : "FAILED");
+        boolean accepted = reservation != null && continueReservedStart(reservation, operation);
+        return new StartAfterConfigSaveResult(accepted, accepted ? "ACCEPTED" : "FAILED", accepted ? operation : null);
     }
 
-    public record StartAfterConfigSaveResult(boolean accepted, String status) { }
+    public record StartAfterConfigSaveResult(boolean accepted, String status, StartOperation operation) {
+        public StartAfterConfigSaveResult(boolean accepted, String status) {
+            this(accepted, status, null);
+        }
+    }
 
     /** 只读取既有重启任务的所有权，不在设备生命周期锁中取得协调器全局锁。 */
     void setConfigRestartPending(java.util.function.Predicate<String> pending) {
@@ -213,13 +224,17 @@ public class DeviceLifecycleCoordinator {
 
 
     boolean continueReservedStart(StartReservation reservation) {
+        return continueReservedStart(reservation, null);
+    }
+
+    private boolean continueReservedStart(StartReservation reservation, StartOperation operation) {
         if (reservation == null) {
             return false;
         }
         String deviceId = reservation.deviceId();
         StartPreparation preparation;
         try {
-            preparation = prepareReservedStart(reservation);
+            preparation = prepareReservedStart(reservation, operation);
             if (preparation == null) {
                 cleanupFailedStart(deviceId, reservation.generation());
                 return false;
@@ -232,22 +247,28 @@ public class DeviceLifecycleCoordinator {
         return continuePreparedStart(deviceId, preparation);
     }
 
-    private StartPreparation prepareReservedStart(StartReservation reservation) throws Exception {
+    private StartPreparation prepareReservedStart(StartReservation reservation, StartOperation operation) throws Exception {
         String deviceId = reservation.deviceId();
         // 读取和校验 SQLite 配置期间不得持有设备锁，以便停止操作使本次启动预留失效。
         if (!isReservedIntentCurrent(reservation)) return null;
         ConfigManager.LocalStartConfiguration localConfiguration =
                 deviceStartPreparer.loadLocalStartConfiguration(deviceId);
+        StartPreparation prepared;
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(reservation.deviceId());
         try {
             if (!isReservedIntentCurrent(reservation)) return null;
             if (!deviceStartPreparer.installLocalStartConfiguration(deviceId, reservation.generation(), localConfiguration)) {
                 return null;
             }
-            return deviceStartPreparer.prepareReserved(reservation);
+            prepared = deviceStartPreparer.prepareReserved(reservation);
         } finally {
             releaseLifecycleLock(reservation.deviceId(), lifecycleLock);
         }
+        if (prepared == null || localConfiguration == null) return prepared;
+        // 在准备完成后复核持久修订。启动安装与准备之间如有写入，不把新运行版本绑定到旧修订。
+        var source = deviceStartPreparer.captureSource(deviceId, localConfiguration);
+        return new StartPreparation(prepared.deviceInfo(), prepared.dataPoints(), prepared.generation(),
+                prepared.connectTimeoutMs(), source, operation);
     }
 
     private boolean isReservedIntentCurrent(StartReservation reservation) {
@@ -405,7 +426,7 @@ public class DeviceLifecycleCoordinator {
         Runnable cancellation = null;
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         try {
-            long revision = runtimeState.requestStopped(deviceId);
+            long revision = runtimeState.requestStopped(deviceId, true);
             cancellation = captureConfigCancellation.apply(deviceId, revision);
             log.info("设备停止意图 deviceId={} action=STOP desiredState={} intentRevision={}",
                     deviceId, runtimeState.getDesiredState(deviceId), revision);
@@ -622,6 +643,7 @@ public class DeviceLifecycleCoordinator {
         if (generation == 0L && info != null) generation = info.getGeneration();
         if (generation == 0L) return;
         collectionTaskGuard.clearDeviceIfCurrent(deviceId, generation);
+        deviceLifecycleCleanup.cancelInvalidatedReconnect(deviceId, generation);
         cancelStartingFutureIfGeneration(deviceId, generation);
         runtimeState.clearStartingIfGeneration(deviceId, generation);
     }
@@ -644,6 +666,8 @@ public class DeviceLifecycleCoordinator {
     private boolean completeStartAfterConnect(String deviceId, StartPreparation preparation) {
         DeviceLifecycleLock lifecycleLock = acquireLifecycleLock(deviceId);
         long generation = preparation.generation();
+        long startedMs;
+        boolean bound;
         List<DeviceBatchTask> batchTasks = List.of();
         try {
             if (!isStartGenerationCurrent(deviceId, generation)) {
@@ -681,6 +705,7 @@ public class DeviceLifecycleCoordinator {
                 discardStaleStart(deviceId, generation);
                 return false;
             }
+            startedMs = System.currentTimeMillis();
             if (acquisitionRuntimeTracker != null) {
                 java.util.Set<String> pollingPointIds = new java.util.HashSet<>();
                 for (DeviceBatchTask task : batchTasks) {
@@ -692,13 +717,21 @@ public class DeviceLifecycleCoordinator {
             }
             collectionStatistics.startCollection(deviceId, preparation.dataPoints().size());
             collectionHealthReporter.markDeviceStarted(deviceId);
+            long applied = runtimeState.getAppliedConfigVersion(deviceId);
+            bound = preparation.source() != null && isRunningGenerationCurrent(deviceId, generation)
+                    && runtimeState.getDesiredState(deviceId) == SchedulerRuntimeState.DesiredState.RUNNING
+                    && !runtimeState.isClosed() && deviceStartPreparer.bindSource(preparation.source(), generation, applied);
+            if (bound && acquisitionRuntimeTracker != null && preparation.operation() != null) {
+                acquisitionRuntimeTracker.bindStart(deviceId, generation, applied, preparation.operation());
+            }
             log.info("设备连接完成并注册任务 deviceId={} generation={} desiredState={} running=true configVersion={} batchTasks={}",
                     deviceId, generation, runtimeState.getDesiredState(deviceId),
                     runtimeState.getAppliedConfigVersion(deviceId), batchTasks.size());
-            return true;
         } finally {
             releaseLifecycleLock(deviceId, lifecycleLock);
         }
+        if (bound) deviceStartPreparer.recordActivation(preparation.source(), generation, startedMs);
+        return true;
     }
 
     private boolean isStartGenerationCurrent(String deviceId, long generation) {

@@ -53,11 +53,12 @@ public class DirectJdbcTdengineTelemetryWriter implements TdengineTelemetryWrite
             String sql = buildSingleTableInsert(target, rows);
             long sqlBuildNanos = System.nanoTime() - sqlStartedAt;
             long executeStartedAt = System.nanoTime();
+            int affected;
             try (Statement statement = connection.createStatement()) {
-                statement.executeUpdate(sql);
+                affected = statement.executeUpdate(sql);
             }
             long executeNanos = System.nanoTime() - executeStartedAt;
-            return TdengineWriteOutcome.success(rows.size(), 1, false,
+            return TdengineWriteOutcome.success(affected, 1, false,
                     connectionAcquireNanos, sqlBuildNanos, executeNanos, System.nanoTime() - startedAt);
         } catch (SQLException exception) {
             long total = System.nanoTime() - startedAt;
@@ -80,11 +81,12 @@ public class DirectJdbcTdengineTelemetryWriter implements TdengineTelemetryWrite
             String sql = buildMultiTableInsert(database, tables);
             long sqlBuildNanos = System.nanoTime() - sqlStartedAt;
             long executeStartedAt = System.nanoTime();
+            int affected;
             try (Statement statement = connection.createStatement()) {
-                statement.executeUpdate(sql);
+                affected = statement.executeUpdate(sql);
             }
             long executeNanos = System.nanoTime() - executeStartedAt;
-            return TdengineWriteOutcome.success(rows, tables.size(), true,
+            return TdengineWriteOutcome.success(affected, tables.size(), true,
                     connectionAcquireNanos, sqlBuildNanos, executeNanos, System.nanoTime() - startedAt);
         } catch (SQLException exception) {
             long total = System.nanoTime() - startedAt;

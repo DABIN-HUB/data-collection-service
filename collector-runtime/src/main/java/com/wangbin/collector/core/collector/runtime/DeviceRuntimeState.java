@@ -23,7 +23,34 @@ public record DeviceRuntimeState(String deviceId,
                                  int failedPointCount,
                                  int stalePointCount,
                                  Map<String, PointAcquisitionSnapshot> points,
+                                 long generatedAt,
+                                 AcquisitionDiagnostics.Evidence acquisitionEvidence) {
+    public DeviceRuntimeState(String deviceId,
+                                 DeviceRuntimeSnapshot runtime,
+                                 String protocolType,
+                                 String transportType,
+                                 TransportStatus transport,
+                                 ProtocolStatus protocol,
+                                 DeviceHealth health,
+                                 String healthReason,
+                                 boolean ready,
+                                 AcquisitionStatus acquisition,
+                                 long generation,
+                                 long firstValueAt,
+                                 long firstValueDeadlineAt,
+                                 long lastValueAt,
+                                 long lastEventAt,
+                                 int configuredPointCount,
+                                 int observedPointCount,
+                                 int failedPointCount,
+                                 int stalePointCount,
+                                 Map<String, PointAcquisitionSnapshot> points,
                                  long generatedAt) {
+        this(deviceId, runtime, protocolType, transportType, transport, protocol, health, healthReason,
+                ready, acquisition, generation, firstValueAt, firstValueDeadlineAt, lastValueAt, lastEventAt,
+                configuredPointCount, observedPointCount, failedPointCount, stalePointCount, points, generatedAt, null);
+    }
+
     public enum TransportStatus { UNKNOWN, CONNECTING, CONNECTED, DISCONNECTED }
     public enum ProtocolStatus { UNKNOWN, STOPPED, NEGOTIATING, READY, ERROR }
     public enum DeviceHealth { OFFLINE, ONLINE_NO_DATA, ONLINE_PARTIAL, ONLINE_HEALTHY, DEGRADED }

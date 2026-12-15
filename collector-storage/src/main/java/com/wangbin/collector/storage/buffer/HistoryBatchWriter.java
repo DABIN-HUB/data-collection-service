@@ -388,9 +388,10 @@ public class HistoryBatchWriter {
     private BatchWriteAttempt executeBatchWrite(List<HistoryWriteRequest> batch) {
         try {
             HistoryBatchWriteResult result = historyWriteBuffer.writeBatchOrBuffer(batch);
-            if (result == null) {
+            if (result == null || result.rows() != batch.size()
+                    || result.fallbackRows() != (result.directSuccess() ? 0 : batch.size())) {
                 return new BatchWriteAttempt(null,
-                        new IllegalStateException("history batch write returned null result"));
+                        new IllegalStateException("历史批量写入回执与原请求行数不符"));
             }
             return new BatchWriteAttempt(result, null);
         } catch (RuntimeException exception) {
@@ -464,7 +465,9 @@ public class HistoryBatchWriter {
         synchronized (state) {
             while (!state.queue.isEmpty()) {
                 BatchFlushTask next = state.queue.peekFirst();
-                if (!tasks.isEmpty() && rows + next.batch.size() > maxRows) {
+                // 合并回执只有整批归宿，不能将普通批和停机批混合后按首个任务分摊。
+                if (!tasks.isEmpty() && (rows + next.batch.size() > maxRows
+                        || next.shutdownOwned != tasks.get(0).shutdownOwned)) {
                     break;
                 }
                 state.queue.removeFirst();
@@ -513,7 +516,8 @@ public class HistoryBatchWriter {
             try {
                 synchronized (state) {
                     BatchFlushTask next = state.queue.peekFirst();
-                    if (next == null || rows + next.batch.size() > maxRows) {
+                    if (next == null || rows + next.batch.size() > maxRows
+                            || next.shutdownOwned != existingTasks.get(0).shutdownOwned) {
                         continue;
                     }
                     state.queue.removeFirst();
@@ -693,13 +697,14 @@ public class HistoryBatchWriter {
                                               boolean recordFallbackOutcome) {
         if (attempt.exception() != null) {
             batchWriteFailure.increment();
-            fallbackBatch(task.batch, attempt.exception(), false);
+            fallbackBatch(task.batch, attempt.exception(), task.shutdownOwned);
         } else if (attempt.result().directSuccess()) {
             batchWriteSuccess.increment();
+            if (task.shutdownOwned) shutdownFlushedRows.add(task.batch.size());
         } else {
             batchWriteFailure.increment();
             if (recordFallbackOutcome) {
-                recordBatchFallback(attempt.result(), false);
+                recordBatchFallback(attempt.result(), task.shutdownOwned);
             }
         }
         flushedBatches.increment();
@@ -1277,9 +1282,6 @@ public class HistoryBatchWriter {
                         && attempt.result() != null
                         && !attempt.result().directSuccess()) {
                     combinedFallbackRecorded = true;
-                }
-                if (task.shutdownOwned) {
-                    shutdownFlushedRows.add(task.batch.size());
                 }
                 flushExecutorCompletedBatches.increment();
                 ownedFlushTasks.remove(task.id);

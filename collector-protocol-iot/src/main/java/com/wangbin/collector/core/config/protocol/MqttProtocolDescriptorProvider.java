@@ -74,7 +74,18 @@ public class MqttProtocolDescriptorProvider implements ProtocolDescriptorProvide
                         registry.field("productKey", "string", "Product key", false, "", null, "security"),
                         registry.field("deviceSecret", "password", "Device secret", false, "", null, "security"),
                         registry.field("authParams", "object", "Extended auth params", false, "{}", null, "security")))
-                .withPointFields(pointFields(registry)));
+                .withPointFields(pointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "Eclipse Paho", "1.2.5",
+                        "代理地址、协议版本、主题权限及 TLS 设置须匹配",
+                        "轮询只读已接收的缓存，不主动拉取消息",
+                        "批量返回已有主题样本，不代表新数据",
+                        "发布主题不能含通配符；发送不代表设备执行",
+                        "按主题过滤并解析推送，需代理授权订阅",
+                        "未提供通用浏览入口",
+                        "发布、订阅、退订和状态查询",
+                        PathPointAddressPlanner.MQTT,
+                        "独立订阅精确主题，保留消息不代表实时新值。", false)));
 
         registry.registerAlias(ssl.alias(), ssl.primaryCode(), cfg -> {
             cfg.setSslEnabled(true);

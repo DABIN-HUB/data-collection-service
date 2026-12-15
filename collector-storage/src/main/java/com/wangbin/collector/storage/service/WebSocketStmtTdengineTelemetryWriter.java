@@ -73,6 +73,7 @@ public class WebSocketStmtTdengineTelemetryWriter implements TdengineTelemetryWr
             String sql = "INSERT INTO " + stableName + INSERT_COLUMNS;
             long sqlBuildNanos = System.nanoTime() - sqlStartedAt;
             long executeStartedAt = System.nanoTime();
+            int affected;
             try (PreparedStatement preparedStatement = connection.prepareStatement(sql)) {
                 if (!(preparedStatement instanceof TaosPrepareStatement statement)) {
                     throw new SQLException("TDengine WebSocket STMT 连接未返回 TaosPrepareStatement: "
@@ -80,9 +81,11 @@ public class WebSocketStmtTdengineTelemetryWriter implements TdengineTelemetryWr
                 }
                 bindRows(statement, tableName, rows);
                 statement.columnDataExecuteBatch();
+                // 列绑定接口返回 void，确认数来自本次执行响应，必须在语句关闭前读取。
+                affected = statement.getUpdateCount();
             }
             long executeNanos = System.nanoTime() - executeStartedAt;
-            return TdengineWriteOutcome.success(rows.size(), 1, false,
+            return TdengineWriteOutcome.success(affected, 1, false,
                     connectionAcquireNanos, sqlBuildNanos, executeNanos, System.nanoTime() - startedAt);
         } catch (SQLException exception) {
             closeCurrentThreadConnection();

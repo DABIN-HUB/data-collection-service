@@ -10,8 +10,8 @@
         <button type="button" class="device-button" @click="refreshDeviceListContext"><DeviceListIcon name="refresh" />刷新列表</button>
         <div class="device-transfer-actions" aria-label="配置导入与导出">
           <span class="device-transfer-label">配置导入 / 导出</span>
-          <button type="button" class="device-button" aria-label="导出配置数据" :disabled="configFileExporting" @click="exportDeviceConfigData"><DeviceListIcon name="download" />导出</button>
-          <button type="button" class="device-button" aria-label="导入配置数据" :disabled="configFileImporting" @click="openConfigImportFile"><DeviceListIcon name="upload" />导入</button>
+          <button type="button" class="device-button" aria-label="导出配置数据" title="脱敏设备配置，非项目备份" :disabled="!transferAllowed || configFileExporting || configFileImporting" @click="runExport('download')"><DeviceListIcon name="download" />导出</button>
+          <button type="button" class="device-button" aria-label="导入配置数据" :disabled="!transferAllowed || configFileExporting || configFileImporting" @click="openConfigImportFile"><DeviceListIcon name="upload" />导入</button>
         </div>
         <button type="button" class="device-button primary" @click="openLocalEditor"><DeviceListIcon name="plus" />新增本地设备</button>
       </div>
@@ -23,10 +23,15 @@
       </div>
     </div>
 
+    <ProjectCatalogBar :selected-id="listedSelection" :disabled="listActionBlocked" @open="preparePanel">
+      <DeviceBatchPanel :scope="batchScope" :selected-id="listedSelection" :context="contextEpoch"
+        :disabled="listActionBlocked" @open="preparePanel" @completed="refreshAfterBatch" />
+    </ProjectCatalogBar>
     <div class="device-toolbar">
       <div class="device-list-heading">
         <h2 ref="deviceListTitle" tabindex="-1">设备清单</h2>
         <span class="device-unknown-count">未知 / 过期：{{ deviceUnknownSummary }}</span>
+        <button v-if="returnLabel" type="button" class="device-button" @click="router.back()">{{ returnLabel }}</button>
       </div>
       <div class="device-filters">
         <label class="device-search">
@@ -47,6 +52,9 @@
           <option value="UNKNOWN">未知</option>
           <option value="STALE">过期</option>
           <option value="CONNECTING">连接中/等待首采</option>
+        </select>
+        <select v-model="quality" class="device-status-filter" aria-label="采集质量筛选">
+          <option v-for="key in deviceFilters" :key="key" :value="key">{{ qualityOptions[key] }}</option>
         </select>
       </div>
       <div class="device-toolbar-actions">
@@ -75,6 +83,7 @@
         <div v-else-if="filteredDevices.length === 0" class="device-empty">
           <div class="device-empty-illustration"><DeviceListIcon :name="deviceStore.error ? 'alert' : hasDeviceFilters ? 'search' : 'box'" /></div>
           <h2>{{ deviceEmptyTitle }}</h2>
+          <p v-if="!deviceStore.error && quality !== 'ALL' && (qualityIncomplete || deviceStore.remoteUnavailable || deviceStore.unverifiedDeviceIds.length)">仅核对了当前可用的运行快照，不能排除其他设备存在同类情况。</p>
           <p v-if="deviceStore.error">请打开导航中的“运维令牌与连接”保存令牌后，点击“刷新列表”。</p>
           <p v-else-if="deviceListEmptyText !== deviceEmptyTitle">{{ deviceListEmptyText }}</p>
           <p v-if="!deviceStore.error && hasDeviceFilters">请调整上方关键词、协议或状态筛选。</p>
@@ -96,20 +105,25 @@
           <template v-if="deviceView === 'cards'">
             <header class="device-card-heading">
               <h2 :title="device.displayName || device.normalizedId">{{ device.displayName || device.normalizedId }}</h2>
-              <span class="device-phase" :class="devicePresentation(device).statusTone"><i class="device-dot"></i>{{ devicePresentation(device).statusLabel }}</span>
+              <span class="device-phase" :class="devicePresentation(device).fault ? 'is-error' : devicePresentation(device).healthy ? 'is-online' : 'is-unknown'"><i class="device-dot"></i>{{ devicePresentation(device).phase }}</span>
             </header>
             <dl class="device-card-facts">
               <div><dt>设备 ID</dt><dd>{{ device.normalizedId }}</dd></div>
+              <div v-if="device.configSource === 'local'"><dt>分组路径</dt><dd><ProjectGroupPath :device="device" passive /></dd></div>
               <div><dt>协议</dt><dd>{{ device.displayProtocol || '-' }}</dd></div>
               <div><dt>地址</dt><dd>{{ deviceAddress(device) }}</dd></div>
-              <div><dt>采集健康</dt><dd><span class="device-health" :class="devicePresentation(device).healthTone"><i class="device-dot"></i>{{ devicePresentation(device).health }}</span></dd></div>
+              <div><dt>通信</dt><dd>{{ devicePresentation(device).transport }}</dd></div>
+              <div><dt>有效 / 应采</dt><dd>{{ devicePresentation(device).valid }}</dd></div>
+              <div><dt>本代首采</dt><dd>{{ devicePresentation(device).first }}</dd></div>
+              <div><dt>最近有效</dt><dd>{{ devicePresentation(device).last }}</dd></div>
+              <div><dt>采集健康</dt><dd><span class="device-health" :class="devicePresentation(device).fault ? 'is-warning' : devicePresentation(device).healthy ? 'is-good' : ''"><i class="device-dot"></i>{{ devicePresentation(device).health }}</span></dd></div>
             </dl>
           </template>
           <template v-else>
             <div class="device-cell device-identity" role="cell">
               <h2 :title="device.displayName || device.normalizedId">{{ device.displayName || device.normalizedId }}</h2>
               <span class="device-id device-mono" :title="device.normalizedId">{{ device.normalizedId }}</span>
-              <span class="device-source">{{ deviceListSource(device) }}</span>
+              <span class="device-source">{{ deviceListSource(device) }}<template v-if="device.configSource === 'local'"> · <ProjectGroupPath :device="device" passive /></template></span>
             </div>
             <div class="device-cell device-connection" role="cell">
               <strong class="device-protocol-name">{{ device.displayProtocol || '-' }}</strong>
@@ -117,12 +131,14 @@
               <span class="device-collection-meta">{{ typeof device.pointCount === 'number' && Number.isFinite(device.pointCount) && device.pointCount >= 0 ? device.pointCount : Array.isArray(device.points) ? device.points.length : '未知' }} 点位 / {{ device.collectionInterval == null ? '-' : `${device.collectionInterval} ms` }}</span>
             </div>
             <div class="device-cell device-lifecycle" role="cell">
-              <span class="device-phase" :class="devicePresentation(device).statusTone"><i class="device-dot"></i>{{ devicePresentation(device).statusLabel }}</span>
-              <span class="device-transport">{{ devicePresentation(device).transportText }} · {{ devicePresentation(device).protocolText }}</span>
+              <span class="device-phase" :class="devicePresentation(device).fault ? 'is-error' : devicePresentation(device).healthy ? 'is-online' : 'is-unknown'"><i class="device-dot"></i>{{ devicePresentation(device).phase }}</span>
+              <span class="device-transport">{{ devicePresentation(device).transport }}</span>
             </div>
             <div class="device-cell device-quality" role="cell">
-              <span class="device-health" :class="devicePresentation(device).healthTone"><i class="device-dot"></i>{{ devicePresentation(device).health }}</span>
-              <span class="device-last-valid">最近有效：{{ devicePresentation(device).lastValid }}</span>
+              <span class="device-health" :class="devicePresentation(device).fault ? 'is-warning' : devicePresentation(device).healthy ? 'is-good' : ''"><i class="device-dot"></i>{{ devicePresentation(device).health }}</span>
+              <span class="device-last-valid">有效 / 应采：{{ devicePresentation(device).valid }}</span>
+              <span class="device-last-valid">本代首采：{{ devicePresentation(device).first }}</span>
+              <span class="device-last-valid">最近有效：{{ devicePresentation(device).last }}</span>
             </div>
           </template>
           <div class="device-cell device-actions" :role="deviceView === 'table' ? 'cell' : undefined" @click.stop>
@@ -138,8 +154,10 @@
             ><DeviceListIcon v-if="deviceView === 'cards'" name="more" /><template v-else>更多</template></button>
           </div>
           <div v-if="reason" class="device-row-notice"><DeviceListIcon name="info" /><span>{{ reason }}</span></div>
-          <div v-if="device.runtimeError || devicePresentation(device).noticeReason || (device.runtimeStale && device.runtime)" class="device-row-notice" :class="device.runtimeStale ? 'is-stale' : statusBadgeClass(device)">
-            <DeviceListIcon name="alert" /><span>{{ device.runtimeError || devicePresentation(device).noticeReason }}<template v-if="device.runtimeStale && device.runtime"> {{ deviceView === 'table' ? '最近有效时间来自旧快照，不表示当前健康。' : '运行快照已过期，当前采集健康未知。' }}</template></span>
+          <div class="device-row-notice device-row-quality" :class="statusBadgeClass(device)" @click.stop>
+            <DeviceListIcon v-if="devicePresentation(device).advice" name="alert" />
+            <span>{{ devicePresentation(device).counts }} {{ devicePresentation(device).advice }}</span>
+            <button type="button" class="device-button" :disabled="!!reason" @click="runRowAction(target, 'quality')">实时质量</button>
           </div>
           <div v-if="deviceStore.deviceErrors[device.normalizedId]" class="device-row-notice is-error" role="alert"><DeviceListIcon name="alert" /><span>{{ deviceStore.deviceErrors[device.normalizedId] }}</span></div>
           <div v-if="deviceStore.isDeviceOperating(device.normalizedId)" class="device-row-notice is-busy" role="status"><DeviceListIcon name="info" /><span>设备操作进行中；启动、停止及配置缓存操作暂不可重复提交。</span></div>
@@ -166,7 +184,6 @@
       </footer>
     </div>
 
-    <input ref="configImportInput" class="hidden-file-input" type="file" accept="application/json,.json" @change="handleConfigImportFile" />
     <DeviceListMenu
       v-if="activeMenu" :key="activeMenu.menuId" :menu-id="activeMenu.menuId" :trigger="activeMenu.trigger"
       :name="activeMenu.target.name" :device-id="activeMenu.target.id" :focus-last="activeMenu.focusLast"
@@ -184,19 +201,24 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { Grid, List } from "@element-plus/icons-vue";
 import { useRoute, useRouter } from "vue-router";
 
-import { clearDeviceConfig, exportConfigs, getLocalDevice, importConfigs, refreshDeviceConfig } from "@/api/config.api";
+import { clearDeviceConfig, getLocalDevice, importConfigs, refreshDeviceConfig } from "@/api/config.api";
 import LocalDeviceDeleteDialog from "@/features/device/components/LocalDeviceDeleteDialog.vue";
+import ProjectCatalogBar from "@/features/catalog/ProjectCatalogBar.vue";
+import ProjectGroupPath from "@/features/catalog/ProjectGroupPath.vue";
+import DeviceBatchPanel from "@/features/device/components/DeviceBatchPanel.vue";
+import { UNGROUPED, useProjectGroups } from "@/stores/project-groups.store";
 import LocalDeviceEditor from "@/features/device/components/LocalDeviceEditor.vue";
 import DeviceListIcon from "@/features/device/components/DeviceListIcon.vue";
 import DeviceListMenu from "@/features/device/components/DeviceListMenu.vue";
 import DeviceWriteConfirmation from "@/features/device/components/DeviceWriteConfirmation.vue";
 import { deviceListSource, deviceMenuGroups, type DeviceMenuAction } from "@/features/device/utils/device-list-menu";
 import { resolveOperationTarget } from "@/features/device/utils/resolve-operation-target";
-import { deviceListPresentation } from "@/features/device/utils/device-list-presentation";
+import { deviceFilter, deviceFilters, deviceQuality, qualityOptions } from "@/features/realtime/utils/acquisition-quality";
 import { verifiedLocalReadback, type LocalSaveOutcome } from "@/features/device/utils/local-save-outcome";
 import { resolveEditorDeviceId } from "@/features/device/utils/local-device-editor-utils";
 import { extractLocalDeviceBundle, type LocalDeviceBundle } from "@/features/device/utils/local-device-utils";
-import { buildConfigExportFilename, buildConfigImportRequest, countConfigImportBundles, normalizeConfigExportText, parseConfigImportText } from "@/features/config/utils/config-transfer-utils";
+import { buildConfigImportRequest, countConfigImportBundles, parseConfigImportText } from "@/features/config/utils/config-transfer-utils";
+import { useConfigTransfer } from "@/features/config/utils/use-config-transfer";
 import { DEVICE_CONFIG_ACTIONS, buildDeviceConfigActionMessage, normalizeDeviceConfigActionResult, type DeviceConfigActionType } from "@/features/device/utils/device-config-actions-utils";
 import { buildDeviceListEmptyText } from "@/features/device/utils/device-list-utils";
 import { useAppStore } from "@/stores/app.store";
@@ -208,17 +230,28 @@ import type { DeviceViewModel } from "@/types/device";
 const appStore = useAppStore();
 const deviceStore = useDeviceStore();
 const protocolStore = useProtocolStore();
+const projectGroups = useProjectGroups();
 const route = useRoute();
 const router = useRouter();
 
-const deviceKeyword = ref("");
-const deviceView = ref<"cards" | "table">("cards");
-const devicePage = ref(1);
-const devicePageSize = ref(20);
+// 仅恢复当前浏览历史项的界面状态，不复用清单、授权、选中设备或写入目标。
+const savedList = router.options.history.state.qualityList;
+const saved: Record<string, unknown> = savedList && typeof savedList === "object" && !Array.isArray(savedList)
+  ? savedList as Record<string, unknown> : {};
+const deviceKeyword = ref(typeof saved.keyword === "string" ? saved.keyword : "");
+const deviceView = ref<"cards" | "table">(saved.view === "table" ? "table" : "cards");
+const devicePage = ref(typeof saved.page === "number" && Number.isSafeInteger(saved.page) && saved.page > 0 ? saved.page : 1);
+const devicePageSize = ref(saved.size === 50 ? 50 : 20);
 const deviceListBody = ref<HTMLElement | null>(null);
 const deviceListTitle = ref<HTMLElement | null>(null);
-const protocolFilter = ref("");
-const statusFilter = ref("");
+const protocolFilter = ref(typeof saved.protocol === "string" ? saved.protocol : "");
+const statusFilter = ref(typeof saved.status === "string" ? saved.status : "");
+const quality = ref(deviceFilter(saved.quality ?? route.query.quality));
+const origin = router.options.history.state.qualityFrom;
+const returnLabel = origin === "dashboard" ? "返回概览" : origin === "realtime" ? "返回实时数据" : "";
+if (typeof saved.group === "string" && projectGroups.allowed && (saved.group === UNGROUPED || projectGroups.directory?.paths.has(saved.group))) {
+  projectGroups.filter = saved.group;
+}
 const menuPrefix = useId();
 let menuSequence = 0;
 const activeMenu = shallowRef<{ menuId: string; target: ListTarget; trigger: HTMLButtonElement; focusLast: boolean } | null>(null);
@@ -227,9 +260,13 @@ const pendingConfig = shallowRef<ListTarget | null>(null);
 const deleteTargetId = ref("");
 const localEditorVisible = ref(false);
 const editingBundle = ref<LocalDeviceBundle | null>(null);
-const configImportInput = ref<HTMLInputElement | null>(null);
-const configFileExporting = ref(false);
+const configImportInput = shallowRef<HTMLInputElement>();
 const configFileImporting = ref(false);
+const { capture, allowed: transferAllowed, exporting: configFileExporting, runExport, reset: resetTransfer } = useConfigTransfer(() => {
+  configImportInput.value?.remove();
+  configImportInput.value = undefined;
+  configFileImporting.value = false;
+});
 const detailError = ref("");
 let editorSession = 0;
 let active = true;
@@ -244,9 +281,20 @@ onBeforeUnmount(() => {
 watch(localEditorVisible, (visible) => { if (!visible) ++editorSession; });
 watch(() => deviceStore.selectedDeviceId, () => { ++editorSession; }, { flush: "sync" });
 
+const projections = computed(() => {
+  const excluded = new Set(deviceStore.unverifiedDeviceIds);
+  return new Map(deviceStore.devices.map(device => [device, deviceQuality(device,
+    deviceStore.catalogState === "ready" && !excluded.has(device.normalizedId))]));
+});
+
+function devicePresentation(device: DeviceViewModel) {
+  return projections.value.get(device) ?? deviceQuality(device, false);
+}
+
 const filteredDevices = computed(() => {
   const keyword = deviceKeyword.value.trim().toLowerCase();
   return deviceStore.devices.filter((device) => {
+    if (!projectGroups.matches(device) || !devicePresentation(device).filters.includes(quality.value)) return false;
     const protocol = String(device.displayProtocol || device.protocolType || device.connectionType || "");
     const status = deviceFilterStatus(device);
     const text = [device.displayName, device.normalizedId, device.deviceId, device.id, device.ipAddress, device["host"], protocol, status, deviceAddress(device)]
@@ -278,6 +326,40 @@ function verifiedDevice(id: string) {
   if (awaitingCatalog.value) return null;
   return resolveOperationTarget(id, deviceStore.catalogState, devicesById.value.get(id) || [],
     deviceStore.unverifiedDeviceIds, deviceStore.remoteUnavailable).device;
+}
+
+const listActionBlocked = computed(() => awaitingCatalog.value || deviceStore.catalogState !== "ready" || localEditorVisible.value
+  || !!deleteTargetId.value || !!pendingConfig.value || configFileImporting.value || deviceStore.syncOperating || !!appStore.sessionChanges);
+// 范围取当前筛选的所有页，身份仍按完整清单核对。批量候选只能在此范围内缩小，不能回退到全库。
+const batchScope = computed(() => {
+  const scope = new Map<string, string>();
+  if (listActionBlocked.value || (projectGroups.filter && !projectGroups.verified)) return scope;
+  for (const device of filteredDevices.value) {
+    const id = device.normalizedId;
+    if (verifiedDevice(id) !== device || deviceStore.isDeviceOperating(id)) continue;
+    if (device.configSource === "remote" || (device.configSource === "local" && device.temporaryConfig === true)) {
+      scope.set(id, device.configSource);
+    }
+  }
+  return scope;
+});
+const listedSelection = computed(() => batchScope.value.has(deviceStore.selectedDeviceId) ? deviceStore.selectedDeviceId : "");
+
+function preparePanel() {
+  ++editorSession;
+  closeDeviceMenu(false);
+}
+
+async function refreshAfterBatch() {
+  const context = contextEpoch.value;
+  const refresh = deviceStore.refresh();
+  const generation = deviceStore.refreshGeneration;
+  const [result] = await Promise.allSettled([refresh]);
+  if (!active || context !== contextEpoch.value || generation !== deviceStore.refreshGeneration) return;
+  if (result.status === "rejected" || deviceStore.catalogState !== "ready" || deviceStore.error
+    || deviceStore.remoteUnavailable || deviceStore.unverifiedDeviceIds.length) {
+    ElMessage.warning("设备清单或运行状态未完整刷新，请按批量回执手动核对。");
+  }
 }
 
 function rowTarget(device: DeviceViewModel) {
@@ -321,7 +403,7 @@ const menuGroups = computed(() => {
 const deviceListEmptyText = computed(() => buildDeviceListEmptyText({
   loading: deviceStore.loading,
   errorMessage: deviceStore.error,
-  hasFilters: Boolean(deviceKeyword.value.trim() || protocolFilter.value || statusFilter.value)
+  hasFilters: hasDeviceFilters.value
 }));
 const deviceErrorMessage = computed(() => {
   const message = [detailError.value, deviceStore.error, deviceStore.syncError].find(Boolean) || "";
@@ -364,7 +446,7 @@ function applyRouteDeviceContext() {
   deviceStore.selectDevice(device ? device.normalizedId : "");
   if (!device) return;
   const index = filteredDevices.value.indexOf(device);
-  if (index >= 0) devicePage.value = Math.floor(index / devicePageSize.value) + 1;
+  if (index >= 0 && !saved.page) devicePage.value = Math.floor(index / devicePageSize.value) + 1;
 }
 
 // 选中项的保留与移除由 Store 负责；旧路由不能在每次刷新后抢回用户刚选的设备。
@@ -372,7 +454,11 @@ watch(() => deviceStore.refreshGeneration, () => {
   configConfirmation.value?.cancel();
   closeDeviceMenu();
 }, { flush: "sync" });
-watch(() => deviceStore.catalogState, applyRouteDeviceContext);
+watch(() => deviceStore.catalogState, state => {
+  applyRouteDeviceContext();
+  if (state === "ready" && (!projectGroups.filter || projectGroups.directory)) devicePage.value = Math.min(devicePage.value, devicePageCount.value);
+});
+watch(() => route.query.quality, value => { quality.value = deviceFilter(value); });
 
 async function syncDevices() {
   const result = await deviceStore.syncRemoteDevices();
@@ -418,15 +504,15 @@ function invalidateActions() {
   deleteTargetId.value = "";
 }
 
-watch(() => route.fullPath, invalidateActions, { flush: "sync" });
-watch([() => appStore.serverUrl, () => appStore.token, () => appStore.hasCredential], () => {
+watch(() => route.fullPath, () => { invalidateActions(); resetTransfer(); }, { flush: "sync" });
+watch([() => appStore.sessionEpoch, () => appStore.sessionChanges, () => appStore.serverUrl, () => appStore.token, () => appStore.hasCredential], () => {
   invalidateActions();
   awaitingCatalog.value = true;
   pendingRouteSelection = true;
   // 旧服务清单上的同名设备不能授权新会话。等连接参数同步完成再刷新。
-  if (appStore.initialized) {
+  if (appStore.initialized && !appStore.sessionChanges) {
     void nextTick(() => {
-      if (active && awaitingCatalog.value) void refreshDeviceListContext();
+      if (active && awaitingCatalog.value && !appStore.sessionChanges) void refreshDeviceListContext();
     });
   }
 }, { flush: "sync" });
@@ -471,36 +557,25 @@ async function handleLocalSaved(deviceId: string, outcome: LocalSaveOutcome) {
   await deviceStore.refresh();
 }
 
-async function exportDeviceConfigData() {
-  configFileExporting.value = true;
-  try {
-    const exportText = normalizeConfigExportText(await exportConfigs());
-    const blob = new Blob([exportText], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = buildConfigExportFilename();
-    anchor.click();
-    URL.revokeObjectURL(url);
-    ElMessage.success("设备配置数据已导出，可用于点位测试环境导入");
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "设备配置数据导出失败");
-  } finally {
-    configFileExporting.value = false;
-  }
-}
-
 function openConfigImportFile() {
-  configImportInput.value?.click();
+  const owner = capture();
+  if (!owner.current() || configFileExporting.value || configFileImporting.value) return;
+  // 每次选择绑定独立节点；旧文件对话框不能沿用新会话的授权。
+  const input = document.createElement("input");
+  configImportInput.value = input;
+  input.type = "file";
+  input.accept = "application/json,.json";
+  input.onchange = () => {
+    if (input !== configImportInput.value || !owner.current() || configFileExporting.value || configFileImporting.value) return;
+    configImportInput.value = undefined;
+    const file = input.files?.[0];
+    input.value = "";
+    if (file) void handleConfigImportFile(file, owner);
+  };
+  input.click();
 }
 
-async function handleConfigImportFile(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file) {
-    return;
-  }
+async function handleConfigImportFile(file: File, owner: ReturnType<typeof capture>) {
   if (!file.name.toLowerCase().endsWith(".json")) {
     ElMessage.warning("请选择 JSON 配置文件");
     return;
@@ -510,14 +585,17 @@ async function handleConfigImportFile(event: Event) {
     return;
   }
   configFileImporting.value = true;
+  let submitted = false;
   try {
-    const parsed = parseConfigImportText(await file.text());
+    const text = await file.text();
+    if (!owner.current()) return;
+    const parsed = parseConfigImportText(text);
     const bundleCount = countConfigImportBundles(parsed);
     if (bundleCount === 0) {
       throw new Error("导入配置包 bundles 不能为空");
     }
     try {
-      await ElMessageBox.confirm(`将导入 ${bundleCount} 个设备配置包并刷新设备，请确认当前本地测试配置可被覆盖。`, "导入设备配置数据", {
+      await ElMessageBox.confirm(`将导入 ${bundleCount} 个设备配置包，可能覆盖同名标识的现有配置。点位掩码须重新填写，连接凭据不得跨目标沿用。确认已核对目标和修订？`, "导入设备配置数据", {
         confirmButtonText: "确认导入",
         cancelButtonText: "取消",
         customClass: "device-list-confirmation",
@@ -527,13 +605,20 @@ async function handleConfigImportFile(event: Event) {
     } catch {
       return;
     }
-    await importConfigs(buildConfigImportRequest(parsed, true));
-    await refreshDeviceListContext();
+    await owner.verify();
+    if (!owner.current()) return;
+    submitted = true;
+    const result = await importConfigs(buildConfigImportRequest(parsed, true));
+    if (!owner.current()) return;
+    if (result?.total !== bundleCount || result.success !== bundleCount || !Array.isArray(result.failedDevices) || result.failedDevices.length) throw new Error();
     ElMessage.success(`已导入 ${bundleCount} 个设备配置包`);
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "设备配置数据导入失败");
+    void refreshDeviceListContext().catch(() => {
+      if (owner.current()) ElMessage.warning("导入已确认，列表刷新失败，请手动刷新。");
+    });
+  } catch {
+    if (owner.current()) ElMessage.error(submitted ? "导入未获完整确认，请先回读设备及修订，勿重复提交。" : "未提交。请核对权限、文件格式和设备配置包。");
   } finally {
-    configFileImporting.value = false;
+    if (owner.current()) configFileImporting.value = false;
   }
 }
 
@@ -604,12 +689,14 @@ function statusBadgeClass(device: DeviceViewModel): string {
 }
 
 function deviceFilterStatus(device: DeviceViewModel): string {
-  if (device.runtimeStale) return "STALE";
+  if (device.runtimeStale) return device.runtime ? "STALE" : "UNKNOWN";
+  if (!device.runtime || device.runtimeError || device.runtime.deviceId !== device.normalizedId) return "UNKNOWN";
   const phase = String(device.runtime?.phase || "").toUpperCase();
   if (["STARTING", "CONNECTING", "WAITING_FIRST_SAMPLE", "RECONNECTING"].includes(phase)) return "CONNECTING";
   const status = String(device.status || device["runtimeStatus"] || "").toUpperCase();
   if (["FAILED", "DEGRADED"].includes(phase) || status === "ERROR") return "ERROR";
-  return status;
+  if (phase === "STOPPED") return "OFFLINE";
+  return phase === "ONLINE" && status === "ONLINE" ? "ONLINE" : "UNKNOWN";
 }
 
 const deviceConfirmationStyle = {
@@ -622,10 +709,12 @@ const deviceConfirmationStyle = {
   fontFamily: "var(--app-font-family)"
 };
 
-const hasDeviceFilters = computed(() => Boolean(deviceKeyword.value.trim() || protocolFilter.value || statusFilter.value));
+const hasDeviceFilters = computed(() => Boolean(deviceKeyword.value.trim() || protocolFilter.value || statusFilter.value || quality.value !== "ALL" || projectGroups.filter));
 const hasLoadedDeviceList = computed(() => deviceStore.lastUpdatedAt > 0 || deviceStore.devices.length > 0);
+const faultCount = computed(() => [...projections.value.values()].filter(item => item.fault).length);
+const qualityIncomplete = computed(() => [...projections.value.values()].some(item => item.filters.includes("UNKNOWN")));
 const deviceSummaryItems = computed(() => {
-  if (!hasLoadedDeviceList.value) {
+  if (!hasLoadedDeviceList.value || deviceStore.catalogState !== "ready" || deviceStore.error) {
     return ["设备总数", "在线", "采集异常", "离线", "未知", "配置点位"].map((label) => ({ label, value: "—", tone: "" }));
   }
   const statusCount = (status: string) => deviceStore.devices.filter((device) => deviceFilterStatus(device) === status).length;
@@ -641,7 +730,7 @@ const deviceSummaryItems = computed(() => {
   return [
     { label: "设备总数", value: deviceStore.devices.length, tone: "" },
     { label: "在线", value: statusCount("ONLINE"), tone: "" },
-    { label: "采集异常", value: statusCount("ERROR"), tone: "is-error" },
+    { label: "采集异常", value: faultCount.value || (unknownCount || deviceStore.remoteUnavailable || deviceStore.unverifiedDeviceIds.length || qualityIncomplete.value ? "未知" : 0), tone: "is-error" },
     { label: "离线", value: statusCount("OFFLINE"), tone: "" },
     { label: "未知", value: unknownCount, tone: "" },
     { label: "配置点位", value: totalPoints, tone: "" }
@@ -650,24 +739,36 @@ const deviceSummaryItems = computed(() => {
 const devicePrimarySummaryItems = computed(() => deviceSummaryItems.value.filter((item) => item.label !== "未知"));
 const deviceUnknownSummary = computed(() => deviceSummaryItems.value.find((item) => item.label === "未知")?.value ?? "—");
 const deviceResultLabel = computed(() => {
+  if (projectGroups.filter && !projectGroups.directory) return projectGroups.loading ? "正在核对分组…" : "分组范围未核实";
   if (!hasLoadedDeviceList.value) return deviceStore.error ? "设备列表暂不可用" : deviceStore.loading ? "正在获取设备列表" : "设备列表尚未加载";
   const retained = deviceStore.loading || deviceStore.error ? "（显示上次数据）" : "";
   return `共 ${filteredDevices.value.length} 台，本页 ${visibleDevices.value.length} 台${retained}`;
 });
-const deviceEmptyTitle = computed(() => deviceStore.error ? "设备配置暂不可用" : hasDeviceFilters.value ? "没有符合筛选条件的设备" : "当前没有设备配置");
-const devicePresentations = computed(() => new Map(visibleDevices.value.map((device) => [device, deviceListPresentation(device, deviceFilterStatus(device))])));
-
-function devicePresentation(device: DeviceViewModel) {
-  return devicePresentations.value.get(device) || deviceListPresentation(device, deviceFilterStatus(device));
+const deviceEmptyTitle = computed(() => deviceStore.error ? "设备配置暂不可用"
+  : projectGroups.filter && !projectGroups.directory ? deviceResultLabel.value
+    : hasDeviceFilters.value ? "没有符合筛选条件的设备" : "当前没有设备配置");
+async function openQuality(target: ListTarget, path: "/device/workbench" | "/realtime") {
+  const qualityList = { keyword: deviceKeyword.value, protocol: protocolFilter.value, status: statusFilter.value,
+    quality: quality.value, view: deviceView.value, page: devicePage.value, size: devicePageSize.value,
+    group: projectGroups.filter };
+  try {
+    const cancelled = await router.replace({ path: route.path, query: route.query, hash: route.hash, force: true, state: { qualityList } });
+    if (cancelled || !currentDevice(target)) return;
+    selectDevice(target.id);
+    await router.push({ path, query: { deviceId: target.id, quality: qualityList.quality }, state: { qualityFrom: "device" } });
+  } catch {
+    if (active) ElMessage.error("无法打开设备质量视图，请刷新重试。");
+  }
 }
 
-function runRowAction(target: ListTarget, action: "select" | "edit" | "config" | "runtime") {
+function runRowAction(target: ListTarget, action: "select" | "edit" | "config" | "runtime" | "quality") {
   const device = currentDevice(target);
   if (!device) return;
   switch (action) {
     case "select": return selectDevice(target.id);
     case "edit": return editDevice(device, target);
-    case "config": return openDeviceOperation(device, "config");
+    case "config": return openQuality(target, "/device/workbench");
+    case "quality": return openQuality(target, "/realtime");
     case "runtime": return openDeviceRuntimeStatus(device);
   }
 }
@@ -731,13 +832,13 @@ function resetDeviceListScroll() {
   if (deviceListBody.value) deviceListBody.value.scrollTop = 0;
 }
 
-watch([deviceKeyword, protocolFilter, statusFilter, devicePageSize], () => {
+watch([deviceKeyword, protocolFilter, statusFilter, quality, devicePageSize, () => projectGroups.filter], () => {
   devicePage.value = 1;
   closeDeviceMenu();
   resetDeviceListScroll();
 });
-watch(devicePageCount, (count) => {
-  if (devicePage.value > count) devicePage.value = count;
+watch([devicePageCount, () => projectGroups.directory], ([count]) => {
+  if (deviceStore.catalogState === "ready" && (!projectGroups.filter || projectGroups.directory) && devicePage.value > count) devicePage.value = count;
 });
 watch([devicePage, deviceView], () => {
   closeDeviceMenu();
@@ -747,3 +848,11 @@ watch([devicePage, deviceView], () => {
 </script>
 
 <style scoped src="@/features/device/components/device-list.css"></style>
+<style scoped>
+.device-row-quality {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.device-row-quality > span { flex: 1 1 130px; }
+.device-row-quality > button { margin-inline-start: auto; }
+</style>

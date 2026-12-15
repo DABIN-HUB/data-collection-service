@@ -1,6 +1,7 @@
 package com.wangbin.collector.api.filter.config;
 
 import lombok.Data;
+import lombok.ToString;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
@@ -40,6 +41,7 @@ public class AuthProperties {
     /**
      * 运维操作令牌: token -> 描述.
      */
+    @ToString.Exclude
     private Map<String, String> opsTokens = new LinkedHashMap<>();
     private List<AuthScope> defaultOpsScopes = new ArrayList<>(List.of(
             AuthScope.VIEW,
@@ -66,6 +68,7 @@ public class AuthProperties {
         private boolean allowIpFallback;
         private long maxSkewSeconds = -1;
         private String defaultKey;
+        @ToString.Exclude
         private Map<String, String> keys = new LinkedHashMap<>();
         private List<String> allowIps = new ArrayList<>();
         private List<AuthScope> scopes = new ArrayList<>(List.of(AuthScope.VIEW));
@@ -75,7 +78,7 @@ public class AuthProperties {
          */
         public String resolveSecret(String requestedVersion) {
             if (!CollectionUtils.isEmpty(keys)) {
-                if (StringUtils.hasText(requestedVersion) && keys.containsKey(requestedVersion)) {
+                if (StringUtils.hasText(requestedVersion)) {
                     return keys.get(requestedVersion);
                 }
                 if (StringUtils.hasText(defaultKey) && keys.containsKey(defaultKey)) {
@@ -108,7 +111,15 @@ public class AuthProperties {
      * 解析或转换业务数据。
      */
     public List<AuthScope> resolveOpsScopes(String label) {
-        List<AuthScope> configured = opsScopes.get(label);
-        return CollectionUtils.isEmpty(configured) ? defaultOpsScopes : configured;
+        if (opsScopes.containsKey(label)) {
+            List<AuthScope> configured = opsScopes.get(label);
+            return configured == null ? List.of() : List.copyOf(configured);
+        }
+        return implicitScopes(defaultOpsScopes);
+    }
+
+    /** 默认角色、来源地址和无签名服务不可取得新增敏感权限。 */
+    public static List<AuthScope> implicitScopes(List<AuthScope> scopes) {
+        return scopes.stream().filter(AuthScope::permitsImplicitGrant).toList();
     }
 }

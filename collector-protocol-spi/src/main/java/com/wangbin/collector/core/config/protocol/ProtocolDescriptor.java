@@ -32,7 +32,8 @@ public record ProtocolDescriptor(String code,
                                  String driverTypeField,
                                  List<String> driverDataTypes,
                                  List<ProtocolFieldConfig> pointFields,
-                                 ProtocolBatchPolicy batchPolicy) {
+                                 ProtocolBatchPolicy batchPolicy,
+                                 ProtocolCapabilities capabilities) {
 
     private static final List<String> COMMON_DATA_TYPES = List.of(
             "INT", "FLOAT", "DOUBLE", "BOOLEAN", "STRING", "BYTE", "SHORT", "LONG", "UINT16", "UINT32");
@@ -57,6 +58,23 @@ public record ProtocolDescriptor(String code,
                 : platformDataTypeMode;
         driverDataTypes = driverDataTypes == null ? Collections.emptyList() : List.copyOf(driverDataTypes);
         pointFields = pointFields == null ? Collections.emptyList() : List.copyOf(pointFields);
+    }
+
+    /** 保留携带批量策略的原始构造入口。 */
+    public ProtocolDescriptor(String code, String title, String description, List<String> aliases,
+                              Class<? extends ProtocolCollector> collectorClass, String connectionType,
+                              Integer defaultPort, ProtocolAddressingMode addressingMode,
+                              ProtocolCapabilityState implementationState, ProtocolCapabilityState writeCapability,
+                              ProtocolCapabilityState subscriptionCapability, ProtocolCapabilityState browseCapability,
+                              List<ProtocolFieldConfig> connectionFields, List<String> pointAddressHints,
+                              List<String> dataTypes, ProtocolTypeMode typeMode, String primaryTypeField,
+                              PlatformDataTypeMode platformDataTypeMode, boolean driverTypeEnabled,
+                              String driverTypeLabel, String driverTypeField, List<String> driverDataTypes,
+                              List<ProtocolFieldConfig> pointFields, ProtocolBatchPolicy batchPolicy) {
+        this(code, title, description, aliases, collectorClass, connectionType, defaultPort, addressingMode,
+                implementationState, writeCapability, subscriptionCapability, browseCapability, connectionFields,
+                pointAddressHints, dataTypes, typeMode, primaryTypeField, platformDataTypeMode, driverTypeEnabled,
+                driverTypeLabel, driverTypeField, driverDataTypes, pointFields, batchPolicy, null);
     }
 
     /** 兼容原完整元数据构造签名。 */
@@ -144,7 +162,7 @@ public record ProtocolDescriptor(String code,
         return new ProtocolDescriptor(code, title, description, aliases, collectorClass, connectionType, defaultPort,
                 addressingMode, implementationState, writeCapability, subscriptionCapability, browseCapability,
                 connectionFields, pointAddressHints, dataTypes, typeMode, primaryTypeField, platformDataTypeMode,
-                driverTypeEnabled, driverTypeLabel, driverTypeField, driverDataTypes, pointFields, batchPolicy);
+                driverTypeEnabled, driverTypeLabel, driverTypeField, driverDataTypes, pointFields, batchPolicy, capabilities);
     }
 
     /** 声明所属协议的调度批量策略，保留其他元数据。 */
@@ -153,7 +171,20 @@ public record ProtocolDescriptor(String code,
                 addressingMode, implementationState, writeCapability, subscriptionCapability, browseCapability,
                 connectionFields, pointAddressHints, dataTypes, typeMode, primaryTypeField, platformDataTypeMode,
                 driverTypeEnabled, driverTypeLabel, driverTypeField, driverDataTypes, pointFields,
-                java.util.Objects.requireNonNull(policy, "batchPolicy"));
+                java.util.Objects.requireNonNull(policy, "batchPolicy"), capabilities);
+    }
+
+    ProtocolDescriptor withCapabilities(ProtocolCapabilities profile) {
+        return new ProtocolDescriptor(code, title, description, aliases, collectorClass, connectionType, defaultPort,
+                addressingMode, implementationState, writeCapability, subscriptionCapability, browseCapability,
+                connectionFields, pointAddressHints, dataTypes, typeMode, primaryTypeField, platformDataTypeMode,
+                driverTypeEnabled, driverTypeLabel, driverTypeField, driverDataTypes, pointFields, batchPolicy,
+                java.util.Objects.requireNonNull(profile, "capabilities"));
+    }
+
+    /** 能力投影与执行入口共用此门禁，旧描述及未实现协议默认拒绝规划。 */
+    public PointAddressPlanner addressPlanner() {
+        return implemented() && capabilities != null ? capabilities.planner() : null;
     }
 
     ProtocolDescriptor withPointFields(List<ProtocolFieldConfig> pointFields) {

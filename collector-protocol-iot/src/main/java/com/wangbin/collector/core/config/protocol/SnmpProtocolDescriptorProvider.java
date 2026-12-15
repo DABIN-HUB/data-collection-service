@@ -50,7 +50,17 @@ public class SnmpProtocolDescriptorProvider implements ProtocolDescriptorProvide
                         registry.field("readTimeout", "number", "Read timeout (ms)", false, "5000", null, "advanced"),
                         registry.field("timeout", "number", "Protocol timeout (ms)", false, "5000", null, "advanced"),
                         registry.field("snmpRetries", "number", "Retry count", false, "1", null, "advanced")))
-                .withDriverPrimarySchema("SNMP value type", driverDataTypes(), List.of()));
+                .withDriverPrimarySchema("SNMP value type", driverDataTypes(), List.of())
+                .withCapabilities(new ProtocolCapabilities(
+                        "SNMP4J", "3.9.6",
+                        "版本、安全级别、访问凭据和代理端口需匹配",
+                        "按 OID 和变量绑定解码",
+                        "分组读取多个 OID，受代理报文大小限制",
+                        "SET 要求可写 OID、正确类型及授权",
+                        "Trap 依赖监听配置和代理主动发送，不是逐点订阅",
+                        "按 OID 子树执行 WALK，受视图权限和范围限制",
+                        "GET、SET 与 WALK",
+                        null)));
 
         registry.registerAlias("SNMP_V1", "SNMP", cfg -> ProtocolDescriptorRegistry.putExtIfAbsent(cfg, "snmpVersion", "1"));
         registry.registerAlias("SNMP_V2C", "SNMP", cfg -> ProtocolDescriptorRegistry.putExtIfAbsent(cfg, "snmpVersion", "2c"));

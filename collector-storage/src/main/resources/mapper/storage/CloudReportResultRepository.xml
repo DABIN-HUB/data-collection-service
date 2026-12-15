@@ -41,6 +41,20 @@
     ORDER BY completed_at DESC, message_id ASC
     LIMIT #{limit} OFFSET #{offset}
   </select>
+  <select id="reconcile" resultType="java.util.Map">
+    SELECT message_id,local_device_ids_json,cloud_device_id,gateway_device_id,status,
+           published_at,ack_at,created_at,completed_at,attempts
+    FROM ${database}.cloud_report_results_v1
+    WHERE completed_at &gt;= #{startTs} AND completed_at &lt; #{endTs}
+    <if test="devicePattern != null">AND device_hashes_json LIKE #{devicePattern}</if>
+    <if test="gateway != null">AND gateway_device_id = #{gateway}</if>
+    <if test="cloud != null">AND cloud_device_id = #{cloud}</if>
+    ORDER BY completed_at DESC, message_id ASC LIMIT #{limit}
+  </select>
+  <select id="latestCompletion" resultType="java.lang.Long">
+    SELECT completed_at FROM ${database}.cloud_report_results_v1
+    WHERE ts = #{ts,jdbcType=TIMESTAMP} AND message_id = #{messageId} LIMIT 1
+  </select>
   <select id="count" resultType="java.lang.Long">
     SELECT COUNT(*) FROM ${database}.cloud_report_results_v1
     WHERE <include refid="filter"/>

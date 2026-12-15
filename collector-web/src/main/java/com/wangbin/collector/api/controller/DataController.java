@@ -1,5 +1,6 @@
 package com.wangbin.collector.api.controller;
 
+import com.wangbin.collector.api.application.DataHistoryApplicationService;
 import com.wangbin.collector.api.application.RealtimeDataApplicationService;
 import com.wangbin.collector.api.controller.dto.AdaptiveResetResponse;
 import com.wangbin.collector.api.controller.dto.AllDeviceRealtimeDataResponse;
@@ -12,7 +13,10 @@ import com.wangbin.collector.api.controller.dto.DevicePointListResponse;
 import com.wangbin.collector.api.controller.dto.DeviceRealtimeDataResponse;
 import com.wangbin.collector.api.controller.dto.HistoryDataResponse;
 import com.wangbin.collector.api.controller.dto.PointRealtimeResponse;
+import com.wangbin.collector.api.filter.RequireScope;
+import com.wangbin.collector.api.filter.config.AuthScope;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -33,6 +37,7 @@ import java.util.List;
 public class DataController {
 
     private final RealtimeDataApplicationService realtimeDataApplicationService;
+    private final ObjectProvider<DataHistoryApplicationService> historyQueries;
 
     /**
      * 查询指定设备的指定点位实时数据。
@@ -165,6 +170,18 @@ public class DataController {
                                                @RequestParam(required = false) Long endTs,
                                                @RequestParam(required = false) Integer limit) {
         return realtimeDataApplicationService.getPointHistory(deviceId, pointId, startTs, endTs, limit);
+    }
+
+    /** 显式请求覆盖证据时按事件毫秒分页；不传 coverage 的请求保持原响应。 */
+    @RequireScope(AuthScope.VIEW)
+    @GetMapping(value = "/history/device/{deviceId}/point/{pointId}", params = "coverage=1")
+    public DataHistoryApplicationService.PointHistoryPage getPointHistoryPage(
+            @PathVariable String deviceId, @PathVariable String pointId,
+            @RequestParam long startTs, @RequestParam long endTs,
+            @RequestParam(required = false) Integer limit, @RequestParam(required = false) Long beforeTs,
+            @RequestParam(required = false) String beforePosition) {
+        return historyQueries.getObject().getPointHistoryPage(
+                deviceId, pointId, startTs, endTs, limit, beforeTs, beforePosition);
     }
 
     /**

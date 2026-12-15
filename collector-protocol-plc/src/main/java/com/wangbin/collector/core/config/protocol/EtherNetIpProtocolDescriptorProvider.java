@@ -41,7 +41,17 @@ public class EtherNetIpProtocolDescriptorProvider implements ProtocolDescriptorP
                         registry.field("plc4xConnectionString", "string", "PLC4X connection string", false, "", null, "advanced"),
                         registry.field("readTimeout", "number", "读取超时（毫秒）", false, "30000", null, "advanced"),
                         registry.field("timeout", "number", "协议超时（毫秒）", false, "30000", null, "advanced")))
-                .withDriverPrimarySchema("EIP driver type", driverDataTypes(), pointFields(registry)));
+                .withDriverPrimarySchema("EIP driver type", driverDataTypes(), pointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "PLC4X Logix 与 CIP UCMM", "0.13.0",
+                        "目标为兼容 Logix 的设备，需正确的路由和槽位",
+                        "仅受限标量；Program: 标签走独立读取路径",
+                        "普通标签按请求分组，程序标签不等价于原生批读",
+                        "仅受支持的普通标量；程序标签只读，数组不可用",
+                        "当前 Logix 驱动未提供订阅",
+                        "未提供通用浏览入口",
+                        "读、写及状态命令，仍受标量范围限制",
+                        null)));
     }
 
     private List<String> driverDataTypes() {

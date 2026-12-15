@@ -46,7 +46,7 @@ public class TimeSliceExecutionCoordinator {
             if (revision != runtimeState.getTimeSliceRevision()) {
                 return;
             }
-            List<DeviceBatchTask> tasks = runtimeState.getSliceTasks(sliceIndex);
+            List<DeviceBatchTask> tasks = runtimeState.nextSliceWindow(sliceIndex, revision);
             if (tasks.isEmpty()) {
                 return;
             }

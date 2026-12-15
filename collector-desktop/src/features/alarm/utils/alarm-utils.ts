@@ -1,6 +1,8 @@
 import type { AlarmRow } from "@/types/monitor";
 import type { AlarmAcknowledgement, AlarmAcknowledgementRequest } from "@/types/ops";
 
+export const writeRisks = { MEMORY_ONLY: "状态仅保留在本进程", PENDING: "状态待写入，异常退出可能丢失", UNKNOWN: "状态持久化未知" };
+
 export interface AlarmSummary {
   total: number;
   active: number;

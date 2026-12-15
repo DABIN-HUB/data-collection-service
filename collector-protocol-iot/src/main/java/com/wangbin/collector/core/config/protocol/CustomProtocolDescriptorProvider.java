@@ -27,7 +27,17 @@ public class CustomProtocolDescriptorProvider implements ProtocolDescriptorProvi
                 ProtocolCapabilityState.UNSUPPORTED,
                 List.of("BYTE:0:2", "BIT:2:3", "JSON:$.data.value"),
                 customConnectionFields(registry, false))
-                .withPointFields(customPointFields(registry)));
+                .withPointFields(customPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研模板与帧编解码", "随服务构建",
+                        "TCP，需配置明确的帧边界和编解码规则",
+                        "按受控模板和字段位置解析响应",
+                        "逐项请求响应，不合并报文",
+                        "受写模板、字段和对端应答限制",
+                        "仅支持请求读取，未提供原生订阅",
+                        "未提供通用浏览入口",
+                        "仅受控的原始报文交换",
+                        null)));
         registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("CUSTOM_UDP", "Custom UDP",
                 "以单个数据报为完整帧的自定义UDP请求响应协议。",
                 List.of(), CustomProtocolCollector.class, "CUSTOM_UDP", null,
@@ -38,7 +48,17 @@ public class CustomProtocolDescriptorProvider implements ProtocolDescriptorProvi
                 ProtocolCapabilityState.UNSUPPORTED,
                 List.of("BYTE:0:4", "BIT:4:0", "JSON:$.value"),
                 customConnectionFields(registry, true))
-                .withPointFields(customPointFields(registry)));
+                .withPointFields(customPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研模板与帧编解码", "随服务构建",
+                        "UDP，以单个数据报为完整帧，不保证送达",
+                        "按受控模板和字段位置解析响应",
+                        "逐项请求响应，不合并报文",
+                        "受写模板、字段和对端应答限制",
+                        "仅支持请求读取，未提供原生订阅",
+                        "未提供通用浏览入口",
+                        "仅受控的原始报文交换",
+                        null)));
     }
 
     private List<ProtocolFieldConfig> customConnectionFields(ProtocolDescriptorRegistry registry, boolean udp) {

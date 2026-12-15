@@ -34,6 +34,8 @@
         </template>
       </div>
 
+      <AcquisitionDiagnosticsPanel />
+
       <div class="collection-workspace">
         <div class="collection-main-stack">
           <section class="collection-point-card" aria-labelledby="collection-point-title">
@@ -61,6 +63,17 @@
               <router-link v-if="currentDevice" :to="workbenchTarget">在工作台读取配置差异</router-link>
             </div>
           </section>
+          <details class="collection-protocol-disclosure">
+            <summary>协议能力矩阵<span>{{ protocolCountText }}</span></summary>
+            <div class="exact-surface">
+              <el-select v-model="capabilityCode" filterable clearable aria-label="选择要查看能力的协议" placeholder="按名称或编码选择协议" :loading="protocolStore.loading">
+                <el-option v-for="item in protocolStore.protocols" :key="item.protocol" :value="item.protocol" :label="`${item.title || item.protocol} · ${item.protocol}`" />
+              </el-select>
+              <p v-if="protocolStore.error" role="alert">协议清单读取失败，请刷新配置后重试。</p>
+              <p v-else-if="!protocolStore.loading && !protocolStore.protocols.length" role="status">当前没有可查看的协议定义。</p>
+              <ProtocolCapabilityPanel v-else-if="!protocolStore.loading" :protocol="capabilityCode || ''" />
+            </div>
+          </details>
           <details class="collection-protocol-disclosure">
             <summary>协议定义与设备配置入口<span>{{ protocolCountText }}</span></summary>
       <section class="exact-table-card collection-protocol-table" aria-labelledby="collection-protocol-title">
@@ -128,7 +141,9 @@ import OperationSourceStatus from "@/components/ui/OperationSourceStatus.vue";
 import LocalDeviceEditor from "@/features/device/components/LocalDeviceEditor.vue";
 import type { LocalSaveOutcome } from "@/features/device/utils/local-save-outcome";
 import { resolveOperationTarget } from "@/features/device/utils/resolve-operation-target";
+import AcquisitionDiagnosticsPanel from "@/features/collection/components/AcquisitionDiagnosticsPanel.vue";
 import ConfigOpsPanel from "@/features/collection/components/ConfigOpsPanel.vue";
+import ProtocolCapabilityPanel from "@/features/protocol/components/ProtocolCapabilityPanel.vue";
 import { knownInventoryPointCount } from "@/features/operations/inventory-presentation";
 import { useAppStore } from "@/stores/app.store";
 import { useDeviceStore } from "@/stores/device.store";
@@ -143,6 +158,7 @@ const route = useRoute();
 
 const configSummary = ref<ConfigSummaryResponse | null>(null);
 const selectedProtocol = ref<ProtocolSchema | null>(null);
+const capabilityCode = ref("");
 const localEditorVisible = ref(false);
 // 只沿用进入页面前的选择。路由带错目标、目标消失时，刷新不能偷偷改用第一台设备。
 const entryId = ref(deviceStore.selectedDeviceId || undefined);

@@ -1,0 +1,33 @@
+"""打包时只生成物理结构指纹。运行向导不加载或执行迁移 SQL。"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+
+migrations = Path(__file__).resolve().parents[1] / 'collector-config-sqlite/src/main/resources/db/migration'
+files = sorted(migrations.glob('V*.sql'))
+if sys.argv[1:] != ['3'] or [p.name for p in files] != [
+        'V001__wangbin_configuration.sql', 'V002__remote_configuration_source.sql',
+        'V003__configuration_management.sql']:
+    raise SystemExit('迁移序列或构建证据版本变化，须重新审查升级兼容范围')
+
+
+def digest(value):
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+catalog = {}
+for version, path in enumerate(files, 1):
+    # 与 SqliteDatabase.canonicalScript、normalizeSql 相同；V003 只新增管理对象。
+    text = path.read_text(encoding='utf-8')
+    objects = dict(catalog['2']['objects']) if version == 3 else {}
+    for statement in filter(None, (s.strip() for s in text.split(';'))):
+        match = re.match(r'CREATE (TABLE|INDEX) (\w+)\s', statement)
+        if not match or match[2] in objects:
+            raise SystemExit('迁移包含未知或重复的结构声明')
+        objects[match[2]] = digest(' '.join(statement.replace('"', '').split()))
+    catalog[str(version)] = {'script': path.name, 'checksum': digest(text), 'objects': objects}
+json.dump(catalog, sys.stdout, sort_keys=True, indent=2)
+print()

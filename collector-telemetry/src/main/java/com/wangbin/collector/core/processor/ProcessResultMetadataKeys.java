@@ -9,6 +9,8 @@ public final class ProcessResultMetadataKeys {
     public static final String PROCESSED_VALUE = "collectorProcessedValue";
     public static final String RAW_BYTES = "rawBytes";
     public static final String COLLECT_TIME = "collectTime";
+    /** 采集时间的产生环节，只表明观测来源，不保证设备时钟已经同步。 */
+    public static final String COLLECT_TIME_SOURCE = "collectTimeSource";
     public static final String SOURCE = "source";
     public static final String COLLECTOR_ID = "collectorId";
     public static final String BATCH_ID = "batchId";

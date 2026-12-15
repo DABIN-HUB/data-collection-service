@@ -128,6 +128,8 @@ public class ProtocolDescriptorRegistry {
                 .protocol(descriptor.code())
                 .title(descriptor.title())
                 .description(descriptor.description())
+                .defaultPort(descriptor.defaultPort())
+                .capabilityMatrix(ProtocolCapabilityMatrix.from(descriptor))
                 .implemented(descriptor.implemented())
                 .writable(descriptor.writable())
                 .subscribable(descriptor.subscribable())

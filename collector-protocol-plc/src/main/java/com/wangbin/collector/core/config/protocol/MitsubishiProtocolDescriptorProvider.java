@@ -58,7 +58,17 @@ public class MitsubishiProtocolDescriptorProvider implements ProtocolDescriptorP
                                 "Socket read timeout used while waiting for one MC response frame."),
                         registry.field("timeout", "number", "Protocol timeout (ms)", false, "5000", null, "advanced",
                                 "Fallback timeout used when readTimeout is empty.")))
-                .withDriverPrimarySchema("MC driver type", mcDriverDataTypes(), mcPointFields(registry)));
+                .withDriverPrimarySchema("MC driver type", mcDriverDataTypes(), mcPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研 MC", "随服务构建",
+                        "TCP；帧类型、路由及设备号须匹配",
+                        "按软元件和原生类型解码",
+                        "连续或随机读计划，受帧长和软元件限制",
+                        "按可写软元件、帧型和返回码判定",
+                        "仅支持请求读取，未提供原生订阅",
+                        "未提供通用浏览入口",
+                        "读写与状态查询",
+                        null)));
     }
 
     private List<String> mcDriverDataTypes() {

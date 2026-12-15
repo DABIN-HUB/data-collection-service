@@ -1,9 +1,8 @@
 package com.wangbin.collector.core.collector.ingress;
 
-
-import com.wangbin.collector.common.constant.CommonMapKeys;
 import com.wangbin.collector.common.domain.entity.DataPoint;
 import com.wangbin.collector.core.cache.aspect.CollectorDataPostProcessor;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.TimeSource;
 import com.wangbin.collector.core.processor.ProcessResult;
 import com.wangbin.collector.core.processor.ProcessContext;
 import com.wangbin.collector.core.processor.DataQualityProcessor;
@@ -59,23 +58,45 @@ public class TelemetryIngressService {
                                    Integer sourceQuality,
                                    Long collectTime,
                                    String source) {
-        return appendRaw(deviceId, point, rawValue, sourceQuality, collectTime, source, null, null);
+        return processRaw(deviceId, point, rawValue, sourceQuality, collectTime, source, null, null,
+                System.currentTimeMillis());
     }
 
     /** 原生回调必须传入实例绑定的代次与配置版本，不能在迟到回调时借用当前运行身份。 */
     public ProcessResult appendRaw(String deviceId, DataPoint point, Object rawValue, Integer sourceQuality,
                                    Long collectTime, String source, Long generation, Long configVersion) {
+        return appendRaw(deviceId, point, rawValue, sourceQuality, collectTime, source, generation, configVersion,
+                System.currentTimeMillis());
+    }
+
+    /** 同一次回调与缓存共用首次接收时间，无上游时标时不在逐点处理阶段重新取时。 */
+    public ProcessResult appendRaw(String deviceId, DataPoint point, Object rawValue, Integer sourceQuality,
+                                   Long collectTime, String source, Long generation, Long configVersion, long receivedAt) {
+        if (generation == null || configVersion == null || receivedAt <= 0) {
+            return DataQualityProcessor.rejectedSample(rawValue, "原生采样缺少运行身份或接收时间");
+        }
+        return processRaw(deviceId, point, rawValue, sourceQuality, collectTime, source, generation, configVersion, receivedAt);
+    }
+
+    private ProcessResult processRaw(String deviceId, DataPoint point, Object rawValue, Integer sourceQuality,
+                                     Long collectTime, String source, Long generation, Long configVersion, long receivedAt) {
         if (deviceId == null || deviceId.isBlank() || point == null) {
             throw new IllegalArgumentException("设备标识和点位不能为空");
         }
         long resolvedCollectTime = collectTime != null && collectTime > 0
-                ? collectTime : System.currentTimeMillis();
+                ? collectTime : receivedAt;
         Object processedValue = applyLinearTransform(point, rawValue);
-        ProcessContext context = new ProcessContext();
-        context.setCollectTime(resolvedCollectTime);
-        context.setRawQuality(sourceQuality != null ? sourceQuality : 0);
-        context.addAttribute(CommonMapKeys.DEVICE_ID, deviceId);
+        int quality = sourceQuality != null ? sourceQuality : 0;
+        ProcessContext context;
+        if (generation != null) {
+            context = DataQualityProcessor.sampleContext(deviceId, generation, configVersion, resolvedCollectTime, quality);
+        } else {
+            context = ProcessContext.simpleContext(deviceId);
+            context.setCollectTime(resolvedCollectTime);
+            context.setRawQuality(quality);
+        }
         ProcessResult result = dataQualityProcessor.process(context, point, processedValue);
+        if (generation != null && result.isSkipped() && result.getQuality() < 0) return result;
         if (sourceQuality != null && sourceQuality >= 0 && sourceQuality <= 100) {
             result.setQuality(Math.min(result.getQuality(), sourceQuality));
         } else {
@@ -84,6 +105,8 @@ public class TelemetryIngressService {
         result.addMetadata(ProcessResultMetadataKeys.RAW_VALUE, rawValue);
         result.addMetadata(ProcessResultMetadataKeys.PROCESSED_VALUE, processedValue);
         result.addMetadata(ProcessResultMetadataKeys.COLLECT_TIME, resolvedCollectTime);
+        result.addMetadata(ProcessResultMetadataKeys.COLLECT_TIME_SOURCE,
+                (collectTime != null && collectTime > 0 ? TimeSource.UPSTREAM : TimeSource.INGRESS_FALLBACK).name());
         result.addMetadata(ProcessResultMetadataKeys.SOURCE,
                 source == null || source.isBlank() ? "EDGE_GATEWAY" : source);
         if (configVersion != null) result.addMetadata(ProcessResultMetadataKeys.CONFIG_VERSION, configVersion);

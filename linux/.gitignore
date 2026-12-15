@@ -5,6 +5,8 @@ config/ops-token
 config/passwd
 data/
 logs/
+.maintenance/
+.install-pin
 BUILD-MANIFEST
 SHA256SUMS
 *.tar.gz

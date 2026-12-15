@@ -192,8 +192,9 @@ public class ConfigConsoleApplicationService {
         long currentVersion = snapshot.configVersion();
         try {
             normalizeBundle(deviceId, request);
-            sensitiveConfigSanitizer.restoreMaskedValues(request.getDevice(), snapshot.context() == null ? null : snapshot.context().getDeviceInfo());
-            sensitiveConfigSanitizer.restoreMaskedValues(request.getConnection(), snapshot.context() == null ? null : snapshot.context().getConnectionConfig());
+            sensitiveConfigSanitizer.restoreForTarget(request.getDevice(), request.getConnection(),
+                    snapshot.context() == null ? null : snapshot.context().getDeviceInfo(),
+                    snapshot.context() == null ? null : snapshot.context().getConnectionConfig());
             configManager.validateDeviceContext(deviceId, request.getDevice(), request.getConnection(), request.getPoints());
             return success(DeviceConfigValidationResponse.builder().valid(true).currentVersion(currentVersion)
                     .currentRevision(snapshot.persistedRevision()).build());

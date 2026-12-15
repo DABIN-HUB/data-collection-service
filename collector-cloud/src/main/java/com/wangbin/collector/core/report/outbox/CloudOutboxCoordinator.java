@@ -1,5 +1,7 @@
 package com.wangbin.collector.core.report.outbox;
 
+import com.wangbin.collector.core.report.outbox.CloudReportEvidence.Kind;
+
 import com.wangbin.collector.core.cloud.config.CloudAckCommitMode;
 import com.wangbin.collector.core.report.config.ReportProperties;
 import com.wangbin.collector.core.report.inbound.MqttAckReply;
@@ -12,7 +14,6 @@ import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -22,6 +23,14 @@ import java.util.Set;
 @Slf4j
 @Component
 public class CloudOutboxCoordinator implements MqttAckReplyObserver {
+
+    private CloudReportEvidence evidence;
+
+    /** 可选旁路观察，未装配时保留原投递与查询能力。 */
+    @Autowired(required = false)
+    void observeWith(CloudReportEvidence evidence) {
+        this.evidence = evidence;
+    }
 
     private final CloudOutboxRepository repository;
     private final ShadowManager shadowManager;
@@ -75,7 +84,10 @@ public class CloudOutboxCoordinator implements MqttAckReplyObserver {
                     next.setStatus(CloudOutboxStatus.WAITING_ACK);
                     next.setNextAttemptAt(System.currentTimeMillis() + Math.max(1000L, timeout));
                     next.setLastError(null);
-                    if (repository.compareAndSet(current, next)) return;
+                    if (repository.compareAndSet(current, next)) {
+                        if (evidence != null) evidence.message(Kind.PUBLISHED, next);
+                        return;
+                    }
                 } else if (acceptCommit(current, next, CloudReportResultStatus.PUBLISHED)) {
                     return;
                 }
@@ -163,7 +175,10 @@ public class CloudOutboxCoordinator implements MqttAckReplyObserver {
     public void onAck(MqttAckReply ackReply) {
         if (ackReply == null || ackReply.messageId() == null) return;
         CloudOutboxMessage current = repository.find(ackReply.messageId()).orElse(null);
-        if (current == null) return;
+        if (current == null) {
+            if (evidence != null && ackReply.code() == 0) evidence.reference(Kind.IGNORED_ACK, ackReply.messageId());
+            return;
+        }
         long attempt = current.getPublishAttempt();
         while (current != null && current.getPublishAttempt() == attempt && acceptsAck(current, ackReply.code())) {
             if (ackReply.code() == 0) {
@@ -177,6 +192,7 @@ public class CloudOutboxCoordinator implements MqttAckReplyObserver {
             }
             current = repository.find(ackReply.messageId()).orElse(null);
         }
+        if (evidence != null && ackReply.code() == 0) evidence.reference(Kind.IGNORED_ACK, ackReply.messageId());
     }
 
     private boolean acceptsAck(CloudOutboxMessage message, int code) {
@@ -200,6 +216,14 @@ public class CloudOutboxCoordinator implements MqttAckReplyObserver {
         next.setLastError(null);
         next.setNextAttemptAt(now + Math.max(1000L, reportProperties.getOutbox().getLeaseMs()));
         if (!repository.compareAndSet(current, next)) return false;
+        if (evidence != null) {
+            if (current.getPublishedAt() <= 0) evidence.message(Kind.PUBLISHED, next);
+            if (resultStatus == CloudReportResultStatus.ACK_CONFIRMED) {
+                boolean late = canBegin(current) || (current.getStatus() == CloudOutboxStatus.WAITING_ACK
+                        && current.getNextAttemptAt() < now);
+                evidence.message(late ? Kind.LATE_ACK : Kind.ACK, next);
+            }
+        }
         recoverCommit(next);
         return true;
     }
@@ -224,7 +248,7 @@ public class CloudOutboxCoordinator implements MqttAckReplyObserver {
                         commit.getWindowStart(), commit.getWindowEnd(), allowWindowCommit, commit.getShadowLifecycleId());
             }
             if (repository.complete(message, deferredDevices)) {
-                recordResult(message, message.getCommitResult(), message.getCommitAcceptedAt());
+                recordResult(message, message.getCommitResult(), System.currentTimeMillis());
                 return;
             }
             if (deferredDevices.isEmpty() || !isCurrentCommit(message)) return;
@@ -274,22 +298,12 @@ public class CloudOutboxCoordinator implements MqttAckReplyObserver {
     private void recordResult(CloudOutboxMessage message,
                               CloudReportResultStatus status,
                               long completedAt) {
-        if (resultRecorder == null || message == null || message.getMessageId() == null) {
-            return;
-        }
         try {
-            Set<String> deviceIds = new LinkedHashSet<>();
-            if (message.getLocalDeviceId() != null && !message.getLocalDeviceId().isBlank()) {
-                deviceIds.add(message.getLocalDeviceId());
-            }
-            for (CloudOutboxMessage.CloudOutboxCommit commit : message.resolveCommits()) {
-                if (commit != null && commit.getLocalDeviceId() != null && !commit.getLocalDeviceId().isBlank()) {
-                    deviceIds.add(commit.getLocalDeviceId());
-                }
-            }
-            resultRecorder.record(new CloudReportResult(
+            if (resultRecorder == null && (evidence == null || !evidence.recording())) return;
+            if (message == null || message.getMessageId() == null) throw new IllegalArgumentException("缺少消息身份");
+            CloudReportResult result = new CloudReportResult(
                     message.getMessageId(),
-                    List.copyOf(deviceIds),
+                    CloudReportEvidence.deviceIds(message),
                     message.getDeviceName(),
                     message.getGatewayDeviceId(),
                     status,
@@ -298,10 +312,17 @@ public class CloudOutboxCoordinator implements MqttAckReplyObserver {
                     message.getCreatedAt(),
                     completedAt,
                     message.getAttempts(),
-                    status == CloudReportResultStatus.FAILED ? "已达到重试上限" : null));
+                    status == CloudReportResultStatus.FAILED ? "已达到重试上限" : null);
+            if (evidence != null) {
+                evidence.result(status == CloudReportResultStatus.FAILED ? Kind.ISOLATED : Kind.SHADOW_COMMITTED, result);
+            }
+            if (resultRecorder != null) resultRecorder.record(result);
+            else if (evidence != null) evidence.result(Kind.HISTORY_MISSING, result);
         } catch (RuntimeException exception) {
-            log.warn("云上报终态记录失败，消息={}，异常类型={}，记录缺口不影响已完成的上报状态",
-                    message.getMessageId(), exception.getClass().getSimpleName());
+            // 准备失败时不能再遍历同一份异常元数据，也不能把缺失的终态当作空窗。
+            if (evidence != null) evidence.gap();
+            log.warn("云上报终态记录失败，异常类型={}，记录缺口不影响已完成的上报状态",
+                    exception.getClass().getSimpleName());
         }
     }
 

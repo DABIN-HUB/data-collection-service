@@ -120,7 +120,7 @@ final class SqliteFileSecurity {
         return Set.of("/var", "/var/lib", "/tmp", "/home", "/users", "/usr", "/etc").contains(normalized);
     }
 
-    private static void rejectLinks(Path path) throws IOException {
+    static void rejectLinks(Path path) throws IOException {
         for (Path cursor = path; cursor != null; cursor = cursor.getParent()) {
             if (Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
                 BasicFileAttributes attributes = Files.readAttributes(cursor, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
@@ -137,7 +137,7 @@ final class SqliteFileSecurity {
         createPrivateDirectory(directory);
     }
 
-    private static void createPrivateDirectory(Path directory) throws IOException {
+    static void createPrivateDirectory(Path directory) throws IOException {
         if (Files.getFileStore(directory.getParent()).supportsFileAttributeView(PosixFileAttributeView.class)) {
             Files.createDirectory(directory, PosixFilePermissions.asFileAttribute(DIRECTORY_MODE));
         } else {

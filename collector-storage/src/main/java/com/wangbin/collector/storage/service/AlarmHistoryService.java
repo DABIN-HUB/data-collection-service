@@ -11,10 +11,10 @@ import com.wangbin.collector.storage.repository.DataRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
-import java.sql.SQLException;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -34,8 +34,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AlarmHistoryService {
 
     private static final String ALARM_EVENT_TYPE_COLUMN = "alarm_event_type";
-    /** TDengine 设备告警子表尚不存在时的驱动错误码，仅用于定向读取。 */
-    private static final int TDENGINE_TABLE_NOT_FOUND = 0x2603;
+    /** 子表就绪缓存仅为减少重复建表检查，达到上限不影响幂等建表。 */
+    private static final int MAX_TABLE_CACHE = 200_000;
 
     private final AlarmRepository alarmRepository;
     private final DataRepository dataRepository;
@@ -93,7 +93,7 @@ public class AlarmHistoryService {
 
         String database = sanitizeIdentifier(properties.getDatabase());
         String superTable = sanitizeIdentifier(properties.getAlarmSuperTable());
-        String subTable = resolveSubTableName(notification.getDeviceId());
+        String subTable = resolveSubTableName(notification);
         ensureSubTable(database, superTable, subTable, notification.getDeviceId());
 
         Object value = notification.getValue();
@@ -143,32 +143,8 @@ public class AlarmHistoryService {
         if (!properties.isEnabled() || deviceId == null || deviceId.isBlank()) {
             return Collections.emptyList();
         }
-        ensureSchema();
-        int resolvedLimit = limit == null || limit <= 0 ? properties.getQueryDefaultLimit() : limit;
-        int guardedLimit = Math.max(1, Math.min(resolvedLimit, properties.getQueryMaxLimit()));
-        List<Map<String, Object>> rows;
-        try {
-            rows = alarmRepository.queryAlarmHistory(
-                    sanitizeIdentifier(properties.getDatabase()),
-                    resolveSubTableName(deviceId),
-                    blankToNull(pointId),
-                    blankToNull(pointCode),
-                    blankToNull(level),
-                    blankToNull(ruleId),
-                    startTs,
-                    endTs,
-                    guardedLimit
-            );
-        } catch (DataAccessException exception) {
-            if (!(exception.getMostSpecificCause() instanceof SQLException sqlException)
-                    || sqlException.getErrorCode() != TDENGINE_TABLE_NOT_FOUND) {
-                throw exception;
-            }
-            // 子表在首次写入告警时创建。缺表时按原设备和筛选条件查询超级表，不能把读取失败当成零条。
-            return queryRecentAlarmHistory(deviceId, pointId, pointCode, level, ruleId, startTs, endTs, guardedLimit);
-        }
-        rows.forEach(this::addCompatibilityKeys);
-        return rows;
+        // 通过原设备标签同时读取旧设备子表和按规则隔离的新子表，不以单个子表存在性推断全量。
+        return queryRecentAlarmHistory(deviceId, pointId, pointCode, level, ruleId, startTs, endTs, limit);
     }
 
     /**
@@ -357,6 +333,9 @@ public class AlarmHistoryService {
                 return;
             }
             alarmRepository.createChildTable(database, subTable, superTable, escapeTag(deviceTag));
+            if (ensuredTables.size() >= MAX_TABLE_CACHE) {
+                ensuredTables.remove(ensuredTables.keySet().iterator().next());
+            }
             ensuredTables.put(subTable, true);
             log.info("TDengine 告警 子表 ready:{}", subTable);
         }
@@ -403,10 +382,14 @@ public class AlarmHistoryService {
     }
 
     /**
-     * 解析或转换业务数据。
+     * 同一设备多个点位或规则可共用同一采样毫秒。沿用原超级表和标签，为每条规则使用稳定子表，
+     * 由规则水位保证同键同毫秒最多发生一次转换；绝不平移采样时间或按事件无限建表。
      */
-    private String resolveSubTableName(String deviceId) {
-        return sanitizeIdentifier(properties.getAlarmSubTablePrefix()) + sanitizeIdentifier(deviceId);
+    private String resolveSubTableName(AlertNotification notification) {
+        String prefix = sanitizeIdentifier(properties.getAlarmSubTablePrefix());
+        if (notification.getRulePartition() == null) return prefix + sanitizeIdentifier(notification.getDeviceId());
+        return prefix + "rule_" + UUID.nameUUIDFromBytes(notification.getRulePartition()
+                .getBytes(StandardCharsets.UTF_8)).toString().replace("-", "");
     }
 
     /**

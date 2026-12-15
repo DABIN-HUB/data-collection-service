@@ -1,6 +1,7 @@
 package com.wangbin.collector.api.exception;
 
 import com.wangbin.collector.api.controller.ConfigController;
+import com.wangbin.collector.api.controller.ConfigVersionController;
 import com.wangbin.collector.api.error.ApiErrorResponseFactory;
 import com.wangbin.collector.common.web.result.ApiResult;
 import com.wangbin.collector.common.domain.enums.DataQuality;
@@ -24,8 +25,15 @@ import jakarta.servlet.http.HttpServletRequest;
  * 配置治理接口统一异常响应处理器。
  */
 @Order(Ordered.HIGHEST_PRECEDENCE)
-@RestControllerAdvice(assignableTypes = ConfigController.class)
+@RestControllerAdvice(assignableTypes = {ConfigController.class, ConfigVersionController.class})
 public class ConfigApiExceptionHandler {
+
+    /** 不向前端转发仓储加载错误；冲突和提交异常由下方更具体的处理器区分。 */
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<ApiResult<Object>> unavailable(HttpServletRequest request) {
+        return ApiErrorResponseFactory.response(request, HttpStatus.SERVICE_UNAVAILABLE,
+                "CONFIG_PERSISTENCE_UNAVAILABLE", "无法核实配置状态，请重新读取，不要重复提交", null);
+    }
 
     /** 持久修订与运行版本分别报告，不混用两种时钟的值。 */
     @ExceptionHandler(ConfigVersionConflictException.class)

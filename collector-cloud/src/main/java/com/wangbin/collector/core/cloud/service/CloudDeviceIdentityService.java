@@ -26,9 +26,20 @@ public class CloudDeviceIdentityService {
     private final ConcurrentMap<String, CloudTargetConfig> targetByLocalDevice = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> localDeviceByCloudIdentity = new ConcurrentHashMap<>();
 
-    /**
-     * 解析或转换业务数据。
-     */
+    /** 仅在原运行配置仍然有效时取出独立目标副本。不得按设备别名命中另一版的索引。 */
+    public CloudTargetConfig targetForVersion(String localDeviceId, long version) {
+        if (!StringUtils.hasText(localDeviceId) || version <= 0) return null;
+        var captured = new java.util.concurrent.atomic.AtomicReference<CloudTargetConfig>();
+        boolean current = configManager.runIfConfigurationCurrent(localDeviceId, version, () -> {
+            DeviceInfo device = configManager.getDevice(localDeviceId);
+            if (device == null || !localDeviceId.equals(device.getDeviceId())) return;
+            CloudTargetConfig target = normalize(device.getCloudTarget());
+            if (target != null && target.valid()) captured.set(target);
+        });
+        return current ? captured.get() : null;
+    }
+
+    /** 解析当前设备映射，仅供正常上报入口使用。 */
     public CloudTargetConfig resolveTarget(String localDeviceId) {
         if (!StringUtils.hasText(localDeviceId)) {
             return null;

@@ -8,6 +8,7 @@ import com.wangbin.collector.core.collector.protocol.base.ConnectionBackedCollec
 import com.wangbin.collector.core.collector.protocol.iec101.domain.Iec101PointAddress;
 import com.wangbin.collector.core.collector.protocol.iec101.domain.Iec101Sample;
 import com.wangbin.collector.core.collector.protocol.iec101.transport.Iec101Session;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.TimeSource;
 import com.wangbin.collector.core.connection.adapter.ConnectionAdapter;
 import com.wangbin.collector.core.connection.adapter.Iec101ConnectionAdapter;
 import com.wangbin.collector.core.processor.ProcessResult;
@@ -31,7 +32,7 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 public class Iec101Collector extends ConnectionBackedCollector {
 
-    private final Map<SampleKey, Iec101Sample> sampleCache = new ConcurrentHashMap<>();
+    private final Map<SampleKey, CachedSample> sampleCache = new ConcurrentHashMap<>();
     private final Map<SampleKey, DataPoint> subscribedPointIndex = new ConcurrentHashMap<>();
     private ScheduledExecutorService protocolScheduler;
 
@@ -99,19 +100,20 @@ public class Iec101Collector extends ConnectionBackedCollector {
     @Override
     protected Object doReadPoint(DataPoint point) throws Exception {
         Iec101PointAddress address = resolveAddress(point);
-        Iec101Sample cached = findSample(address);
+        Object request = new Object();
+        CachedSample cached = findSample(address);
         if (cached == null) {
-            cacheSamples(requireSession().read(address.informationObjectAddress()));
+            cacheSamples(requireSession().read(address.informationObjectAddress()), request);
             cached = findSample(address);
         }
         if (cached == null) {
-            cacheSamples(requireSession().generalInterrogation(20));
+            cacheSamples(requireSession().generalInterrogation(20), request);
             cached = findSample(address);
         }
         if (cached == null) {
             throw new Iec101ProtocolException("IEC101 未返回点位数据: " + point.getAddress());
         }
-        return cached.value();
+        return cached.reading(request);
     }
 
     /**
@@ -119,20 +121,21 @@ public class Iec101Collector extends ConnectionBackedCollector {
      */
     @Override
     protected Map<String, Object> doReadPoints(List<DataPoint> points) throws Exception {
+        Object request = new Object();
         boolean hasMiss = points.stream().map(this::resolveAddress).anyMatch(address -> findSample(address) == null);
         if (hasMiss) {
-            cacheSamples(requireSession().generalInterrogation(20));
+            cacheSamples(requireSession().generalInterrogation(20), request);
         }
         Map<String, Object> results = new LinkedHashMap<>();
         for (DataPoint point : points) {
             Iec101PointAddress address = resolveAddress(point);
-            Iec101Sample sample = findSample(address);
+            CachedSample sample = findSample(address);
             if (sample == null) {
-                cacheSamples(requireSession().read(address.informationObjectAddress()));
+                cacheSamples(requireSession().read(address.informationObjectAddress()), request);
                 sample = findSample(address);
             }
             if (sample != null) {
-                results.put(point.getPointId(), sample.value());
+                results.put(point.getPointId(), sample.reading(request));
             }
         }
         return results;
@@ -289,10 +292,13 @@ public class Iec101Collector extends ConnectionBackedCollector {
      */
     private void pollClassData(boolean classOne) {
         try {
+            long generation = runtimeGeneration;
+            long version = runtimeConfigVersion;
             List<Iec101Sample> samples = classOne
                     ? requireSession().pollClassOne() : requireSession().pollClassTwo();
+            long receivedAt = System.currentTimeMillis();
             for (Iec101Sample sample : samples) {
-                cacheSample(sample);
+                cacheSample(sample, receivedAt, null);
                 DataPoint point = findSubscribedPoint(sample);
                 if (point != null && telemetryIngressService != null) {
                     ProcessResult result = telemetryIngressService.appendRaw(
@@ -301,7 +307,8 @@ public class Iec101Collector extends ConnectionBackedCollector {
                             sample.value(),
                             sample.quality(),
                             sample.sourceTimestamp(),
-                            "IEC101", runtimeGeneration, runtimeConfigVersion);
+                            "IEC101", generation, version, receivedAt);
+                    if (result.isSkipped() && result.getQuality() < 0) continue;
                     lastProcessResults.put(point.getPointId(), result);
                 }
             }
@@ -331,25 +338,31 @@ public class Iec101Collector extends ConnectionBackedCollector {
      * 执行当前业务逻辑。
      */
     private void cacheSamples(List<Iec101Sample> samples) {
-        samples.forEach(this::cacheSample);
+        cacheSamples(samples, null);
+    }
+
+    private void cacheSamples(List<Iec101Sample> samples, Object request) {
+        long receivedAt = System.currentTimeMillis();
+        samples.forEach(sample -> cacheSample(sample, receivedAt, request));
     }
 
     /**
      * 执行当前业务逻辑。
      */
-    private void cacheSample(Iec101Sample sample) {
+    private void cacheSample(Iec101Sample sample, long receivedAt, Object request) {
+        CachedSample observed = new CachedSample(sample, receivedAt, request);
         sampleCache.put(new SampleKey(sample.commonAddress(), sample.typeId(),
-                sample.informationObjectAddress()), sample);
+                sample.informationObjectAddress()), observed);
         sampleCache.put(new SampleKey(sample.commonAddress(), null,
-                sample.informationObjectAddress()), sample);
+                sample.informationObjectAddress()), observed);
     }
 
     /**
      * 查询并返回业务数据。
      */
-    private Iec101Sample findSample(Iec101PointAddress address) {
+    private CachedSample findSample(Iec101PointAddress address) {
         int commonAddress = requireSession().commonAddress();
-        Iec101Sample exact = address.typeId() == null ? null
+        CachedSample exact = address.typeId() == null ? null
                 : sampleCache.get(new SampleKey(commonAddress, address.typeId(),
                 address.informationObjectAddress()));
         return exact != null ? exact : sampleCache.get(
@@ -450,5 +463,20 @@ public class Iec101Collector extends ConnectionBackedCollector {
      * 定义当前模块的不可变数据记录。
      */
     private record SampleKey(int commonAddress, Integer typeId, int informationObjectAddress) {
+    }
+
+    /** 两种索引共享同一次接收。只认本次读请求实际返回的样本，不能用轮询时钟刷新旧值。 */
+    private record CachedSample(Iec101Sample sample, long receivedAt, Object request) {
+        ReadSample reading(Object currentRequest) {
+            Long timestamp = sample.sourceTimestamp();
+            boolean upstream = timestamp != null && timestamp > 0;
+            return new Measurement(sample.value(), sample.quality(), upstream ? timestamp : receivedAt,
+                    upstream ? TimeSource.UPSTREAM : TimeSource.INGRESS_FALLBACK,
+                    request == currentRequest ? "POLLING" : "CACHE_READ");
+        }
+    }
+
+    private record Measurement(Object value, int quality, long collectTime, TimeSource timeSource,
+                               String source) implements ReadSample {
     }
 }

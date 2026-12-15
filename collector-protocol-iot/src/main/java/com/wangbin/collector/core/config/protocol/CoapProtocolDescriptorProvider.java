@@ -37,7 +37,17 @@ public class CoapProtocolDescriptorProvider implements ProtocolDescriptorProvide
                         registry.field("dispatchFlushInterval", "number", "Dispatch flush interval (ms)", false, "0", null, "advanced"),
                         registry.field("overflowStrategy", "select", "Overflow strategy", false, "BLOCK",
                                 List.of("BLOCK", "DROP_LATEST", "DROP_OLDEST"), "advanced")))
-                .withPointFields(pointFields(registry)));
+                .withPointFields(pointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "Eclipse Californium", "3.11.0",
+                        "资源 URI 和目标安全模式须匹配",
+                        "按资源请求并解析响应",
+                        "逐个资源请求，不合并为单个报文",
+                        "需资源允许相应写方法",
+                        "Observe 依赖目标资源和会话支持",
+                        "资源发现命令不等于通用浏览接口",
+                        "资源请求与发现",
+                        null)));
 
         registry.registerAlias("COAP_SSL", "COAP", cfg -> {
             cfg.setSslEnabled(true);

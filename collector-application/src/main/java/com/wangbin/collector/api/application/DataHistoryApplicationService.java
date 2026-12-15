@@ -4,8 +4,10 @@ import com.wangbin.collector.api.controller.dto.AlarmHistoryDataResponse;
 import com.wangbin.collector.api.controller.dto.HistoryDataResponse;
 import com.wangbin.collector.storage.service.AlarmHistoryService;
 import com.wangbin.collector.storage.service.HistoryDataService;
+import com.wangbin.collector.storage.service.TimeSeriesService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.Collections;
@@ -27,17 +29,69 @@ public class DataHistoryApplicationService {
 
     private final HistoryDataService historyDataService;
     private final AlarmHistoryService alarmHistoryService;
+    private final TimeSeriesService timeSeriesService;
+
+    /** 保留既有列表契约的包内构造入口，不参与生产装配。 */
+    DataHistoryApplicationService(ObjectProvider<HistoryDataService> historyDataServiceProvider,
+                                  ObjectProvider<AlarmHistoryService> alarmHistoryServiceProvider) {
+        this(historyDataServiceProvider, alarmHistoryServiceProvider, null);
+    }
 
     /**
      * 创建控制台历史数据查询应用服务。
      *
      * @param historyDataServiceProvider 历史数据服务提供器
      * @param alarmHistoryServiceProvider 告警历史服务提供器
+     * @param timeSeriesProvider 可选的时序只读分页入口
      */
+    @Autowired
     public DataHistoryApplicationService(ObjectProvider<HistoryDataService> historyDataServiceProvider,
-                                         ObjectProvider<AlarmHistoryService> alarmHistoryServiceProvider) {
+                                         ObjectProvider<AlarmHistoryService> alarmHistoryServiceProvider,
+                                         ObjectProvider<TimeSeriesService> timeSeriesProvider) {
         this.historyDataService = historyDataServiceProvider.getIfAvailable();
         this.alarmHistoryService = alarmHistoryServiceProvider.getIfAvailable();
+        this.timeSeriesService = timeSeriesProvider == null ? null : timeSeriesProvider.getIfAvailable();
+    }
+
+    /** 分页响应保留列表字段，附加本次查询的事件时间边界和继续读取证据。 */
+    public record PointHistoryPage(String status, String message, String deviceId, String pointId,
+                                   long startTs, long endTs, Long beforeTs, Integer count,
+                                   List<Map<String, Object>> data, Integer effectiveLimit, Long firstTs,
+                                   Long lastTs, String coverage, Boolean hasMore, Long nextBeforeTs, long timestamp,
+                                   String beforePosition, String nextBeforePosition, String pagination) {
+    }
+
+    /** 按本地设备和稳定点位查询。错误与未启用均不返回空列表或伪造计数。 */
+    public PointHistoryPage getPointHistoryPage(String deviceId, String pointId, long startTs, long endTs,
+                                                Integer limit, Long beforeTs) {
+        return getPointHistoryPage(deviceId, pointId, startTs, endTs, limit, beforeTs, null);
+    }
+
+    /** 同毫秒未读完时连同行位置原样续读，不能仅减去一毫秒。 */
+    public PointHistoryPage getPointHistoryPage(String deviceId, String pointId, long startTs, long endTs,
+                                                Integer limit, Long beforeTs, String beforePosition) {
+        String status = STATUS_DISABLED;
+        String message = "TDengine 历史存储未启用";
+        try {
+            if (historyDataService != null && historyDataService.isEnabled()) {
+                if (timeSeriesService == null) {
+                    throw new IllegalStateException("历史分页服务不可用");
+                }
+                TimeSeriesService.HistoryPage page = timeSeriesService.queryHistoryPage(
+                        deviceId, pointId, startTs, endTs, limit, beforeTs, beforePosition);
+                return new PointHistoryPage(STATUS_SUCCESS, null, deviceId, pointId, startTs, endTs, beforeTs,
+                        page.data().size(), page.data(), page.effectiveLimit(), page.firstTs(), page.lastTs(),
+                        page.coverage().name(), page.hasMore(), page.nextBeforeTs(), System.currentTimeMillis(),
+                        beforePosition, page.nextBeforePosition(), TimeSeriesService.HISTORY_PAGINATION);
+            }
+        } catch (RuntimeException exception) {
+            log.warn("读取历史分页失败，设备={}，点位={}，类型={}", deviceId, pointId, exception.getClass().getSimpleName());
+            status = STATUS_ERROR;
+            message = exception instanceof IllegalArgumentException
+                    ? "请核对点位、续读边界和时间范围（最多 31 天）" : "历史记录查询失败";
+        }
+        return new PointHistoryPage(status, message, deviceId, pointId, startTs, endTs, beforeTs,
+                null, null, null, null, null, null, null, null, System.currentTimeMillis(), null, null, null);
     }
 
     /**

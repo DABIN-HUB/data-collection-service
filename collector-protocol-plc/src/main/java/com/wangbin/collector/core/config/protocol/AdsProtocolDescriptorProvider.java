@@ -46,7 +46,17 @@ public class AdsProtocolDescriptorProvider implements ProtocolDescriptorProvider
                                 List.of("true", "false"), "advanced"),
                         registry.field("subscriptionInterval", "number", "循环订阅默认周期（毫秒，正整数）", false, "2000", null, "advanced"),
                         registry.field("timeout", "number", "备用协议超时（毫秒）", false, "30000", null, "advanced")))
-                .withDriverPrimarySchema("ADS driver type", driverDataTypes(), pointFields(registry)));
+                .withDriverPrimarySchema("ADS driver type", driverDataTypes(), pointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "PLC4X ADS", "0.13.0",
+                        "本地与目标 AMS 地址、端口和路由需匹配",
+                        "符号或索引组与偏移按驱动类型解析",
+                        "按驱动限制分组请求，逐字段返回",
+                        "需驱动支持写入且目标允许",
+                        "需驱动支持订阅和目标通知",
+                        "未提供通用浏览入口",
+                        "读写、状态及诊断查询",
+                        null)));
     }
 
     private List<String> driverDataTypes() {

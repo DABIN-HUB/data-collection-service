@@ -19,4 +19,11 @@ public interface AlarmStateRepository {
      * 写入或持久化业务数据。
      */
     void save(AlarmStateSnapshot snapshot);
+
+    /** 只报告当前事件可证明的待写风险，不据队列为空推断历史完整。 */
+    enum WriteRisk { MEMORY_ONLY, PENDING, UNKNOWN }
+
+    default Optional<WriteRisk> writeRisk(String alarmId) {
+        return Optional.of(WriteRisk.UNKNOWN);
+    }
 }

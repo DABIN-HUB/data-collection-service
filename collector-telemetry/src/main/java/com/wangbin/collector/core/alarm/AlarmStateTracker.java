@@ -1,335 +1,268 @@
 package com.wangbin.collector.core.alarm;
 
 import com.wangbin.collector.common.domain.entity.AlarmRule;
-import org.springframework.util.StringUtils;
+import com.wangbin.collector.core.collector.scheduler.CollectionTaskGuard;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
-import java.util.Map;
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.Semaphore;
 
-/**
- * 按设备、点位和规则维护告警状态。
- */
+/** 每个本地设备、稳定点位和规则串行推进；确认时间永不作为采样水位。 */
 @Component
 public class AlarmStateTracker {
-
-    private static final long MILLIS_PER_SECOND = 1_000L;
-    private final ConcurrentMap<String, RuleState> states = new ConcurrentHashMap<>();
+    /** 保护运行态与待写队列；达到上限不驱逐未恢复的告警。 */
+    private static final int MAX_RULES = 200_000;
+    private final Semaphore capacity = new Semaphore(MAX_RULES);
+    private final ConcurrentMap<String, Slot> states = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, Slot> events = new ConcurrentHashMap<>();
     private final AlarmStateRepository stateRepository;
+    private final String runtimeId = UUID.randomUUID().toString();
 
-
-    /**
-     * 创建当前组件实例。
-     */
     public AlarmStateTracker(AlarmStateRepository stateRepository) {
         this.stateRepository = stateRepository;
     }
 
-    /** 预热规则状态，避免首次恢复读取进入设备副作用提交门；不评估或保存状态。 */
-    public void prepareState(String deviceId, String pointId, AlarmRule rule) {
-        if (rule != null) {
-            states.computeIfAbsent(stateKey(deviceId, pointId, rule), this::restoreState);
-        }
-    }
-
-    /**
-     * 执行当前业务逻辑。
-     */
-    public AlarmTransition evaluate(String deviceId,
-                                    String pointId,
-                                    AlarmRule rule,
-                                    double value,
-                                    long timestamp) {
-        if (rule == null) {
-            return AlarmTransition.none(AlarmLifecycleState.NORMAL);
-        }
-        String stateKey = stateKey(deviceId, pointId, rule);
-        RuleState ruleState = states.computeIfAbsent(stateKey, this::restoreState);
-        synchronized (ruleState) {
-            ruleState.deviceId = deviceId;
-            ruleState.pointId = pointId;
-            ruleState.ruleId = rule.getRuleId();
-            ruleState.ruleName = rule.getRuleName();
-            AlarmTransition transition = evaluateState(stateKey, ruleState, rule, value, timestamp);
-            persistState(stateKey, ruleState, timestamp);
-            return transition;
-        }
-    }
-
-    /**
-     * 执行当前业务逻辑。
-     */
-    public boolean acknowledge(String deviceId, String pointId, AlarmRule rule) {
-        String stateKey = stateKey(deviceId, pointId, rule);
-        RuleState state = states.computeIfAbsent(stateKey, this::restoreState);
-        synchronized (state) {
-            if (state.lifecycleState != AlarmLifecycleState.ACTIVE) {
-                return false;
+    /** 实例分区不能使用设备名、当前修订或连接键。无实例仅供旧调用方使用。 */
+    public record Scope(String instanceKey, long generation, long configVersion) {
+        /** 未取到持久实例时只在原进程和原代次内去重，不跨重启恢复。 */
+        public static Scope capture(CollectionTaskGuard guard, String deviceId, long generation, long version) {
+            var source = guard.runningSource(deviceId, generation, version);
+            if (source != null && deviceId.equals(source.deviceId()) && source.revision() > 0
+                    && StringUtils.hasText(source.incarnation()) && !source.incarnation().startsWith("revision:")) {
+                return new Scope("local:" + source.incarnation(), generation, version);
             }
-            state.lifecycleState = AlarmLifecycleState.ACKED;
-            persistState(stateKey, state, System.currentTimeMillis());
-            return true;
+            return new Scope("run:" + guard.runtimeId() + ":" + generation + ":" + version, generation, version);
+        }
+
+        public String signature(AlarmRulePolicy policy) {
+            if (policy == null) return null;
+            return instanceKey == null ? policy.toString() : UUID.nameUUIDFromBytes(
+                    (part(instanceKey) + "|" + policy).getBytes(StandardCharsets.UTF_8)).toString();
         }
     }
 
-    /** 按事件标识确认运行态；历史事件不能确认同一规则的新事件。 */
-    public boolean acknowledgeByAlarmId(String alarmId, String operator, long ackedAt,
-                                        String note, String idempotencyKey) {
-        if (!StringUtils.hasText(alarmId)) {
-            return false;
+    /** 在设备提交门外完成首次读取，不在锁内访问远端。 */
+    public void prepareState(String deviceId, String pointId, AlarmRule rule) {
+        prepareState(deviceId, pointId, rule, new Scope(null, 0, 0));
+    }
+
+    public void prepareState(String deviceId, String pointId, AlarmRule rule, Scope scope) {
+        if (rule != null) slot(stateKey(deviceId, pointId, rule, scope));
+    }
+
+    public AlarmTransition evaluate(String deviceId, String pointId, AlarmRule rule, double value, long timestamp) {
+        return evaluate(deviceId, pointId, rule, value, timestamp, true, 0L);
+    }
+
+    /** 同时间戳重传和迟到样本不推进状态；坏值打断连续计数但保留原事件。 */
+    public AlarmTransition evaluate(String deviceId, String pointId, AlarmRule rule, double value,
+                                    long timestamp, boolean usable, long generation) {
+        return evaluate(deviceId, pointId, rule, value, timestamp, usable, new Scope(null, generation, 0));
+    }
+
+    /** 预读、状态转换、事件标识和历史分区使用同一实例；不从无归属的旧键迁移状态。 */
+    public AlarmTransition evaluate(String deviceId, String pointId, AlarmRule rule, double value,
+                                    long timestamp, boolean usable, Scope scope) {
+        if (rule == null || Boolean.FALSE.equals(rule.getEnabled())) return AlarmTransition.none(AlarmLifecycleState.NORMAL);
+        Slot slot = slot(stateKey(deviceId, pointId, rule, scope));
+        synchronized (slot) {
+            AlarmStateSnapshot old = slot.current;
+            if (old.getDeviceId() != null && (!Objects.equals(scope.instanceKey(), old.getInstanceKey())
+                    || !Objects.equals(deviceId, old.getDeviceId()) || !Objects.equals(pointId, old.getPointId())
+                    || !Objects.equals(rule.getRuleId(), old.getRuleId()))) {
+                throw new IllegalStateException("告警实例归属不匹配");
+            }
+            if (timestamp <= old.getLastSampleAt() || timestamp <= 0) {
+                return AlarmTransition.none(old.getLifecycleState());
+            }
+            AlarmRulePolicy policy = AlarmRulePolicy.resolve(rule);
+            boolean known = usable && Double.isFinite(value) && policy != null;
+            String signature = scope.signature(policy);
+            AlarmStateSnapshot next = old.toBuilder().deviceId(deviceId).pointId(pointId)
+                    .ruleId(rule.getRuleId()).ruleName(rule.getRuleName()).level(rule.getLevel())
+                    .lastSampleAt(timestamp).updatedAt(timestamp).generation(scope.generation()).runtimeId(runtimeId)
+                    .instanceKey(scope.instanceKey()).configVersion(scope.configVersion())
+                    .maxGapMillis(policy == null ? 0 : policy.maxGapMillis()).ruleSignature(signature)
+                    .qualityKnown(known).build();
+            if (!known || !old.isQualityKnown() || !runtimeId.equals(old.getRuntimeId())
+                    || scope.generation() != old.getGeneration() || !Objects.equals(signature, old.getRuleSignature())
+                    || timestamp - old.getLastSampleAt() > next.getMaxGapMillis()) {
+                interrupt(next);
+            }
+            AlarmTransition result = known ? advance(next, rule, policy, value, timestamp)
+                    : AlarmTransition.none(next.getLifecycleState());
+            publish(slot, next);
+            return result;
         }
-        for (Map.Entry<String, RuleState> entry : states.entrySet()) {
-            RuleState current = entry.getValue();
-            synchronized (current) {
-                if (alarmId.equals(current.alarmId)) {
-                    return acknowledgeCurrent(entry.getKey(), current, alarmId, operator, ackedAt, note, idempotencyKey);
+    }
+
+    private AlarmTransition advance(AlarmStateSnapshot state, AlarmRule rule, AlarmRulePolicy policy,
+                                    double value, long at) {
+        boolean matched = rule.checkAlarm(value);
+        if (active(state)) {
+            if (matched) state.setLastOccurredAt(at);
+            if (!policy.recovered(value, matched)) {
+                interrupt(state);
+            } else {
+                if (state.getRecoverySince() == 0) state.setRecoverySince(at);
+                state.setConsecutive(Math.min(policy.recoveryCount(), state.getConsecutive() + 1));
+                if (at - state.getRecoverySince() >= policy.recoveryMillis()
+                        && state.getConsecutive() >= policy.recoveryCount()) {
+                    interrupt(state);
+                    state.setLifecycleState(AlarmLifecycleState.RECOVERED);
+                    state.setRecoveredAt(at);
+                    return AlarmTransition.recovered(state.getAlarmId(), state.getActiveSince(), at, state.getLastOccurredAt());
                 }
             }
-        }
-        AlarmStateSnapshot snapshot = stateRepository.findByAlarmId(alarmId).orElse(null);
-        if (snapshot == null) return false;
-        String stateKey = snapshot.getStateKey();
-        RuleState state = states.computeIfAbsent(stateKey, this::restoreState);
-        synchronized (state) {
-            return acknowledgeCurrent(stateKey, state, alarmId, operator, ackedAt, note, idempotencyKey);
-        }
-    }
-
-    private boolean acknowledgeCurrent(String stateKey, RuleState state, String alarmId,
-                                       String operator, long ackedAt, String note, String idempotencyKey) {
-            if (!alarmId.equals(state.alarmId)
-                    || stateRepository.find(stateKey)
-                    .map(snapshot -> !alarmId.equals(snapshot.getAlarmId()))
-                    .orElse(false)) return false;
-            if (state.lifecycleState != AlarmLifecycleState.ACTIVE
-                    && state.lifecycleState != AlarmLifecycleState.ACKED
-                    && state.lifecycleState != AlarmLifecycleState.RECOVERED) {
-                return false;
-            }
-            if (state.lifecycleState == AlarmLifecycleState.ACTIVE) {
-                state.lifecycleState = AlarmLifecycleState.ACKED;
-            }
-            if (state.ackedAt == 0L) {
-                state.ackedBy = operator;
-                state.ackedAt = ackedAt;
-                state.ackNote = note;
-                state.ackIdempotencyKey = idempotencyKey;
-            }
-            persistState(stateKey, state, ackedAt);
-            return true;
-    }
-
-    /**
-     * 执行当前业务逻辑。
-     */
-    private RuleState restoreState(String stateKey) {
-        return stateRepository.find(stateKey)
-                .map(snapshot -> new RuleState(
-                        snapshot.getLifecycleState(),
-                        snapshot.getPendingSince(),
-                        snapshot.getActiveSince(),
-                        snapshot.getAlarmId(), snapshot.getLastOccurredAt(),
-                        snapshot.getAckedBy(), snapshot.getAckedAt(),
-                        snapshot.getAckNote(), snapshot.getAckIdempotencyKey(),
-                        snapshot.getRecoveredAt(), snapshot.getDeviceId(), snapshot.getPointId(),
-                        snapshot.getRuleId(), snapshot.getRuleName()))
-                .orElseGet(RuleState::new);
-    }
-
-    /**
-     * 写入或持久化业务数据。
-     */
-    private void persistState(String stateKey, RuleState state, long updatedAt) {
-        AlarmStateSnapshot snapshot = new AlarmStateSnapshot(
-                stateKey,
-                state.lifecycleState,
-                state.pendingSince,
-                state.activeSince,
-                state.alarmId,
-                updatedAt);
-        snapshot.setLastOccurredAt(state.lastOccurredAt);
-        snapshot.setAckedBy(state.ackedBy);
-        snapshot.setAckedAt(state.ackedAt);
-        snapshot.setAckNote(state.ackNote);
-        snapshot.setAckIdempotencyKey(state.ackIdempotencyKey);
-        snapshot.setRecoveredAt(state.recoveredAt);
-        snapshot.setDeviceId(state.deviceId);
-        snapshot.setPointId(state.pointId);
-        snapshot.setRuleId(state.ruleId);
-        snapshot.setRuleName(state.ruleName);
-        stateRepository.save(snapshot);
-    }
-
-    /**
-     * 执行当前业务逻辑。
-     */
-    private AlarmTransition evaluateState(String stateKey,
-                                          RuleState state,
-                                          AlarmRule rule,
-                                          double value,
-                                          long timestamp) {
-        boolean matched = rule.checkAlarm(value);
-        if (state.lifecycleState == AlarmLifecycleState.ACTIVE
-                || state.lifecycleState == AlarmLifecycleState.ACKED) {
-            if (isRecovered(rule, value)) {
-                state.lifecycleState = AlarmLifecycleState.RECOVERED;
-                state.pendingSince = 0L;
-                state.recoveredAt = timestamp;
-                return AlarmTransition.recovered(
-                        state.alarmId, state.activeSince, timestamp, state.lastOccurredAt);
-            }
-            if (matched) {
-                state.lastOccurredAt = Math.max(state.lastOccurredAt, timestamp);
-            }
-            return AlarmTransition.none(state.lifecycleState);
-        }
-
-        if (state.lifecycleState == AlarmLifecycleState.RECOVERED) {
-            if (!matched) {
-                return AlarmTransition.none(state.lifecycleState);
+        } else if (!matched) {
+            interrupt(state);
+        } else {
+            if (state.getPendingSince() == 0) state.setPendingSince(at);
+            state.setConsecutive(Math.min(policy.triggerCount(), state.getConsecutive() + 1));
+            // 新事件尚未成立时仍保留上次恢复的标识和确认记录。
+            if (state.getRecoveredAt() == 0) state.setLifecycleState(AlarmLifecycleState.PENDING);
+            if (at - state.getPendingSince() >= policy.triggerMillis() && state.getConsecutive() >= policy.triggerCount()) {
+                long start = state.getPendingSince();
+                interrupt(state);
+                state.setLifecycleState(AlarmLifecycleState.ACTIVE);
+                state.setActiveSince(start);
+                state.setLastOccurredAt(at);
+                state.setRecoveredAt(0);
+                state.setAckedAt(0);
+                state.setAckedBy(null);
+                state.setAckNote(null);
+                state.setAckIdempotencyKey(null);
+                state.setAlarmId(UUID.nameUUIDFromBytes((state.getStateKey() + "|" + start)
+                        .getBytes(StandardCharsets.UTF_8)).toString());
+                return AlarmTransition.activated(state.getAlarmId(), start, at);
             }
         }
-        if (!matched) {
-            state.lifecycleState = AlarmLifecycleState.NORMAL;
-            state.pendingSince = 0L;
-            return AlarmTransition.none(state.lifecycleState);
-        }
-
-        long durationMillis = Math.max(0L,
-                rule.getDuration() == null ? 0L : rule.getDuration() * MILLIS_PER_SECOND);
-        if (durationMillis == 0L) {
-            return activate(stateKey, state, timestamp, timestamp);
-        }
-        if (state.lifecycleState != AlarmLifecycleState.PENDING) {
-            state.lifecycleState = AlarmLifecycleState.PENDING;
-            state.pendingSince = timestamp;
-            return AlarmTransition.none(state.lifecycleState);
-        }
-        if (timestamp - state.pendingSince >= durationMillis) {
-            return activate(stateKey, state, state.pendingSince, timestamp);
-        }
-        return AlarmTransition.none(state.lifecycleState);
+        return AlarmTransition.none(state.getLifecycleState());
     }
 
-    /**
-     * 执行当前业务逻辑。
-     */
-    private AlarmTransition activate(String stateKey,
-                                     RuleState state,
-                                     long startedAt,
-                                     long occurredAt) {
-        state.lifecycleState = AlarmLifecycleState.ACTIVE;
-        state.activeSince = startedAt;
-        state.lastOccurredAt = occurredAt;
-        state.recoveredAt = 0L;
-        state.ackedBy = null;
-        state.ackedAt = 0L;
-        state.ackNote = null;
-        state.ackIdempotencyKey = null;
-        state.alarmId = UUID.nameUUIDFromBytes(
-                (stateKey + "|" + startedAt).getBytes(StandardCharsets.UTF_8)).toString();
-        return AlarmTransition.activated(state.alarmId, startedAt, occurredAt);
+    private void interrupt(AlarmStateSnapshot state) {
+        state.setConsecutive(0);
+        state.setPendingSince(0);
+        state.setRecoverySince(0);
+        if (state.getLifecycleState() == AlarmLifecycleState.PENDING) state.setLifecycleState(AlarmLifecycleState.NORMAL);
     }
 
-    private boolean isRecovered(AlarmRule rule, double value) {
-        if (rule.getThreshold() == null || !StringUtils.hasText(rule.getOperator())) {
+    public boolean acknowledge(String deviceId, String pointId, AlarmRule rule) {
+        Slot slot = slot(stateKey(deviceId, pointId, rule));
+        synchronized (slot) {
+            if (slot.current.getLifecycleState() != AlarmLifecycleState.ACTIVE) return false;
+            publish(slot, slot.current.toBuilder().lifecycleState(AlarmLifecycleState.ACKED).build());
             return true;
         }
-        double threshold = rule.getThreshold();
-        double hysteresis = resolveHysteresis(rule.getAdditionalConfig());
-        return switch (rule.getOperator()) {
-            case ">", ">=" -> value <= threshold - hysteresis;
-            case "<", "<=" -> value >= threshold + hysteresis;
-            case "==" -> !Double.valueOf(value).equals(rule.getThreshold());
-            case "!=" -> Double.valueOf(value).equals(rule.getThreshold());
-            default -> !rule.checkAlarm(value);
-        };
     }
 
-    /**
-     * 解析或转换业务数据。
-     */
-    private double resolveHysteresis(Map<String, Object> additionalConfig) {
-        if (additionalConfig == null) {
-            return 0D;
+    /** 仅确认指定事件，不清除恢复候选，不覆盖首次确认。 */
+    public boolean acknowledgeByAlarmId(String alarmId, String operator, long ackedAt,
+                                        String note, String idempotencyKey) {
+        if (!StringUtils.hasText(alarmId)) return false;
+        Slot slot = events.get(alarmId);
+        if (slot == null) {
+            AlarmStateSnapshot stored = stateRepository.findByAlarmId(alarmId).orElse(null);
+            if (stored == null) return false;
+            slot = slot(stored.getStateKey());
         }
-        Object configured = additionalConfig.get(AlarmConfigKeys.HYSTERESIS);
-        if (configured instanceof Number number) {
-            return Math.max(0D, number.doubleValue());
+        synchronized (slot) {
+            AlarmStateSnapshot current = slot.current;
+            if (!alarmId.equals(current.getAlarmId()) || (!active(current) && current.getRecoveredAt() <= 0)) return false;
+            if (current.getAckedAt() > 0) return true;
+            publish(slot, current.toBuilder().ackedBy(operator).ackedAt(ackedAt).ackNote(note)
+                    .ackIdempotencyKey(idempotencyKey).updatedAt(Math.max(current.getUpdatedAt(), ackedAt))
+                    .lifecycleState(active(current) ? AlarmLifecycleState.ACKED : AlarmLifecycleState.RECOVERED).build());
+            return true;
         }
-        if (configured instanceof String text) {
+    }
+
+    /** 独立确认记录可能比持续更新的状态先到期；只读原事件确认，不恢复运行身份。 */
+    public Optional<AlarmStateSnapshot> acknowledged(String alarmId) {
+        if (!StringUtils.hasText(alarmId)) return Optional.empty();
+        Slot slot = events.get(alarmId);
+        AlarmStateSnapshot value = slot == null ? stateRepository.findByAlarmId(alarmId).orElse(null) : slot.current;
+        return value != null && alarmId.equals(value.getAlarmId()) && value.getAckedAt() > 0
+                ? Optional.of(value.toBuilder().build()) : Optional.empty();
+    }
+
+    /** 仅返回本次进程确实观察到的当前事件，避免重启后把旧样本当作在线事实。 */
+    public Optional<AlarmStateSnapshot> current(String alarmId) {
+        Slot slot = alarmId == null ? null : events.get(alarmId);
+        AlarmStateSnapshot value = slot == null ? null : slot.current;
+        return value != null && alarmId.equals(value.getAlarmId()) && runtimeId.equals(value.getRuntimeId())
+                ? Optional.of(value.toBuilder().build()) : Optional.empty();
+    }
+
+    private static boolean active(AlarmStateSnapshot state) {
+        return state.getLifecycleState() == AlarmLifecycleState.ACTIVE || state.getLifecycleState() == AlarmLifecycleState.ACKED;
+    }
+
+    private Slot slot(String key) {
+        return states.computeIfAbsent(key, k -> {
+            if (!capacity.tryAcquire()) throw new IllegalStateException("告警状态容量已满");
             try {
-                return Math.max(0D, Double.parseDouble(text));
-            } catch (NumberFormatException ignored) {
-                return 0D;
+                AlarmStateSnapshot state = stateRepository.find(k).map(value -> value.toBuilder().build())
+                        .orElseGet(() -> new AlarmStateSnapshot(k, AlarmLifecycleState.NORMAL, 0, 0, null, 0));
+                if (!k.equals(state.getStateKey()) || state.getLifecycleState() == null) {
+                    throw new IllegalStateException("告警状态身份无效");
+                }
+                if (state.getLastOccurredAt() == 0) state.setLastOccurredAt(state.getActiveSince());
+                if (state.getLastSampleAt() == 0) {
+                    state.setLastSampleAt(Math.max(state.getLastOccurredAt(), state.getRecoveredAt()));
+                }
+                Slot slot = new Slot(state);
+                if (state.getAlarmId() != null) events.put(state.getAlarmId(), slot);
+                return slot;
+            } catch (RuntimeException failure) {
+                capacity.release();
+                throw failure;
             }
-        }
-        return 0D;
+        });
     }
 
-    /**
-     * 执行当前业务逻辑。
-     */
-    private String stateKey(String deviceId, String pointId, AlarmRule rule) {
-        String ruleKey = StringUtils.hasText(rule.getRuleId())
-                ? rule.getRuleId()
-                : rule.getOperator() + ":" + rule.getThreshold();
-        return String.valueOf(deviceId) + "|" + pointId + "|" + ruleKey;
+    private void publish(Slot slot, AlarmStateSnapshot next) {
+        stateRepository.save(next);
+        String prior = slot.current.getAlarmId();
+        slot.current = next;
+        if (!Objects.equals(prior, next.getAlarmId())) {
+            if (prior != null) events.remove(prior, slot);
+            if (next.getAlarmId() != null) events.put(next.getAlarmId(), slot);
+        }
     }
 
-    /**
-     * 定义当前模块的业务组件。
-     */
-    private static final class RuleState {
-        private AlarmLifecycleState lifecycleState = AlarmLifecycleState.NORMAL;
-        private long pendingSince;
-        private long activeSince;
-        private String alarmId;
-        private long lastOccurredAt;
-        private String ackedBy;
-        private long ackedAt;
-        private String ackNote;
-        private String ackIdempotencyKey;
-        private long recoveredAt;
-        private String deviceId;
-        private String pointId;
-        private String ruleId;
-        private String ruleName;
+    /** 保持旧键兼容；分隔符按段转义，避免不同设备和点位串用状态。 */
+    public static String stateKey(String deviceId, String pointId, AlarmRule rule) {
+        String key = StringUtils.hasText(rule.getRuleId()) ? rule.getRuleId() : rule.getOperator() + ":" + rule.getThreshold();
+        return part(deviceId) + "|" + part(pointId) + "|" + part(key);
+    }
 
-        /**
-         * 创建当前组件实例。
-         */
-        private RuleState() {
+    /** 独立于旧三段键；原设备实例普通重启不分裂，删除重建不继承。 */
+    public static String stateKey(String deviceId, String pointId, AlarmRule rule, Scope scope) {
+        String key = stateKey(deviceId, pointId, rule);
+        if (scope.instanceKey() == null) return key;
+        if (!StringUtils.hasText(deviceId) || !StringUtils.hasText(pointId) || !StringUtils.hasText(scope.instanceKey())) {
+            throw new IllegalArgumentException("告警实例或点位身份缺失");
         }
+        return "v2|" + part(scope.instanceKey()) + "|" + key;
+    }
 
-        /**
-         * 创建当前组件实例。
-         */
-        private RuleState(AlarmLifecycleState lifecycleState,
-                          long pendingSince,
-                          long activeSince,
-                          String alarmId, long lastOccurredAt, String ackedBy,
-                          long ackedAt, String ackNote, String ackIdempotencyKey,
-                          long recoveredAt, String deviceId, String pointId, String ruleId, String ruleName) {
-            this.lifecycleState = lifecycleState == null
-                    ? AlarmLifecycleState.NORMAL : lifecycleState;
-            this.pendingSince = pendingSince;
-            this.activeSince = activeSince;
-            this.alarmId = alarmId;
-            this.lastOccurredAt = lastOccurredAt == 0L && activeSince > 0L
-                    ? activeSince : lastOccurredAt;
-            this.ackedBy = ackedBy;
-            this.ackedAt = ackedAt;
-            this.ackNote = ackNote;
-            this.ackIdempotencyKey = ackIdempotencyKey;
-            this.recoveredAt = recoveredAt;
-            this.deviceId = deviceId;
-            this.pointId = pointId;
-            this.ruleId = ruleId;
-            this.ruleName = ruleName;
+    private static String part(String text) {
+        return String.valueOf(text).replace("%", "%25").replace("|", "%7C");
+    }
+
+    /** 按键固定锁对象；已经发布给仓库的快照不再修改。 */
+    private static final class Slot {
+        private volatile AlarmStateSnapshot current;
+
+        private Slot(AlarmStateSnapshot current) {
+            this.current = current;
         }
     }
 }

@@ -1,13 +1,44 @@
 <template>
   <div class="control-workbench">
-    <DeviceWriteConfirmation ref="confirmation" />
+    <el-dialog v-if="review" :model-value="true" title="核对设备操作" width="min(860px, 94vw)" append-to-body
+      :close-on-click-modal="false" @update:model-value="onReviewVisibility">
+      <div class="control-review">
+        <strong>{{ review.preview.actorId }} · {{ review.preview.deviceId }} · {{ review.preview.protocol }}</strong>
+        <p>配置修订 {{ review.preview.revision.persistedRevision }} · 运行版本 {{ review.preview.revision.configVersion }} · 代次 {{ review.preview.revision.generation }}</p>
+        <p v-if="review.preview.command">连接诊断 · 从站 {{ review.preview.unitId }} · 仅执行预定诊断，不写入点位。</p>
+        <template v-else>
+          <p class="tone-danger">将改变设备值。当前值来自缓存，可能已过期。批量操作不能回滚，结果不明时请先核实现场。</p>
+          <div class="review-scroll">
+            <table class="control-history-table">
+              <thead><tr><th>点位 ID / 类型</th><th>站号 / 地址</th><th>缓存值 / 采样时间</th><th>质量</th><th>拟写值</th><th>读回</th></tr></thead>
+              <tbody>
+                <tr v-for="row in review.preview.points" :key="row.pointId">
+                  <td>{{ row.pointId }}<br />{{ row.dataType }}</td><td>{{ row.unitId }} / {{ row.address }}</td>
+                  <td>{{ row.currentValue ?? '未知' }}<br />{{ row.sampledAt ? formatActionTime(row.sampledAt) : '时间未知' }}</td>
+                  <td :class="{ 'tone-warning': row.stale }">{{ row.quality }}{{ row.stale ? ' · 非可靠当前值' : '' }}</td>
+                  <td><strong>{{ row.requestedValue }}</strong></td><td>{{ row.readback ? '只读比对' : '不支持' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+        <p>操作号：{{ review.preview.operationId }}</p>
+        <p>本次确认短时有效，仅可提交一次。设备、权限或修订发生变化时需重新核对。</p>
+      </div>
+      <template #footer>
+        <el-button @click="cancelReview()">取消</el-button>
+        <el-button type="danger" :disabled="busy || !canControl" :loading="busy" @click="confirmControl">
+          {{ review?.preview.command ? '确认诊断' : '确认写入' }}
+        </el-button>
+      </template>
+    </el-dialog>
     <section class="control-risk" aria-label="设备控制风险" role="note">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 10 18H2L12 3Zm0 5v6m0 3v1" /></svg>
       <div class="control-risk-copy">
         <strong>写入与命令会影响真实设备，不等于查询</strong>
-        <p v-if="activeMode === 'single'">写入会改变设备值。写入成功与读回成功分别展示。</p>
-        <p v-else-if="activeMode === 'batch'">批量写入可能部分成功，请以各字段的返回结果为准。</p>
-        <p v-else>命令能力取决于当前协议。模板仅提供结构，不代表设备支持该命令。</p>
+        <p v-if="activeMode === 'single'">写入会改变设备值。协议回执与读回比对分别展示。</p>
+        <p v-else-if="activeMode === 'batch'">批量写入不可回滚，请逐项核实返回结果。</p>
+        <p v-else>仅允许站点授权的固定连接诊断，禁止原始命令与地址写入。</p>
       </div>
     </section>
     <div class="control-grid">
@@ -15,25 +46,25 @@
       <section class="operation-panel">
         <header class="operation-head"><h3>命令编辑</h3><span class="muted operation-target">目标：<code :title="deviceId">{{ deviceId || '未选择设备' }}</code></span></header>
         <nav class="operation-tabs" aria-label="控制操作类型">
-          <button v-for="mode in operationModes" :key="mode.key" type="button" :class="{ active: activeMode === mode.key }" :aria-pressed="activeMode === mode.key" @click="activeMode = mode.key">{{ mode.label }}</button>
+          <button v-for="mode in operationModes" :key="mode.key" type="button" :class="{ active: activeMode === mode.key }" :aria-pressed="activeMode === mode.key" :disabled="busy" @click="activeMode = mode.key">{{ mode.label }}</button>
         </nav>
 
         <div v-show="activeMode === 'single'" class="mode-pane">
           <div class="mode-heading">
-            <div><h3>单点写入</h3><p>填写点位引用、数据类型和目标值。</p></div>
+            <div><h3>单点写入</h3><p>填写准确的点位 ID 和目标值，以设备配置类型为准。</p></div>
             <span class="control-badge">单次操作</span>
           </div>
 
           <div class="single-form">
-            <label>点位引用<input v-model="singlePointRef" type="text" placeholder="填写点位编码或点位 ID" /></label>
-            <label>数据类型
-              <select v-model="singleDataType">
-                <option>STRING</option><option>BOOLEAN</option><option>INT</option><option>FLOAT</option><option>DOUBLE</option>
+            <label>点位 ID<input :disabled="busy" v-model="singlePointRef" maxlength="128" type="text" placeholder="不接受编码或别名" /></label>
+            <label>值格式
+              <select :disabled="busy" v-model="singleDataType">
+                <option value="NUMBER">数值</option><option value="BOOLEAN">布尔值</option>
               </select>
             </label>
-            <label class="wide-field">写入值<input v-model="singleValue" type="text" placeholder="填写目标值" /></label>
+            <label class="wide-field">写入值<input :disabled="busy" v-model="singleValue" type="text" placeholder="填写目标值" /></label>
           </div>
-          <p class="single-help">按点位引用匹配设备点位，提交前再次确认目标和内容。</p>
+          <p class="single-help">预检不会下发。确认时请核对站号、地址、缓存质量与拟写值。</p>
         </div>
 
         <div v-show="activeMode === 'batch'" class="mode-pane">
@@ -42,11 +73,11 @@
               <div class="editor-head">
                 <label for="control-batch-json">写入内容 · JSON</label>
                 <div class="editor-actions">
-                  <button type="button" class="text-button" @click="fillBatchTemplate">套用模板</button>
-                  <button type="button" class="text-button" @click="formatJsonDraft('batch')">格式化</button>
+                  <button type="button" class="text-button" :disabled="busy" @click="fillBatchTemplate">套用模板</button>
+                  <button type="button" class="text-button" :disabled="busy" @click="formatJsonDraft('batch')">格式化</button>
                 </div>
               </div>
-              <textarea id="control-batch-json" v-model="batchPayload" class="json-editor" spellcheck="false"></textarea>
+              <textarea :disabled="busy" id="control-batch-json" v-model="batchPayload" class="json-editor" spellcheck="false"></textarea>
               <p class="json-validation" :class="batchPreview.error ? 'tone-warning' : 'tone-success'">{{ batchPreview.error || 'JSON 格式有效' }}</p>
             </div>
             <div class="editor-column">
@@ -54,7 +85,7 @@
               <div class="preview-table">
                 <table>
                   <colgroup><col class="reference-column" /><col /><col class="preview-status-column" /></colgroup>
-                  <thead><tr><th>点位引用</th><th>写入值</th><th>状态</th></tr></thead>
+                  <thead><tr><th>点位 ID</th><th>写入值</th><th>状态</th></tr></thead>
                   <tbody>
                     <tr v-for="row in visiblePreviewRows" :key="row.pointRef"><td><code class="cell-value" :title="row.pointRef">{{ row.pointRef }}</code></td><td><code class="cell-value" :title="displayValue(row.value)">{{ displayValue(row.value) }}</code></td><td class="muted">待提交</td></tr>
                     <tr v-if="!visiblePreviewRows.length"><td colspan="3" class="table-empty">{{ batchPreview.error ? '请检查写入内容' : '尚无写入条目' }}</td></tr>
@@ -69,27 +100,33 @@
               </div>
             </div>
           </div>
-          <p class="preview-note muted">提交前逐项核对点位引用和目标值。</p>
+          <p class="preview-note muted">提交前逐项核对点位 ID和目标值。</p>
         </div>
 
         <div v-show="activeMode === 'command'" class="mode-pane">
           <div class="editor-head">
             <label for="control-command-json">命令与参数 · JSON</label>
             <div class="editor-actions">
-              <button type="button" class="text-button" @click="fillCommandTemplate">套用模板</button>
-              <button type="button" class="text-button" @click="formatJsonDraft('command')">格式化</button>
+              <button type="button" class="text-button" :disabled="busy" @click="fillCommandTemplate">套用模板</button>
+              <button type="button" class="text-button" :disabled="busy" @click="formatJsonDraft('command')">格式化</button>
             </div>
           </div>
-          <textarea id="control-command-json" v-model="commandPayload" class="json-editor command-editor" spellcheck="false"></textarea>
-          <div class="code-hint"><span>使用实际协议要求的 command 和 params</span><span :class="commandJsonError ? 'tone-warning' : 'muted'">{{ commandJsonError || '提交前核对命令能力' }}</span></div>
+          <textarea :disabled="busy" id="control-command-json" v-model="commandPayload" class="json-editor command-editor" spellcheck="false"></textarea>
+          <div class="code-hint"><span>仅支持固定连接诊断，参数保持为空</span><span :class="commandJsonError ? 'tone-warning' : 'muted'">{{ commandJsonError || '提交前核对命令能力' }}</span></div>
         </div>
 
         <footer class="operation-footer">
-          <p :class="{ 'tone-warning': !canControl }">{{ canControl ? '提交前人工确认目标和内容。' : '当前运行态不允许写入或执行命令。' }}</p>
-          <button v-if="activeMode === 'single'" type="button" class="primary" :disabled="!deviceId || !canControl || singleWriting" :title="singleWritingText" @click="writeSingle">{{ singleWritingText }}</button>
-          <button v-else-if="activeMode === 'batch'" type="button" class="primary" :disabled="!deviceId || !canControl || batchWriting" :title="batchWritingText" @click="writeBatch">{{ batchWritingText }}</button>
-          <button v-else type="button" class="primary" :disabled="!deviceId || !canControl || commandExecuting" :title="commandWritingText" @click="executeCommand">{{ commandWritingText }}</button>
+          <p :class="{ 'tone-warning': !canControl }">{{ canControl ? '先预检，再人工核对目标和值。' : '当前运行态不允许预检。' }}</p>
+          <button type="button" class="primary" :disabled="!canControl || busy || !!review || !!unresolved" @click="prepareControl">
+            {{ busy ? (pendingTargets.length ? '等待回执' : '核对中') : '预检并确认' }}
+          </button>
         </footer>
+        <p v-if="notice" class="result-error" role="alert">{{ notice }}</p>
+        <div v-if="unresolved" class="pending-notice" role="alert">
+          <strong>操作 {{ unresolved }} 尚需核实，禁止直接重发。</strong>
+          <p>请先核对现场和审计记录。确认已核实后将清空草稿，不会执行或重试。</p>
+          <button type="button" class="secondary" :disabled="busy" @click="acknowledgeReview">已核实，清空草稿</button>
+        </div>
       </section>
 
       <section class="control-history-panel" aria-labelledby="control-history-title">
@@ -108,7 +145,7 @@
 
       <div class="control-side-column">
       <section class="control-conditions-panel" aria-labelledby="control-conditions-title">
-        <header class="operation-head"><h3 id="control-conditions-title">执行条件</h3><span class="control-badge" :class="{ 'tone-warning': !canControl }">{{ canControl ? '可执行' : '不可执行' }}</span></header>
+        <header class="operation-head"><h3 id="control-conditions-title">执行条件</h3><span class="control-badge" :class="{ 'tone-warning': !canControl }">{{ canControl ? '可预检' : '不可预检' }}</span></header>
         <dl class="control-conditions-list">
           <div><dt>当前设备</dt><dd><code :title="deviceId">{{ deviceId || '未选择设备' }}</code></dd></div>
           <div><dt>生命周期</dt><dd>{{ deviceStore.runtimeMap[deviceId]?.phase || '未知' }}</dd></div>
@@ -116,7 +153,7 @@
           <div><dt>协议就绪</dt><dd>{{ deviceStore.runtimeMap[deviceId]?.ready === true ? '就绪' : deviceStore.runtimeMap[deviceId]?.ready === false ? '未就绪' : '未知' }}</dd></div>
           <div><dt>执行确认</dt><dd>提交前人工确认</dd></div>
         </dl>
-        <p class="control-conditions-note">来源：当前设备运行快照。“可执行”仅表示运行条件满足，不证明协议支持命令，也不代表设备已接受。</p>
+        <p class="control-conditions-note">来源：当前设备运行快照。“可预检”仅表示运行条件满足，不证明协议支持命令，也不代表设备已接受。</p>
       </section>
       <aside class="result-panel" aria-label="执行结果">
         <header class="result-head"><h3>执行回执</h3><span class="control-badge" :class="`tone-${resultStatus.tone}`">{{ resultStatus.label }}</span></header>
@@ -138,7 +175,7 @@
             <p v-if="actionResult.error" class="result-error">{{ actionResult.error }}</p>
             <p v-else-if="singleResult?.error || singleResult?.message" class="result-message">{{ singleResult.error || singleResult.message }}</p>
             <dl class="result-steps">
-              <div><dt>操作 ID</dt><dd :title="singleResult?.operationId || ''"><code>{{ singleResult?.operationId || '未返回' }}</code></dd></div>
+              <div><dt>操作 ID</dt><dd :title="actionResult.result?.operationId || lastOperationId"><code>{{ actionResult.result?.operationId || lastOperationId || '未返回' }}</code></dd></div>
               <template v-if="actionResult.target.action === 'single-write'">
                 <div><dt>写入结果</dt><dd :class="`tone-${writeState.tone}`">{{ writeState.label }}</dd></div>
                 <div><dt>读回验证</dt><dd :class="`tone-${readbackState.tone}`">{{ readbackState.label }}</dd></div>
@@ -146,29 +183,32 @@
                 <div v-if="singleResult?.readbackValue !== undefined"><dt>读回值</dt><dd :title="displayValue(singleResult.readbackValue)"><code>{{ displayValue(singleResult.readbackValue) }}</code></dd></div>
               </template>
               <template v-else-if="batchResult">
-                <div><dt>写入成功 / 总数</dt><dd>{{ batchResult.success ?? '未返回' }} / {{ batchResult.total ?? '未返回' }}</dd></div>
+                <div><dt>回执无异常 / 总数</dt><dd>{{ batchResult.success ?? '未返回' }} / {{ batchResult.total ?? '未返回' }}</dd></div>
                 <div><dt>匹配点位数</dt><dd>{{ batchResult.mapped ?? '未返回' }}</dd></div>
-                <div><dt>读回验证</dt><dd>未返回逐项读回状态</dd></div>
+                <div><dt>读回验证</dt><dd>请查看逐项结果</dd></div>
               </template>
               <template v-else-if="commandResult">
                 <div><dt>命令</dt><dd :title="commandResult.command || ''"><code>{{ commandResult.command || '未返回' }}</code></dd></div>
-                <div><dt>执行状态</dt><dd>以原始命令结果为准</dd></div>
+                <div><dt>执行状态</dt><dd>{{ resultStatus.label }}</dd></div>
               </template>
             </dl>
             <section v-if="batchResult" class="field-results">
-              <div class="field-results-head"><h4>逐字段结果</h4><span>{{ batchFieldRows.length }} 个字段</span></div>
+              <div class="field-results-head"><h4>逐项结果</h4><span>{{ batchFieldRows.length }} 个点位</span></div>
               <div class="field-results-list">
                 <details v-for="row in visibleFieldRows" :key="row.pointRef" class="field-result">
                   <summary><code :title="row.pointRef">{{ row.pointRef }}</code><span :class="`tone-${fieldState(row.result).tone}`">{{ fieldState(row.result).label }}</span></summary>
                   <dl class="field-meta">
                     <div v-if="row.result.pointId || row.result.pointCode"><dt>点位</dt><dd :title="row.result.pointId || row.result.pointCode">{{ row.result.pointId || row.result.pointCode }}</dd></div>
                     <div><dt>映射</dt><dd>{{ row.result.mapped === true ? '已匹配' : row.result.mapped === false ? '未匹配' : '未返回' }}</dd></div>
-                    <div v-if="row.result.value !== undefined"><dt>返回值</dt><dd :title="displayValue(row.result.value)"><code>{{ displayValue(row.result.value) }}</code></dd></div>
+                    <div><dt>读回尝试</dt><dd>{{ row.result.readbackAttempted ? '已尝试' : '未尝试' }}</dd></div>
+                    <div v-if="row.result.readbackValue != null"><dt>读回值</dt><dd>{{ row.result.readbackValue }}</dd></div>
+                    <div v-if="row.result.value !== undefined"><dt>拟写值</dt><dd :title="displayValue(row.result.value)"><code>{{ displayValue(row.result.value) }}</code></dd></div>
                   </dl>
                   <p v-if="row.result.error" class="result-error">{{ row.result.error }}</p>
                   <pre class="raw-json">{{ formatControlJson(row.result) }}</pre>
                 </details>
-                <p v-if="!batchFieldRows.length" class="muted">未返回逐字段结果，请查看原始内容。</p>
+                <p v-if="!batchFieldRows.length" class="muted">未取得可核实的逐项回执，以下仅列提交目标。</p>
+                <p v-for="id in unconfirmedPoints" :key="id"><code>{{ id }}</code>：{{ resultStatus.label }}</p>
               </div>
               <div v-if="fieldPageCount > 1" class="page-controls">
                 <span>{{ currentFieldPage }} / {{ fieldPageCount }}</span>
@@ -198,52 +238,32 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 
-import DeviceWriteConfirmation from "@/features/device/components/DeviceWriteConfirmation.vue";
-import { executeDeviceCommand, writeDevicePoint, writeDevicePoints } from "@/api/control.api";
+import { cancelDeviceControl, checkDeviceControl, executeDeviceCommand, previewDeviceControl, writeDevicePoint, writeDevicePoints } from "@/api/control.api";
+import { ApiRequestError } from "@/api/http";
 import {
-  buildActionExecutionView,
-  formatActionTime,
-  safeActionErrorMessage,
-  type ActionExecutionTarget,
-  type ActionExecutionView
+  buildActionExecutionView, formatActionTime, safeActionErrorMessage,
+  type ActionExecutionTarget, type ActionExecutionView
 } from "@/features/action/utils/action-result-context";
 import {
-  buildBatchControlTemplate,
-  buildControlActionTarget,
-  buildCommandTemplate,
-  buildSinglePointControlPayload,
-  formatControlJson,
-  parseControlJson
+  buildBatchControlTemplate, buildControlActionTarget, buildCommandTemplate,
+  buildSinglePointControlPayload, formatControlJson, matchesReceipt, parseBatchControl, parseControlCommand
 } from "@/features/control/utils/control-utils";
+import { useAccessStore } from "@/stores/access.store";
 import { useDeviceStore } from "@/stores/device.store";
 import type {
-  BatchPointWriteFieldResponse,
-  BatchPointWriteResponse,
-  ControlResultResponse,
-  DeviceCommandRequest,
-  DeviceCommandResponse,
-  PointWriteRequest,
-  PointWriteResultResponse
+  BatchPointWriteFieldResponse, BatchPointWriteResponse, ControlDraft, ControlOutcome,
+  ControlPreview, ControlResultResponse, DeviceCommandResponse, PointWriteResultResponse
 } from "@/types/control";
 
-interface ControlPanelMessageState {
-  message?: string;
-  error?: string;
+interface Review {
+  owner: number;
+  accessGeneration: number;
+  draft: ControlDraft;
+  preview: ControlPreview;
+  deadline: number;
 }
-
-interface ControlDisplayResult {
-  operationId?: string;
-  requestedValue?: unknown;
-  readbackValue?: unknown;
-  writeSuccess?: boolean;
-  readbackAttempted?: boolean;
-  readbackSuccess?: boolean;
-  success?: boolean;
-}
-
 
 type OperationMode = "single" | "batch" | "command";
 type DisplayTone = "muted" | "success" | "warning" | "danger";
@@ -270,56 +290,48 @@ const fieldPage = ref(1);
 const props = defineProps<{ deviceId: string; isCurrent: (id: string) => boolean }>();
 const deviceStore = useDeviceStore();
 
+const access = useAccessStore();
 const singlePointRef = ref("");
-const singleDataType = ref("STRING");
+const singleDataType = ref("NUMBER");
 const singleValue = ref("");
 const batchPayload = ref(formatControlJson(buildBatchControlTemplate()));
 const commandPayload = ref(formatControlJson(buildCommandTemplate()));
-const actionResult = ref<ActionExecutionView<ControlResultResponse> | null>(null);
-const result = ref<ControlResultResponse | ControlPanelMessageState>({ message: "等待执行结果" });
-const singleWriting = ref(false);
-const batchWriting = ref(false);
-const commandExecuting = ref(false);
-const singleWritingTarget = ref<ActionExecutionTarget | null>(null);
-const batchWritingTarget = ref<ActionExecutionTarget | null>(null);
-const commandWritingTarget = ref<ActionExecutionTarget | null>(null);
-
-const confirmation = ref<InstanceType<typeof DeviceWriteConfirmation> | null>(null);
+const actionResult = shallowRef<ActionExecutionView<ControlResultResponse> | null>(null);
+const pendingTargets = shallowRef<ActionExecutionTarget[]>([]);
+const lastOperationId = ref("");
+const unresolved = ref("");
+const unconfirmedPoints = shallowRef<string[]>([]);
+const notice = ref("");
+const busy = ref(false);
+const review = shallowRef<Review | null>(null);
+const runtime = computed(() => deviceStore.runtimeMap[props.deviceId]);
 const canControl = computed(() => {
   const id = props.deviceId;
-  const runtime = deviceStore.runtimeMap[id];
-  return props.isCurrent(id) && !deviceStore.isDeviceOperating(id) && !deviceStore.runtimeErrors[id]
-    && runtime?.deviceId === id && runtime.phase === "ONLINE" && runtime.ready === true && runtime.connected === true;
+  const state = runtime.value;
+  return props.isCurrent(id) && access.can("DEVICE_WRITE") && !deviceStore.isDeviceOperating(id) && !deviceStore.runtimeErrors[id]
+    && state?.deviceId === id && state.phase === "ONLINE" && state.running === true && state.ready === true
+    && state.connected === true && state.reconnecting === false && Number.isSafeInteger(state.generation)
+    && Number.isSafeInteger(state.configVersion) && Number.isSafeInteger(state.runtimeStartedAt)
+    && (state.generation ?? 0) > 0 && (state.configVersion ?? 0) > 0 && (state.runtimeStartedAt ?? 0) > 0;
 });
-watch([canControl, () => deviceStore.runtimeMap[props.deviceId]?.generation], () => confirmation.value?.cancel(), { flush: "sync" });
-
-const completedResultText = computed(() => {
-  const completed = actionResult.value;
-  return completed ? formatControlJson(completed.error ? { error: completed.error } : completed.result) : formatControlJson(result.value);
-});
+const completedResultText = computed(() => formatControlJson(actionResult.value?.result ?? { error: actionResult.value?.error }));
 const singleResult = computed(() => actionResult.value?.target.action === "single-write" ? actionResult.value.result as PointWriteResultResponse | undefined : undefined);
 const batchResult = computed(() => actionResult.value?.target.action === "batch-write" ? actionResult.value.result as BatchPointWriteResponse | undefined : undefined);
 const commandResult = computed(() => actionResult.value?.target.action === "command" ? actionResult.value.result as DeviceCommandResponse | undefined : undefined);
-const pendingTargets = computed(() => [singleWritingTarget.value, batchWritingTarget.value, commandWritingTarget.value].filter((target): target is ActionExecutionTarget => target !== null));
-
 const batchPreview = computed<{ rows: BatchPreviewRow[]; error: string }>(() => {
   try {
-    const payload: unknown = JSON.parse(batchPayload.value);
-    if (!isRecord(payload) || !isRecord(payload.values)) {
-      return { rows: [], error: "请提供 values 点位映射" };
-    }
-    const rows = Object.entries(payload.values).map(([pointRef, value]) => ({ pointRef, value }));
-    return { rows, error: rows.length ? "" : "请填写写入条目" };
+    const { values } = parseBatchControl(batchPayload.value);
+    return { rows: Object.entries(values ?? {}).map(([pointRef, value]) => ({ pointRef, value })), error: "" };
   } catch (error) {
-    return { rows: [], error: safeActionErrorMessage(error, "JSON 格式错误") };
+    return { rows: [], error: safeActionErrorMessage(error, "格式错误") };
   }
 });
 const commandJsonError = computed(() => {
   try {
-    JSON.parse(commandPayload.value);
+    parseControlCommand(commandPayload.value);
     return "";
   } catch (error) {
-    return safeActionErrorMessage(error, "JSON 格式错误");
+    return safeActionErrorMessage(error, "命令格式错误");
   }
 });
 const previewPageCount = computed(() => Math.max(1, Math.ceil(batchPreview.value.rows.length / pageSize)));
@@ -330,54 +342,32 @@ const fieldPageCount = computed(() => Math.max(1, Math.ceil(batchFieldRows.value
 const currentFieldPage = computed(() => Math.min(fieldPage.value, fieldPageCount.value));
 const visibleFieldRows = computed(() => batchFieldRows.value.slice((currentFieldPage.value - 1) * pageSize, currentFieldPage.value * pageSize));
 
+const outcomes: Record<ControlOutcome, DisplayState> = {
+  REJECTED: { label: "未下发", tone: "danger", description: "已拒绝或前序操作未核实。" },
+  FAILED: { label: "协议返回失败", tone: "danger" },
+  UNKNOWN: { label: "结果未知", tone: "warning", description: "请先核对现场与设备记录，不要直接重发。" },
+  ACKNOWLEDGED: { label: "仅协议回执", tone: "warning", description: "未全部读回，不证明现场动作已生效。" },
+  MATCHED: { label: "读回一致", tone: "success", description: "只代表本次读回值一致，不代表现场动作已生效。" },
+  MISMATCH: { label: "读回不一致", tone: "danger", description: "已收到协议回执，请核对实际设备。" },
+  READBACK_UNKNOWN: { label: "读回未确认", tone: "warning", description: "已收到协议回执，读回值无法核实。" },
+  PARTIAL: { label: "逐项结果不同", tone: "warning", description: "请逐项核实，不要重发整批。" },
+  COMPLETED: { label: "诊断正常", tone: "success" }
+};
 const writeState = computed<DisplayState>(() => {
-  if (singleResult.value?.writeSuccess === true) return { label: "成功", tone: "success" };
-  if (singleResult.value?.writeSuccess === false) return { label: "失败", tone: "danger" };
-  if (singleResult.value?.accepted === false) return { label: "未接受", tone: "danger" };
-  return { label: "未确认", tone: "muted" };
+  if (singleResult.value?.writeSuccess === true) return { label: "收到协议回执", tone: "muted" };
+  return outcomes[singleResult.value?.outcome ?? "UNKNOWN"];
 });
 const readbackState = computed<DisplayState>(() => {
-  if (singleResult.value?.readbackAttempted === false) return { label: "未执行", tone: "muted" };
-  if (singleResult.value?.readbackAttempted === true) {
-    if (singleResult.value.readbackSuccess === true) return { label: "成功", tone: "success" };
-    if (singleResult.value.readbackSuccess === false) return { label: "失败", tone: "warning" };
-    return { label: "结果未返回", tone: "muted" };
-  }
-  return { label: "未返回执行状态", tone: "muted" };
+  const result = singleResult.value;
+  if (!result || result.outcome === "UNKNOWN") return outcomes.UNKNOWN;
+  if (result.readbackAttempted) return outcomes[result.outcome];
+  return { label: "未尝试", tone: "muted" };
 });
 const resultStatus = computed<DisplayState>(() => {
   const completed = actionResult.value;
   if (!completed) return { label: pendingTargets.value.length ? "执行中" : "未执行", tone: "muted" };
-  if (completed.error) return { label: "请求失败", tone: "danger", description: "未取得完整返回，设备是否执行仍需确认。" };
-  const single = singleResult.value;
-  if (single) {
-    if (single.writeSuccess === false || single.accepted === false) return { label: "写入失败", tone: "danger", description: "设备未完成写入，请查看返回原因。" };
-    if (single.writeSuccess === true) {
-      if (single.readbackAttempted === true && single.readbackSuccess === false) return { label: "读回失败", tone: "warning", description: "写入已成功，读回验证失败。" };
-      if (single.readbackAttempted === true && single.readbackSuccess === true) return { label: "写入成功", tone: "success", description: "写入和读回验证均成功。" };
-      if (single.success === false) return { label: "写入成功，验证未确认", tone: "warning", description: "写入已成功，完整操作未成功，请查看原始内容。" };
-      return { label: "写入成功", tone: "success", description: single.readbackAttempted === false ? "未执行读回验证。" : "读回结果未确认。" };
-    }
-    if (single.success === false || single.error) return { label: "操作未成功", tone: "danger", description: "写入与读回的具体状态以返回内容为准。" };
-  }
-  const batch = batchResult.value;
-  if (batch) {
-    const fields = batchFieldRows.value;
-    const succeeded = fields.filter((row) => fieldState(row.result).tone === "success").length;
-    const failed = fields.filter((row) => fieldState(row.result).tone === "danger").length;
-    const total = batch.total ?? fields.length;
-    const successCount = batch.success ?? succeeded;
-    if (successCount > 0 && (successCount < total || failed > 0)) return { label: "部分成功", tone: "warning", description: "部分字段已写入，其余字段请查看逐项返回。" };
-    if (total > 0 && successCount === total && failed === 0) return { label: "写入成功", tone: "success", description: "批量写入已成功，不代表读回验证成功。" };
-    if ((batch.success === 0 && total > 0) || (fields.length > 0 && failed === fields.length)) return { label: "写入失败", tone: "danger", description: "未有字段写入成功，请查看逐项返回。" };
-    if (failed > 0) return { label: "存在失败字段", tone: "warning", description: "其余字段状态未确认，请查看逐项返回。" };
-  }
-  return { label: "请求完成", tone: "muted", description: completed.target.action === "command" ? "已收到返回，命令执行结果以原始内容为准。" : "已收到返回，尚无完整写入状态。" };
+  return outcomes[completed.result?.outcome ?? "UNKNOWN"];
 });
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function actionLabel(action: string): string {
   return ({ "single-write": "单点写入", "batch-write": "批量写点位", command: "协议命令" } as Record<string, string>)[action] || action;
@@ -388,167 +378,16 @@ function displayValue(value: unknown): string {
 }
 
 function fieldState(field: BatchPointWriteFieldResponse): DisplayState {
-  if (field.mapped === false) return { label: "未匹配", tone: "danger" };
-  if (field.success === false || field.error) return { label: "失败", tone: "danger" };
-  if (field.success === true) return { label: "成功", tone: "success" };
-  return { label: "未确认", tone: "muted" };
+  return outcomes[field.outcome] ?? outcomes.UNKNOWN;
 }
 
 function formatJsonDraft(mode: "batch" | "command") {
-  const draft = mode === "batch" ? batchPayload : commandPayload;
   try {
-    draft.value = formatControlJson(parseControlJson<unknown>(draft.value, mode === "batch" ? "批量写入 JSON" : "协议命令 JSON"));
+    if (mode === "batch") batchPayload.value = formatControlJson(parseBatchControl(batchPayload.value));
+    else commandPayload.value = formatControlJson(parseControlCommand(commandPayload.value));
+    notice.value = "";
   } catch (error) {
-    ElMessage.error(safeActionErrorMessage(error, "JSON 格式错误"));
-  }
-}
-
-watch(batchPayload, () => { previewPage.value = 1; });
-watch(actionResult, () => { fieldPage.value = 1; });
-
-const singleWritingText = computed(() => singleWritingTarget.value ? `正在写入设备 ${singleWritingTarget.value.deviceId || singleWritingTarget.value.target}` : "写入单点");
-const batchWritingText = computed(() => batchWritingTarget.value ? `正在批量写入设备 ${batchWritingTarget.value.deviceId || batchWritingTarget.value.target}` : "批量写入点位");
-const commandWritingText = computed(() => commandWritingTarget.value ? `正在执行设备 ${commandWritingTarget.value.deviceId || commandWritingTarget.value.target} 命令` : "执行命令");
-
-async function writeSingle() {
-  if (!props.deviceId || !singlePointRef.value.trim()) {
-    ElMessage.warning("请先选择设备并填写点位引用");
-    return;
-  }
-  const targetDeviceId = props.deviceId;
-  const targetPointRef = singlePointRef.value.trim();
-  const targetDataType = singleDataType.value;
-  const targetRawValue = singleValue.value;
-  const payload = buildSinglePointControlPayload(targetRawValue, targetDataType);
-  const target = buildControlActionTarget({
-    deviceId: targetDeviceId,
-    action: "single-write",
-    pointRef: targetPointRef,
-    payload: { dataType: targetDataType, value: payload.value }
-  });
-  const owner = confirmation.value;
-  if (!owner || !canControl.value || singleWriting.value) return;
-  const generation = deviceStore.runtimeMap[targetDeviceId]?.generation;
-  const confirmed = await owner.confirm(
-    `设备：${targetDeviceId}\n点位：${targetPointRef}\n将写入值：${String(payload.value ?? "")}`,
-    "确认单点写入",
-    "确认写入"
-  );
-  if (!confirmed || owner !== confirmation.value || !canControl.value || !props.isCurrent(targetDeviceId)
-    || generation !== deviceStore.runtimeMap[targetDeviceId]?.generation || singleWriting.value) return;
-  singleWriting.value = true;
-  singleWritingTarget.value = target;
-  try {
-    const response = await writeDevicePoint(targetDeviceId, targetPointRef, payload);
-    if (owner !== confirmation.value || !props.isCurrent(targetDeviceId)) return;
-    actionResult.value = buildActionExecutionView(target, response);
-    result.value = response;
-    notifySingleWriteResult(response as ControlDisplayResult, targetDeviceId);
-  } catch (error) {
-    if (owner === confirmation.value && props.isCurrent(targetDeviceId)) handleControlError(error, "单点写入失败", target);
-  } finally {
-    singleWriting.value = false;
-    singleWritingTarget.value = null;
-  }
-}
-
-async function writeBatch() {
-  if (!props.deviceId) {
-    ElMessage.warning("请先选择设备");
-    return;
-  }
-  let payload: PointWriteRequest;
-  try {
-    payload = parseControlJson<PointWriteRequest>(batchPayload.value, "批量写入 JSON");
-  } catch (error) {
-    handleControlError(error, "批量写入 JSON 格式错误");
-    return;
-  }
-  const targetDeviceId = props.deviceId;
-  const target = buildControlActionTarget({
-    deviceId: targetDeviceId,
-    action: "batch-write",
-    payload
-  });
-  const owner = confirmation.value;
-  if (!owner || !canControl.value || batchWriting.value) return;
-  const generation = deviceStore.runtimeMap[targetDeviceId]?.generation;
-  const confirmed = await owner.confirm(
-    `设备：${targetDeviceId}\n写入点位数量：${Object.keys(payload.values || {}).length}\n摘要：${JSON.stringify(payload.values || {}).slice(0, 240)}`,
-    "确认批量写入",
-    "确认写入"
-  );
-  if (!confirmed || owner !== confirmation.value || !canControl.value || !props.isCurrent(targetDeviceId)
-    || generation !== deviceStore.runtimeMap[targetDeviceId]?.generation || batchWriting.value) return;
-  batchWriting.value = true;
-  batchWritingTarget.value = target;
-  try {
-    const response = await writeDevicePoints(targetDeviceId, payload);
-    if (owner !== confirmation.value || !props.isCurrent(targetDeviceId)) return;
-    actionResult.value = buildActionExecutionView(target, response);
-    result.value = response;
-    ElMessage.success(`设备 ${targetDeviceId} 批量写入请求已完成`);
-  } catch (error) {
-    if (owner === confirmation.value && props.isCurrent(targetDeviceId)) handleControlError(error, "批量写入失败", target);
-  } finally {
-    batchWriting.value = false;
-    batchWritingTarget.value = null;
-  }
-}
-
-async function executeCommand() {
-  if (!props.deviceId) {
-    ElMessage.warning("请先选择设备");
-    return;
-  }
-  let payload: DeviceCommandRequest;
-  try {
-    payload = parseControlJson<DeviceCommandRequest>(commandPayload.value, "协议命令 JSON");
-  } catch (error) {
-    handleControlError(error, "协议命令 JSON 格式错误");
-    return;
-  }
-  const targetDeviceId = props.deviceId;
-  const target = buildControlActionTarget({
-    deviceId: targetDeviceId,
-    action: "command",
-    payload
-  });
-  const owner = confirmation.value;
-  if (!owner || !canControl.value || commandExecuting.value) return;
-  const generation = deviceStore.runtimeMap[targetDeviceId]?.generation;
-  const confirmed = await owner.confirm(
-    `设备：${targetDeviceId}\n命令：${String(payload.command)}\n参数：${JSON.stringify(payload.params || {})}`,
-    "确认执行协议命令",
-    "确认执行"
-  );
-  if (!confirmed || owner !== confirmation.value || !canControl.value || !props.isCurrent(targetDeviceId)
-    || generation !== deviceStore.runtimeMap[targetDeviceId]?.generation || commandExecuting.value) return;
-  commandExecuting.value = true;
-  commandWritingTarget.value = target;
-  try {
-    const response = await executeDeviceCommand(targetDeviceId, payload);
-    if (owner !== confirmation.value || !props.isCurrent(targetDeviceId)) return;
-    actionResult.value = buildActionExecutionView(target, response);
-    result.value = response;
-    ElMessage.success(`设备 ${targetDeviceId} 协议命令执行完成`);
-  } catch (error) {
-    if (owner === confirmation.value && props.isCurrent(targetDeviceId)) handleControlError(error, "命令执行失败", target);
-  } finally {
-    commandExecuting.value = false;
-    commandWritingTarget.value = null;
-  }
-}
-
-function notifySingleWriteResult(response: ControlDisplayResult, deviceId: string) {
-  if (response.writeSuccess === false || response.success === false) {
-    ElMessage.error(`设备 ${deviceId} 写入失败`);
-  } else if (response.readbackAttempted && response.readbackSuccess === false) {
-    ElMessage.warning(`设备 ${deviceId} 写入已完成，但读回验证失败`);
-  } else if (response.readbackAttempted === false) {
-    ElMessage.success(`设备 ${deviceId} 写入成功，该点位不支持读回验证`);
-  } else {
-    ElMessage.success(response.readbackSuccess ? `设备 ${deviceId} 写入成功，读回验证成功` : `设备 ${deviceId} 单点写入请求已完成`);
+    notice.value = safeActionErrorMessage(error, "请核对格式");
   }
 }
 
@@ -560,28 +399,262 @@ function fillCommandTemplate() {
   commandPayload.value = formatControlJson(buildCommandTemplate());
 }
 
-function handleControlError(error: unknown, fallback: string, target?: ActionExecutionTarget) {
-  const message = safeActionErrorMessage(error, fallback);
-  if (target) {
-    actionResult.value = buildActionExecutionView(target, undefined, message);
+function captureDraft(): ControlDraft {
+  if (activeMode.value === "command") return { action: "COMMAND", body: parseControlCommand(commandPayload.value) };
+  if (activeMode.value === "batch") return { action: "BATCH", body: parseBatchControl(batchPayload.value) };
+  const pointId = singlePointRef.value;
+  if (!pointId || pointId.trim() !== pointId || [".", ".."].includes(pointId)) throw new Error("请填写准确的点位 ID");
+  return { action: "SINGLE", pointId, body: buildSinglePointControlPayload(singleValue.value, singleDataType.value) };
+}
+
+let generation = 0;
+let expiration: ReturnType<typeof setTimeout> | undefined;
+let poll: ReturnType<typeof setTimeout> | undefined;
+
+// 不能向新服务或新会话发送旧凭据。撤销请求失败时仍然立即关闭，本地不再使用旧票。
+async function revoke(preview: ControlPreview, accessGeneration: number, owner: number) {
+  if (access.generation !== accessGeneration || !access.can("DEVICE_WRITE") || preview?.actorId !== access.actorId) return;
+  try {
+    await cancelDeviceControl(preview.deviceId, preview.confirmation);
+  } catch {
+    if (generation === owner && access.generation === accessGeneration && props.deviceId === preview.deviceId
+      && props.isCurrent(preview.deviceId) && !review.value && !busy.value) {
+      notice.value = "已关闭确认，服务端撤销未确认。旧票短时过期，请勿复用。";
+    }
   }
-  result.value = { error: message };
-  ElMessage.error(target ? `设备 ${target.deviceId || target.target} ${message || fallback}` : message || fallback);
+}
+
+function clearReview(revokeTicket = true) {
+  const previous = review.value;
+  clearTimeout(expiration);
+  clearTimeout(poll);
+  review.value = null;
+  if (previous && revokeTicket) void revoke(previous.preview, previous.accessGeneration, generation);
+}
+
+function onReviewVisibility(open: boolean) {
+  if (!open) cancelReview();
+}
+
+function cancelReview(message = "") {
+  if (!review.value) return;
+  generation += 1;
+  clearReview();
+  busy.value = false;
+  notice.value = message;
+}
+
+function current(owner: number, id: string) {
+  return owner === generation && props.deviceId === id && props.isCurrent(id) && canControl.value;
+}
+
+function matchesPreview(preview: ControlPreview, draft: ControlDraft, id: string): boolean {
+  const state = runtime.value;
+  const revision = preview?.revision;
+  if (!state || !revision || !access.actorId || preview.actorId !== access.actorId || preview.deviceId !== id || preview.action !== draft.action
+    || typeof preview.protocol !== "string" || !preview.protocol.trim()
+    || ![preview.operationId, preview.confirmation].every(key => typeof key === "string"
+      && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(key)) || preview.operationId === preview.confirmation
+    || !Number.isSafeInteger(preview.validForMs) || preview.validForMs <= 0
+    || preview.validForMs > 45000 || typeof revision.persistedRevision !== "string" || !/^\d+$/.test(revision.persistedRevision) || !Array.isArray(preview.points)
+    || revision.configVersion !== String(state.configVersion) || revision.generation !== String(state.generation)
+    || revision.runtimeStartedAt !== String(state.runtimeStartedAt)) return false;
+  if (draft.action === "COMMAND") return preview.command === draft.body.command && preview.points.length === 0
+    && validStation(preview.unitId);
+  if (preview.command != null || preview.unitId != null) return false;
+  const values = draft.action === "SINGLE" ? [[draft.pointId, draft.body.value]] : Object.entries(draft.body.values ?? {});
+  return values.length > 0 && values.length === preview.points.length && preview.points.every((row, index) =>
+    row.pointId === values[index][0] && row.requestedValue === values[index][1] && validStation(row.unitId)
+    && [row.address, row.dataType, row.quality].every(value => typeof value === "string" && !!value.trim())
+    && typeof row.stale === "boolean" && typeof row.readback === "boolean"
+    && (row.currentValue == null ? row.stale : typeof row.currentValue === "boolean" || Number.isFinite(row.currentValue))
+    && (row.stale || (Number.isSafeInteger(row.sampledAt) && (row.sampledAt ?? 0) > 0)));
+}
+
+function validStation(value: number | null | undefined) {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 247;
+}
+
+async function prepareControl() {
+  if (busy.value || review.value || unresolved.value || !canControl.value) return;
+  const id = props.deviceId;
+  const owner = ++generation;
+  const accessGeneration = access.generation;
+  busy.value = true;
+  notice.value = "";
+  let requested = false;
+  try {
+    const draft = captureDraft();
+    const start = performance.now();
+    requested = true;
+    const preview = await previewDeviceControl(id, draft);
+    if (!current(owner, id) || !matchesPreview(preview, draft, id) || performance.now() - start >= preview.validForMs) {
+      if (preview?.deviceId === id && preview.confirmation) void revoke(preview, accessGeneration, owner);
+      if (!current(owner, id)) return;
+      notice.value = "预检目标、会话或修订不一致，请刷新设备后重新核对。";
+      return;
+    }
+    const state = { owner, accessGeneration, preview, draft, deadline: start + preview.validForMs };
+    review.value = state;
+    expiration = setTimeout(() => {
+      if (review.value === state) cancelReview("确认已过期，请重新预检。");
+    }, state.deadline - performance.now());
+    scheduleCheck(state);
+  } catch (error) {
+    if (current(owner, id)) notice.value = !requested ? safeActionErrorMessage(error, "请检查输入")
+      : error instanceof ApiRequestError && error.machineCode === "CONTROL_REJECTED" ? "预检被拒绝，未下发。请核对站点授权、配置、点位和值。" : "预检不可用，未下发。";
+  } finally {
+    if (generation === owner) busy.value = false;
+  }
+}
+
+async function checkReview(state: Review) {
+  const { preview, owner, deadline } = state;
+  if (review.value !== state || !current(owner, preview.deviceId) || performance.now() >= deadline) return false;
+  try {
+    const operation = await checkDeviceControl(preview.deviceId, preview.confirmation);
+    return operation === preview.operationId && review.value === state && current(owner, preview.deviceId)
+      && performance.now() < deadline && matchesPreview(preview, state.draft, preview.deviceId);
+  } catch {
+    return false;
+  }
+}
+
+// 弹窗存续时只复核原票，确认按钮仍会独立复核；定时器从不发起写入。
+function scheduleCheck(state: Review) {
+  poll = setTimeout(async () => {
+    if (busy.value || review.value !== state) return;
+    const valid = await checkReview(state);
+    if (busy.value || review.value !== state) return;
+    if (!valid) cancelReview("目标、权限或修订无法核实，已撤销确认。");
+    else scheduleCheck(state);
+  }, 5000);
+}
+
+function dispatch(id: string, draft: ControlDraft, key: string): Promise<ControlResultResponse> {
+  switch (draft.action) {
+    case "SINGLE": return writeDevicePoint(id, draft.pointId, draft.body, key);
+    case "BATCH": return writeDevicePoints(id, draft.body, key);
+    case "COMMAND": return executeDeviceCommand(id, draft.body, key);
+  }
+}
+
+async function confirmControl() {
+  const state = review.value;
+  if (!state || busy.value || unresolved.value || state.accessGeneration !== access.generation) return;
+  busy.value = true;
+  const { owner, draft, preview } = state;
+  const id = preview.deviceId;
+  const valid = await checkReview(state);
+  if (review.value !== state) return;
+  if (!valid || !current(owner, id) || performance.now() >= state.deadline) {
+    cancelReview("确认失效，未下发。请重新核对权限和配置。");
+    return;
+  }
+  clearReview(false);
+  const target = buildControlActionTarget({
+    deviceId: id, action: draft.action === "COMMAND" ? "command" : draft.action === "BATCH" ? "batch-write" : "single-write",
+    pointRef: draft.action === "SINGLE" ? draft.pointId : undefined, payload: draft.body
+  });
+  actionResult.value = null;
+  unconfirmedPoints.value = [];
+  lastOperationId.value = preview.operationId;
+  pendingTargets.value = [target];
+  try {
+    if (!current(owner, id)) return;
+    const result = await dispatch(id, draft, preview.confirmation);
+    if (!current(owner, id)) return;
+    if (!matchesReceipt(result, preview)) throw new Error("回执不完整");
+    actionResult.value = buildActionExecutionView(target, result);
+    if (["UNKNOWN", "PARTIAL", "READBACK_UNKNOWN", "MISMATCH"].includes(result.outcome)) unresolved.value = preview.operationId;
+  } catch (error) {
+    if (!current(owner, id)) return;
+    const rejected = error instanceof ApiRequestError && (error.httpStatus === undefined || error.httpStatus === 200)
+      && error.machineCode === "CONTROL_REJECTED" && (error.code === 1000 || error.code === 1003)
+      && error.body && typeof error.body === "object" && !("success" in error.body && error.body.success !== false)
+      && !("data" in error.body && error.body.data != null);
+    if (!rejected) unresolved.value = preview.operationId;
+    if (draft.action === "BATCH") unconfirmedPoints.value = preview.points.map(point => point.pointId);
+    const fallback: ControlResultResponse = {
+      deviceId: id, operationId: preview.operationId, outcome: rejected ? "REJECTED" : "UNKNOWN"
+    };
+    actionResult.value = buildActionExecutionView(target, fallback,
+      rejected ? "本次请求已拒绝，未下发。" : "未取得原操作的完整回执，请先核实现场，勿重发。");
+  } finally {
+    if (generation === owner) {
+      pendingTargets.value = [];
+      busy.value = false;
+    }
+  }
+}
+
+function invalidate() {
+  generation += 1;
+  if (pendingTargets.value.length) unresolved.value = lastOperationId.value;
+  notice.value = "";
+  unconfirmedPoints.value = [];
+  clearReview();
+  actionResult.value = null;
+  lastOperationId.value = "";
+  pendingTargets.value = [];
+  busy.value = false;
+}
+
+watch(batchPayload, () => { previewPage.value = 1; });
+watch(actionResult, () => { fieldPage.value = 1; });
+watch([canControl, () => access.generation, () => runtime.value?.generation, () => runtime.value?.configVersion,
+  () => runtime.value?.runtimeStartedAt], invalidate, { flush: "sync" });
+function acknowledgeReview() {
+  if (busy.value || !unresolved.value) return;
+  resetDrafts();
+  unresolved.value = "";
+  notice.value = "已清空草稿；现场核对不会改写原操作的回执。";
+}
+
+function resetDrafts() {
+  singlePointRef.value = "";
+  singleValue.value = "";
+  singleDataType.value = "NUMBER";
+  fillBatchTemplate();
+  fillCommandTemplate();
 }
 
 watch(() => props.deviceId, () => {
-  confirmation.value?.cancel();
-  actionResult.value = null;
-  result.value = { message: "等待执行结果" };
-  singlePointRef.value = "";
-  singleValue.value = "";
-  singleDataType.value = "STRING";
-  batchPayload.value = formatControlJson(buildBatchControlTemplate());
-  commandPayload.value = formatControlJson(buildCommandTemplate());
+  invalidate();
+  unresolved.value = "";
+  resetDrafts();
+}, { flush: "sync" });
+watch([activeMode, singlePointRef, singleDataType, singleValue, batchPayload, commandPayload], () => {
+  if (review.value) cancelReview("内容已变更，请重新预检。");
+  else if (busy.value && !pendingTargets.value.length) invalidate();
+}, { flush: "sync" });
+onBeforeUnmount(() => {
+  invalidate();
+  generation += 1;
 });
 </script>
 
 <style scoped>
+.control-review {
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+
+.review-scroll {
+  max-height: 42vh;
+  overflow: auto;
+}
+
+.review-scroll td {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.review-scroll th {
+  position: sticky;
+  top: 0;
+}
+
 .control-workbench {
   min-width: 0;
   container-type: inline-size;

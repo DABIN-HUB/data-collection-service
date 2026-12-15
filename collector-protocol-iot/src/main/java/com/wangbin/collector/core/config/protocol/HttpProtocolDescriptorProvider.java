@@ -67,7 +67,18 @@ public class HttpProtocolDescriptorProvider implements ProtocolDescriptorProvide
                         registry.field("responseValueField", "string", "数组点位值字段，例如 value", false, "value", null, "response")))
                 .withPointFields(List.of(
                         registry.pointField("additionalConfig.responseKey", "string", "响应点位键", false, "",
-                                List.of(), "当 HTTP 响应的点位键与 address/pointCode/pointId 不同时显式填写；POINT_ARRAY 模式匹配数组元素的 responseKeyField。", null))));
+                                List.of(), "当 HTTP 响应的点位键与 address/pointCode/pointId 不同时显式填写；POINT_ARRAY 模式匹配数组元素的 responseKeyField。", null)))
+                .withCapabilities(new ProtocolCapabilities(
+                        "JDK HttpClient", "JDK 17 基线",
+                        "基础 URL、请求模式、路径和鉴权须与对端匹配",
+                        "按响应模式和映射键取值，地址不必然是请求端点",
+                        "一次请求映射多点，需对端返回匹配的键",
+                        "直接模式须指定写端点，按对端响应判断",
+                        "仅支持请求读取，未提供原生订阅",
+                        "未提供通用浏览入口",
+                        "由对端解释命令；仅已发送不代表执行成功",
+                        PathPointAddressPlanner.HTTP,
+                        "每批只发一次直接 GET，以响应字段路径取值。", false)));
 
         registry.registerAlias("HTTPS", "HTTP", cfg -> {
             cfg.setSslEnabled(true);

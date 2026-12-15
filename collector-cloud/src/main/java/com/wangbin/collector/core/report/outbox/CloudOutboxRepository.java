@@ -40,6 +40,11 @@ public interface CloudOutboxRepository {
      */
     long countPending();
 
+    /** 同一时刻的未完成身份集合，不含已隔离终态；没有可信快照时禁止按空集合处理。 */
+    default Set<String> activeMessageIds(int limit) {
+        throw new UnsupportedOperationException("当前发件箱不支持对账检查点");
+    }
+
     /**
      * 记录或统计业务状态。
      */

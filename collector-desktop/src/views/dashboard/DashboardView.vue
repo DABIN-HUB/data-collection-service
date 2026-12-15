@@ -27,11 +27,11 @@
         <p v-if="devicesStale">上次读取 {{ formatTime(deviceState.lastSuccessAt) }}</p>
       </article>
       <article class="dashboard-metric">
-        <span>在线</span><strong>{{ riskSummary ? onlineCount : '未知' }}</strong>
-        <p>离线：{{ riskSummary ? deviceStore.offlineCount : '未知' }}</p>
+        <span>通信已连接</span><strong>{{ riskSummary && (!incompleteScope || onlineCount) ? onlineCount : '未知' }}</strong>
+        <p>通信中断：{{ riskSummary && (!incompleteScope || offlineCount) ? offlineCount : '未知' }}</p>
       </article>
       <article class="dashboard-metric">
-        <span>采集异常</span><strong class="dashboard-warning">{{ riskSummary ? deviceStore.errorCount : '未知' }}</strong>
+        <span>采集异常</span><strong class="dashboard-warning">{{ riskSummary && (!incompleteScope || riskSummary.faults) ? riskSummary.faults : '未知' }}</strong>
 
       </article>
       <article class="dashboard-metric">
@@ -62,6 +62,13 @@
             {{ riskLabels[level] }} {{ riskSummary.counts[level] }}
           </RouterLink>
         </div>
+        <div v-if="riskSummary" class="risk-filters" role="group" aria-label="按采集质量筛选风险">
+          <RouterLink replace :to="{ query: { ...route.query, quality: undefined } }" :class="{ 'is-selected': riskQuality === 'ALL' }">全部质量</RouterLink>
+          <RouterLink v-for="key in riskFilters" :key="key" replace :class="{ 'is-selected': key === riskQuality }"
+            :to="{ query: { ...route.query, riskView: 'all', quality: key } }">{{ qualityOptions[key] }}</RouterLink>
+          <RouterLink :to="{ path: '/device', query: { quality: riskQuality }, state: { qualityFrom: 'dashboard' } }">筛选清单</RouterLink>
+        </div>
+        <div class="dashboard-source-note">历史存储：{{ historyState }} · 云上报：{{ reportState }}（独立于采集质量）</div>
         <div v-if="riskSourceNote" class="dashboard-source-note">{{ riskSourceNote }}</div>
         <div class="home-risk-list" :class="{ 'is-expanded': expanded }" tabindex="0" role="region" aria-label="设备异常风险，可独立滚动">
           <div v-if="!riskRows.length" class="dashboard-empty">{{ riskDeviceEmptyText }}</div>
@@ -72,8 +79,12 @@
               <small v-if="row.id !== row.name">{{ row.id }}</small>
             </div>
             <p>{{ row.reasons.join(' · ') }}</p>
-            <small>最近有效数据 <br>{{ row.lastValidSampleAt && row.lastValidSampleAt > 0 ? formatTime(row.lastValidSampleAt) : '未知' }}</small>
-            <RouterLink class="risk-link" :aria-label="`排查设备 ${row.id}`" :to="{ path: '/diagnostic', query: { deviceId: row.id, from: 'dashboard', ...riskView } }">排查</RouterLink>
+            <small>有效 / 应采 {{ row.valid }}<br>最近有效 {{ qualityTime(row.lastValidSampleAt) }}</small>
+            <div class="quality-links">
+              <RouterLink class="risk-link" :to="{ path: '/realtime', query: { deviceId: row.id, quality: riskQuality }, state: { qualityFrom: 'dashboard' } }">实时</RouterLink>
+              <RouterLink class="risk-link" :to="{ path: '/device/workbench', query: { deviceId: row.id, quality: riskQuality }, state: { qualityFrom: 'dashboard' } }">工作台</RouterLink>
+              <RouterLink class="risk-link" :aria-label="`排查设备 ${row.id}`" :to="{ path: '/diagnostic', query: { deviceId: row.id, from: 'dashboard', ...riskView } }">排查</RouterLink>
+            </div>
           </div>
         </div>
         <div class="home-panel-head"><h2>最近事件</h2><span class="dashboard-badge" :class="{ 'dashboard-warning': alarmsStale || alarmsUnavailable }">{{ alarmState.lastSuccessAt === null && !alarmsUnavailable ? '数据待确认' : recentAlarmBadge }}</span></div>
@@ -244,6 +255,7 @@ import {
   type DashboardMetricState
 } from "@/features/dashboard/utils/dashboard-metric-state";
 import { createDashboardRefreshCycle } from "@/features/dashboard/utils/dashboard-request-lifecycle";
+import { deviceQuality, qualityOptions, qualityTime, riskFilters } from "@/features/realtime/utils/acquisition-quality";
 import { buildDeviceRiskSummary, riskLabels, riskLevels, riskViewQuery, visibleRiskRows } from "@/features/dashboard/utils/device-risk-summary";
 import { useAppStore } from "@/stores/app.store";
 import { useDeviceStore } from "@/stores/device.store";
@@ -298,8 +310,18 @@ const cacheMetricState = computed(() => dashboardMetricStates.cache);
 const storageMetricState = computed(() => dashboardMetricStates.storage);
 const performanceMetricState = computed(() => dashboardMetricStates.performance);
 const deviceCount = computed(() => deviceStore.devices.length);
-const onlineCount = computed(() => deviceStore.onlineCount);
-const offlineCount = computed(() => deviceStore.offlineCount + deviceStore.errorCount);
+const communication = computed(() => {
+  const excluded = new Set(deviceStore.unverifiedDeviceIds);
+  let connected = 0, disconnected = 0;
+  for (const device of deviceStore.devices) {
+    if (excluded.has(device.normalizedId) || device.runtimeStale || device.runtimeError || !device.runtime?.running) continue;
+    if (device.runtime.transport === "CONNECTED") connected++;
+    if (device.runtime.transport === "DISCONNECTED") disconnected++;
+  }
+  return { connected, disconnected };
+});
+const onlineCount = computed(() => communication.value.connected);
+const offlineCount = computed(() => communication.value.disconnected);
 const totalPointCount = computed(() => deviceStore.totalPointCount);
 const devicesUnavailable = computed(() => isDashboardMetricUnavailable(deviceState.value));
 const devicesStale = computed(() => isDashboardMetricStale(deviceState.value));
@@ -319,12 +341,24 @@ const storageUnavailable = computed(() => isDashboardMetricUnavailable(storageMe
 const performanceStale = computed(() => isDashboardMetricStale(performanceMetricState.value));
 const performanceUnavailable = computed(() => isDashboardMetricUnavailable(performanceMetricState.value));
 const riskView = computed(() => riskViewQuery(route.query));
+
+const riskQuality = computed(() => riskFilters.find(key => key === route.query.quality) ?? "ALL");
 const expanded = computed(() => riskView.value.riskView === "all");
 const riskSummary = computed(() => deviceState.value.status === "success" && deviceStore.catalogState === "ready" && !deviceStore.error && !dashboardError.value
   ? buildDeviceRiskSummary(deviceStore.devices, deviceStore.unverifiedDeviceIds) : null);
-const incompleteScope = computed(() => deviceStore.remoteUnavailable || deviceStore.unverifiedDeviceIds.length > 0 || Boolean(riskSummary.value?.counts.unknown));
-const riskRows = computed(() => riskSummary.value ? visibleRiskRows(riskSummary.value, riskView.value.riskLevel, expanded.value) : []);
+const incompleteScope = computed(() => deviceStore.remoteUnavailable || deviceStore.unverifiedDeviceIds.length > 0 || Boolean(riskSummary.value?.counts.unknown || riskSummary.value?.incomplete));
+const riskRows = computed(() => riskSummary.value ? visibleRiskRows(riskSummary.value, riskView.value.riskLevel, expanded.value, riskQuality.value) : []);
 const deviceConnectionText = computed(() => devicesUnavailable.value ? "-" : `${onlineCount.value}/${deviceCount.value}`);
+const historyState = computed(() => {
+  if (storageUnavailable.value) return "不可用";
+  if (storageStale.value) return "上次数据已过期";
+  if (storageMetricState.value.status !== "success") return "未评估";
+  if (storageMetrics.value?.enabled === false) return "未启用";
+  const status = storageMetrics.value?.status?.toUpperCase();
+  if (["UP", "HEALTHY", "OK", "NORMAL"].includes(status ?? "")) return "可用";
+  if (["ERROR", "DOWN", "FAILED", "DEGRADED"].includes(status ?? "")) return "异常";
+  return "未评估";
+});
 const reportState = computed(() => {
   if (reportUnavailable.value) return "数据不可用";
   if (reportStale.value) return "刷新失败 · 上次数据";
@@ -362,18 +396,18 @@ const riskDeviceBadge = computed(() => {
   if (!summary) return "风险未知";
   if (!deviceCount.value) return incompleteScope.value ? "风险未知" : "无设备";
   if (!summary.total) return incompleteScope.value ? "风险未知" : "未发现风险";
-  const shown = riskView.value.riskLevel ? `筛选后 ${riskRows.value.length} 台` : expanded.value ? "已全部展示" : `展示前 ${summary.preview.length} 台`;
+  const shown = riskView.value.riskLevel || riskQuality.value !== "ALL" ? `筛选后 ${riskRows.value.length} 台` : expanded.value ? "已全部展示" : `展示前 ${summary.preview.length} 台`;
   return `${incompleteScope.value ? "当前已加载范围内" : "共"} ${summary.total} 台风险，${shown}`;
 });
 const riskSourceNote = computed(() => {
   if (!riskSummary.value) return deviceState.value.lastSuccessAt ? `上次成功读取 ${formatTime(deviceState.value.lastSuccessAt)}` : "";
   const unknown = riskSummary.value.counts.unknown;
-  return [deviceStore.remoteUnavailable ? "远端清单不完整，仅统计当前已加载设备" : "", unknown ? `${unknown} 台状态或身份未核实，不计入风险数` : ""].filter(Boolean).join("；");
+  return [riskSummary.value.incomplete ? "部分应采点尚未评估，不能确认整体质量" : "", deviceStore.remoteUnavailable ? "远端清单不完整，仅统计当前已加载设备" : "", unknown ? `${unknown} 台状态或身份未核实，不计入风险数` : ""].filter(Boolean).join("；");
 });
 const riskDeviceEmptyText = computed(() => {
   if (!riskSummary.value) return dashboardError.value || deviceState.value.status === "error" || deviceStore.catalogState === "failed" ? "设备状态读取失败，风险未知" : "正在读取设备状态";
   if (!deviceCount.value) return incompleteScope.value ? "当前已加载范围内没有设备" : "暂无已配置设备";
-  if (riskSummary.value.total) return "当前筛选条件下没有匹配的风险设备";
+  if (riskSummary.value.total) return incompleteScope.value ? "已核实的设备中没有匹配项，部分来源仍待核对。" : "当前筛选条件下没有匹配的风险设备";
   return incompleteScope.value ? "当前已加载范围不完整，无法确认全部设备风险" : "本次清单未发现设备风险";
 });
 
@@ -388,7 +422,7 @@ const overviewCards = computed(() => {
     : [["连接配置", deviceCount.value], ["上报属性", reportMetrics.value?.configured?.reportFieldPointCount ?? reportMetrics.value?.configured?.reportablePointCount ?? "-"], ...(devicesStale.value ? [["状态", "显示上次成功数据"]] : [])];
   const runningMeta = devicesUnavailable.value
     ? [["状态", "设备数据不可用"]]
-    : [["缺失连接", offlineCount.value], ["健康连接", onlineCount.value], ...(devicesStale.value ? [["状态", "显示上次成功数据"]] : [])];
+    : [["缺失连接", offlineCount.value], ["通信已连接", onlineCount.value], ...(devicesStale.value ? [["状态", "显示上次成功数据"]] : [])];
   const alarmSubtext = alarmsUnavailable.value
     ? "告警数据暂不可用"
     : (alarmsStale.value ? "刷新失败，显示上次成功数据" : (recentAlarms.value.length ? "最近告警记录" : "本次未查到告警记录"));
@@ -423,7 +457,7 @@ const cacheToneClass = computed(() => {
   if (cacheUnavailable.value && !hasRuntimeFallback) return "is-muted";
   return ratioFrom(cacheMetrics.value?.totalHitRate ?? runtimeStatus.value?.cache?.totalHitRate ?? null) === null ? "is-muted" : "is-ok";
 });
-const storageToneClass = computed(() => storageUnavailable.value ? "is-muted" : (storageStale.value ? "is-warn" : (storageMetrics.value ? "is-ok" : "is-muted")));
+const storageToneClass = computed(() => historyState.value === "可用" ? "is-ok" : historyState.value === "异常" || storageStale.value ? "is-warn" : "is-muted");
 const cloudToneClass = computed(() => {
   if (reportUnavailable.value) return "is-muted";
   if (reportStale.value) return "is-warn";
@@ -491,6 +525,7 @@ const configuredPointsKnown = computed(() => deviceState.value.lastSuccessAt !==
   return typeof selected === "number" && Number.isFinite(selected) && selected >= 0;
 }));
 const deviceSnapshotRows = computed(() => deviceState.value.lastSuccessAt === null ? [] : deviceStore.devices.map((device) => {
+  const quality = deviceQuality(device, !!riskSummary.value && !deviceStore.unverifiedDeviceIds.includes(device.normalizedId));
   const status = device.runtimeStale ? (device.runtime ? "STALE" : "UNKNOWN") : String(device.status || "UNKNOWN").toUpperCase();
   const labels: Record<string, string> = { ONLINE: "在线", CONNECTING: "连接中", ERROR: "异常", OFFLINE: "离线", DISABLED: "未启用", STALE: "上次状态", UNKNOWN: "状态未知" };
   return {
@@ -498,17 +533,17 @@ const deviceSnapshotRows = computed(() => deviceState.value.lastSuccessAt === nu
     name: device.displayName || device.normalizedId,
     protocol: device.displayProtocol,
     staleAt: device.runtimeStale ? device.runtime?.generatedAt : undefined,
-    status: labels[status] || status,
-    tone: status === "ONLINE" ? "is-ok" : status === "ERROR" ? "is-error" : ["CONNECTING", "STALE"].includes(status) ? "is-warn" : "is-muted",
-    detail: device.runtimeError || device.runtime?.healthReason || device.runtime?.lastError || device.lastError || labels[status] || status
+    status: quality.stopped ? quality.phase : quality.fault || quality.healthy ? quality.health : labels[status] === "在线" ? "待核实" : labels[status] || "未知",
+    tone: quality.healthy ? "is-ok" : quality.fault ? "is-error" : ["CONNECTING", "STALE"].includes(status) ? "is-warn" : "is-muted",
+    detail: [quality.phase, quality.transport, `有效 / 应采 ${quality.valid}`, quality.advice].filter(Boolean).join(" · ")
   };
 }));
 const deviceHealthSegments = computed(() => {
+  const summary = riskSummary.value;
   const segments = [
-    { status: "ONLINE", tone: "is-ok", count: onlineCount.value },
-    { status: "ERROR", tone: "is-warn", count: deviceStore.errorCount },
-    { status: "OFFLINE", tone: "is-muted", count: deviceStore.offlineCount },
-    { status: "OTHER", tone: "is-muted", count: deviceStore.devices.filter((device) => !["ONLINE", "ERROR", "OFFLINE"].includes(String(device.status || "").toUpperCase())).length }
+    { status: "HEALTHY", tone: "is-ok", count: summary?.counts.healthy ?? 0 },
+    { status: "RISK", tone: "is-warn", count: summary?.total ?? 0 },
+    { status: "OTHER", tone: "is-muted", count: deviceCount.value - (summary?.counts.healthy ?? 0) - (summary?.total ?? 0) }
   ];
   return segments.filter((segment) => segment.count > 0);
 });
@@ -771,3 +806,6 @@ function formatTime(value: unknown): string {
 </script>
 
 <style scoped src="@/features/dashboard/styles/dashboard-view.css"></style>
+<style scoped>
+.quality-links { display: flex; flex-wrap: wrap; gap: 0 8px; }
+</style>

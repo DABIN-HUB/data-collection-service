@@ -34,8 +34,12 @@ public class ProductionSecurityValidator {
         if (authProperties.getOpsTokens().isEmpty()) {
             throw new IllegalStateException("生产环境必须配置至少一个运维令牌");
         }
-        authProperties.getOpsTokens().forEach((name, token) ->
-                validateSecret(token, "运维令牌 " + name));
+        authProperties.getOpsTokens().forEach((token, label) -> {
+            validateSecret(token, "运维令牌");
+            if (label == null || label.isBlank() || authProperties.getOpsTokens().containsKey(label)) {
+                throw new IllegalStateException("运维主体标识不能为空或复用令牌");
+            }
+        });
 
         boolean mqttEnabled = environment.getProperty(
                 "collector.report.mqtt.enabled", Boolean.class, false);

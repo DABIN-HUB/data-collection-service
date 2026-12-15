@@ -45,7 +45,17 @@ public class Iec101ProtocolDescriptorProvider implements ProtocolDescriptorProvi
                         registry.field("class2PollIntervalMs", "number", "二级数据轮询周期（毫秒）", false, "5000", null, "subscription"),
                         registry.field("generalInterrogationOnConnect", "boolean", "连接后总召唤", false, "true", List.of("true", "false"), "subscription"),
                         registry.field("clockSyncOnConnect", "boolean", "连接后时钟同步", false, "false", List.of("true", "false"), "subscription")))
-                .withPointFields(pointFields(registry)));
+                .withPointFields(pointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研 FT1.2", "随服务构建",
+                        "非平衡控制站串口；链路地址、公共地址和帧参数须匹配",
+                        "从召唤、轮询或读命令的响应取样",
+                        "按缓存缺失情况触发读取，不保证同帧返回",
+                        "限已实现的遥控和设点，需核对 RTU 确认",
+                        "本地绑定，依赖轮询及对端上送",
+                        "未提供通用浏览入口",
+                        "总召唤、电度召唤和时钟同步",
+                        null)));
     }
 
     private List<ProtocolFieldConfig> pointFields(ProtocolDescriptorRegistry registry) {

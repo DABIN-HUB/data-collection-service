@@ -18,7 +18,7 @@
     "smoke:device": "node scripts/device-smoke.mjs",
     "smoke:modbus": "node scripts/modbus-smoke.mjs",
     "smoke:extended": "node scripts/extended-smoke.mjs",
-    "build:renderer": "vite build",
+    "build:renderer": "node scripts/record-build-origin.mjs --build",
     "sync:web": "node scripts/sync-web-console.mjs",
     "build:web": "npm run build:renderer && npm run sync:web",
     "build:electron": "tsc -p tsconfig.node.json",
@@ -28,7 +28,8 @@
     "electron:dev": "concurrently -k \"npm:dev\" \"npm:electron:serve\"",
     "electron:preview": "npm run build && electron .",
     "pack": "npm run build && electron-builder --dir",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && electron-builder",
+    "candidate:windows": "node windows/candidate.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",

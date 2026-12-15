@@ -72,7 +72,18 @@ public class S7ProtocolDescriptorProvider implements ProtocolDescriptorProvider 
                                 "采集侧 Future 等待超时，单位毫秒且必须大于 0；普通连接 ping=true 时另按向上取整转换为 PLC4X read-timeout 秒数。此项不能覆盖驱动内部固定的请求超时。"),
                         registry.field("timeout", "number", "协议超时（毫秒）", false, "30000", null, "advanced",
                                 "readTimeout 未设置时的兜底值，单位毫秒且必须大于 0。")))
-                .withDriverPrimarySchema("S7 driver type", s7DriverDataTypes(), s7PointFields(registry)));
+                .withDriverPrimarySchema("S7 driver type", s7DriverDataTypes(), s7PointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "PLC4X S7", "0.13.0",
+                        "PLC 主机、机架和槽位或驱动连接串；需允许目标区域访问",
+                        "按解析后的驱动类型与位偏移读标签",
+                        "同区同 DB 组织读计划，满足条件才用块读，否则走标签路径",
+                        "受驱动写能力、地址和 PLC 访问权限限制",
+                        "受驱动订阅能力、开关及事件地址限制",
+                        "未提供通用浏览入口",
+                        "支持读、状态、诊断与连接信息查询",
+                        new S7PointAddressPlanner(),
+                        "仅试读数值与布尔标量，须核对驱动类型、机架和槽位。", false)));
     }
 
     private List<String> s7DriverDataTypes() {

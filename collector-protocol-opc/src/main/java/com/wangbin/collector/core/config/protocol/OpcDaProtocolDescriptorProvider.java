@@ -44,7 +44,17 @@ public class OpcDaProtocolDescriptorProvider implements ProtocolDescriptorProvid
                         registry.field("domain", "string", "Windows domain", false, "", null, "security"),
                         registry.field("requestTimeout", "number", "Request timeout (ms)", false, "5000", null, "advanced"),
                         registry.field("updateRate", "number", "Subscription refresh interval (ms)", false, "1000", null, "advanced")))
-                .withPointFields(pointFields(registry)));
+                .withPointFields(pointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "OPC DA 桥接", "随服务构建",
+                        "内存桥仅用于本地演示；实际设备需另配可用的远程桥",
+                        "按 ItemId 从选定桥接服务取值，不等于直连 COM",
+                        "批量提交条目标识，结果由桥接服务决定",
+                        "桥接服务和目标条目须可写",
+                        "依赖桥接服务实现变更通知",
+                        "依赖桥接服务支持分支枚举",
+                        "通过桥接服务进行条目读写和浏览",
+                        null)));
     }
 
     private List<ProtocolFieldConfig> pointFields(ProtocolDescriptorRegistry registry) {

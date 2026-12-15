@@ -12,8 +12,10 @@ import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.ContentCachingResponseWrapper;
+import org.springframework.web.util.UriUtils;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -37,13 +39,20 @@ public class LogFilter extends OncePerRequestFilter {
             "secret", "signature", "credential", "access-key", "device-key", "api-key");
 
     private final AccessLogProperties properties;
+    private final String tokenHeader;
     private final AntPathMatcher matcher = new AntPathMatcher();
 
     /**
      * 创建当前组件实例。
      */
     public LogFilter(AccessLogProperties properties) {
+        this(properties, null);
+    }
+
+    /** 自定义令牌头即使未包含 token 字样，也不允许写入扩展访问日志。 */
+    public LogFilter(AccessLogProperties properties, String tokenHeader) {
         this.properties = properties;
+        this.tokenHeader = tokenHeader;
     }
 
     /**
@@ -143,7 +152,7 @@ public class LogFilter extends OncePerRequestFilter {
      */
     private String resolvePrincipal(Object principal) {
         if (principal instanceof AuthFilter.AuthPrincipal authPrincipal) {
-            return authPrincipal.getType() + ":" + authPrincipal.getId();
+            return authPrincipal.getActorId();
         }
         return "-";
     }
@@ -295,7 +304,14 @@ public class LogFilter extends OncePerRequestFilter {
     private String sanitizeQueryPart(String part) {
         int separator = part.indexOf('=');
         String key = separator >= 0 ? part.substring(0, separator) : part;
-        if (SENSITIVE_QUERY_KEYS.contains(normalizeKey(key))) {
+        String normalized;
+        try {
+            normalized = normalizeKey(UriUtils.decode(key, StandardCharsets.UTF_8));
+        } catch (IllegalArgumentException malformed) {
+            return MASKED_VALUE;
+        }
+        if (SENSITIVE_QUERY_KEYS.contains(normalized) || normalized.contains("token")
+                || (tokenHeader != null && normalizeKey(tokenHeader).equals(normalized))) {
             return key + "=" + MASKED_VALUE;
         }
         return part;
@@ -305,6 +321,9 @@ public class LogFilter extends OncePerRequestFilter {
      * 解析或转换业务数据。
      */
     private String sanitizeHeader(String header, String value) {
+        if (header.equalsIgnoreCase(tokenHeader)) {
+            return MASKED_VALUE;
+        }
         String normalized = normalizeHeader(header);
         for (String token : SENSITIVE_HEADER_TOKENS) {
             if (normalized.equals(token) || normalized.contains(token)) {

@@ -1,0 +1,999 @@
+"""Linux 发行维护向导。仅接受固定动作和已核对的本地发行物，默认预览。"""
+import argparse
+from contextlib import closing, contextmanager
+import ctypes
+from dataclasses import dataclass
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import secrets
+import socket
+import sqlite3
+import stat
+import struct
+import subprocess
+import sys
+import time
+
+
+MIB = 1024 ** 2
+DB_LIMIT = 512 * MIB
+HEX = r'[0-9a-f]{64}'
+VERSION = r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}'
+REPO = 'ghcr.io/dabin-hub/data-collection-service'
+REDIS = 'redis:7-alpine@sha256:c5d34a98396a4775e223c74e929162c35c5a2182901ba26b50ade939941ce14b'
+APP_HOME = '/opt/wangbin-collector'
+YML = 'config/application-release.yml'
+EXAMPLE = YML + '.example'
+DB = 'data/data/collector.db'
+GUARD = 'data/data.wangbin-installation'
+LABEL = 'com.docker.compose.'
+ACTIONS = ('status', 'backup', 'verify', 'upgrade', 'restore', 'recover', 'rollback', 'start')
+GATES = ('P14', 'P22', 'P43', 'P45', 'linux-amd64', 'linux-arm64')
+ARCH = {'x86_64': 'amd64', 'aarch64': 'arm64'}
+# 旧包中许可文件的引入早于 V002，不能从文件个数推断库版本。只认已复核的标签提交。
+INITIAL_SOURCES = {
+    '0.1.0': 'cb2bb58ad3c8202674bc5fee4e3b6d2546dadfed',
+    '0.1.1': 'c341c414efc43f0dc8b87b7602be0c4153bcccde',
+    '0.1.2': '6e14d2e0a2c9087a957c4ac19241e256965b7c23',
+    '0.1.3': '7e367868668f9507eb465ecbd45dc76b73d4478c',
+}
+
+
+class Refusal(Exception):
+    """只允许固定、无敏感输入的失败说明进入终端。"""
+
+
+class DockerFailure(Refusal):
+    """本地命令明确返回非零退出码，不含超时、被信号中断和输出越界。"""
+
+
+def require(condition, reason):
+    if not condition:
+        raise Refusal(reason)
+
+
+def unique(pairs):
+    result = {}
+    for key, value in pairs:
+        require(key not in result, '清单字段重复')
+        result[key] = value
+    return result
+
+
+def decode(data):
+    return json.loads(data.decode('utf-8'), object_pairs_hook=unique)
+
+
+def encode(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def directory(path, private=False):
+    require(path.is_absolute() and '..' not in path.parts and path == path.resolve(strict=True),
+            '目录须为无链接、无穿越的绝对路径')
+    for part in (*reversed(path.parents), path):
+        s = part.lstat()
+        require(stat.S_ISDIR(s.st_mode) and s.st_uid in (0, os.getuid()) and not s.st_mode & 0o022,
+                '目录或祖先归属不明、可被其他账号修改或含链接')
+    require(s.st_uid == os.getuid() and (not private or stat.S_IMODE(s.st_mode) == 0o700),
+            '目录须由当前账号持有，私有目录必须为 0700')
+    return [s.st_dev, s.st_ino]
+
+
+def file_info(path, limit, mode=None):
+    s = path.lstat()
+    require(stat.S_ISREG(s.st_mode) and s.st_nlink == 1 and s.st_uid == os.getuid()
+            and not s.st_mode & 0o022 and (mode is None or stat.S_IMODE(s.st_mode) == mode)
+            and 0 < s.st_size <= limit, '文件类型、链接数、权限、所有者或大小异常')
+    return s
+
+
+def stamp(s):
+    return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
+
+
+@contextmanager
+def checked_file(path, limit, mode=None):
+    before = stamp(file_info(path, limit, mode))
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        require(stamp(os.fstat(stream.fileno())) == before, '打开文件时身份变化')
+        yield stream
+        require(before == stamp(os.fstat(stream.fileno())) == stamp(file_info(path, limit, mode)),
+                '读取期间文件变化，重新核对')
+
+
+def read(path, mode=None, limit=MIB):
+    with checked_file(path, limit, mode) as stream:
+        data = stream.read(limit + 1)
+        require(0 < len(data) <= limit, '读取长度越界')
+        return data
+
+
+def digest(path, mode=None, limit=DB_LIMIT):
+    result = hashlib.sha256()
+    with checked_file(path, limit, mode) as stream:
+        for _ in range(limit // MIB + 2):
+            block = stream.read(MIB)
+            if not block:
+                return result.hexdigest()
+            result.update(block)
+    raise Refusal('摘要输入越界')
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def record(path, value):
+    data = encode(value) + b'\n'
+    with path.open('xb') as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    sync_dir(path.parent)
+    require(read(path, 0o600) == data, '回执读回不一致')
+    return sha(data)
+
+
+@dataclass(frozen=True)
+class Release:
+    pin: str
+    version: str
+    source: str
+    image: str
+    jar: str
+    schema: int
+    compose: bytes
+    template: bytes
+    entry: str | None
+    catalog: bytes | None
+
+    @property
+    def number(self):
+        return tuple(map(int, self.version.split('.')))
+
+
+def release(path, pin, arch):
+    directory(path)
+    directory(path / 'config')
+    sums = read(path / 'SHA256SUMS')
+    require(sha(sums) == pin, '发行清单不匹配外部可信摘要')
+    rows = unique(line.split('  ', 1)[::-1] for line in sums.decode('ascii').splitlines())
+    common = {'VERSION', 'BUILD-MANIFEST', 'README.md', 'compose.yaml', 'deploy.sh',
+              'stop.sh', 'logs.sh', EXAMPLE}
+    legacy = common | {'LICENSE', 'THIRD-PARTY-NOTICES.md'}
+    current = legacy | {'maintain', 'SCHEMA-SHA256'}
+    require(set(rows) in (common, legacy, current), '非正式发行布局、未审查的文件集合或缺少文件')
+    # 只按内置白名单取文件，不将清单中的路径交给 shell 或校验程序。
+    files = {name: read(path / name, limit=4 * MIB) for name in rows}
+    require(all(sha(data) == rows[name] for name, data in files.items()), '发行文件摘要不匹配')
+    version = files['VERSION'].decode().strip()
+    m = unique(line.split('=', 1) for line in files['BUILD-MANIFEST'].decode().splitlines())
+    require(re.fullmatch(VERSION, version) and version == m['version'] and m['java'] == '17'
+            and m['platform'] == 'linux/' + arch and re.fullmatch('[0-9a-f]{40}', m['source_sha'])
+            and re.fullmatch(HEX, m['jar_sha256']) and m['redis_image'] == REDIS
+            and re.fullmatch(re.escape(REPO) + '@sha256:' + HEX, m['app_image']),
+            '版本、原生架构、来源、JAR 或固定镜像不符，拒绝候选包')
+    if version in INITIAL_SOURCES:
+        expected = common if version in ('0.1.0', '0.1.1') else legacy
+        require(set(rows) == expected and m['source_sha'] == INITIAL_SOURCES[version]
+                and (version != '0.1.0' or arch == 'amd64') and 'build_evidence' not in m
+                and 'config_schema' not in m, '早期发行布局或来源不匹配')
+        schema = 1
+    else:
+        require(set(rows) in (current, legacy), '缺少许可、声明或来源证据')
+        schema = 3 if set(rows) == current else 2
+        keys = ('jar_sha256', 'source_inventory_sha256', 'web_entry_sha256',
+                'web_inventory_sha256', 'lock_sha256', 'candidate_sha256')
+        require(all(re.fullmatch(HEX, m[k]) for k in keys) and m['config_schema'] == str(schema)
+                and m['build_evidence'] == ':'.join([*(m[k] for k in keys), str(schema)])
+                and m['signature'] == 'NOT_PROVIDED', 'P45 来源证据缺失、结构未知或内部摘要不一致')
+
+    compose = files['compose.yaml']
+    require([s.strip() for s in compose.decode().splitlines() if s.strip().startswith('image:')]
+            == ['image: ' + m['app_image'], 'image: ' + REDIS], 'Compose 与清单镜像不一致')
+    return Release(pin, version, m['source_sha'], m['app_image'], m['jar_sha256'], schema,
+                   compose, files[EXAMPLE], m.get('web_entry_sha256'), files.get('SCHEMA-SHA256'))
+
+
+def docker(*args, data=None, timeout=25):
+    # 不继承远端上下文、代理、Compose 覆盖文件、环境变量和插件搜索目录。
+    result = subprocess.run(['/usr/bin/docker', '--host=unix:///var/run/docker.sock', *args],
+                            input=data if data is not None else b'', cwd='/', timeout=timeout,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            env={'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8'})
+    require(result.returncode >= 0 and len(result.stdout) <= 4 * MIB,
+            '本地 Docker 命令中断或输出越界；切换不明时禁止重试')
+    if result.returncode:
+        raise DockerFailure('本地 Docker 命令失败，请核对引擎、插件及授权；切换不明时禁止重试')
+    return result.stdout
+
+
+def inspect(kind, name, fields):
+    # 固定投影，不输出环境变量、挂载内容或业务日志。
+    template = '[' + ','.join('{{json .' + field + '}}' for field in fields.split()) + ']'
+    return decode(docker(kind, 'inspect', '--format', template, name))
+
+
+def check_image(bundle, proof, side, arch):
+    image_id, os_name, cpu, labels, refs = inspect('image', bundle.image,
+                                                    'Id Os Architecture Config.Labels RepoDigests')
+    require(os_name == 'linux' and cpu == arch and bundle.image in refs
+            and labels['org.opencontainers.image.source'] == 'https://github.com/DABIN-HUB/data-collection-service'
+            and labels['org.opencontainers.image.revision'] == bundle.source
+            and labels['org.opencontainers.image.version'] == bundle.version, '本机镜像来源或平台不符')
+    # 本地镜像 ID 是配置摘要，不是索引摘要。离线按原始字节逐层核对，不能重序列化。
+    expected = bundle.image.split('@')[1]
+    if bundle.version != '0.1.0':
+        raw = read(proof / (side + '.index'))
+        require('sha256:' + sha(raw) == expected, '原始多架构索引摘要不匹配')
+        index = decode(raw)
+        require(index['mediaType'] in ('application/vnd.oci.image.index.v1+json',
+                                       'application/vnd.docker.distribution.manifest.list.v2+json'),
+                '不是多架构镜像索引')
+        children = unique((x['platform']['architecture'], x['digest']) for x in index['manifests']
+                          if x.get('platform', {}).get('os') == 'linux')
+        require(all(re.fullmatch('sha256:' + HEX, children.get(cpu, '')) for cpu in ('amd64', 'arm64'))
+                and children['amd64'] != children['arm64'], '双架构子清单缺失或重复')
+        expected = children[arch]
+    child = read(proof / (side + '.child'))
+    require('sha256:' + sha(child) == expected and decode(child)['config']['digest'] == image_id,
+            '本机镜像与已核验的原生子清单不一致')
+    return image_id
+
+
+def deployment(root, original, previous, target):
+    identity = {name: directory(root / name, True) for name in ('data', 'data/data', GUARD, 'logs')}
+    identity['root'] = directory(root)
+    identity['config'] = directory(root / 'config')
+    file_info(root / DB, DB_LIMIT, 0o600)
+    if original.schema == 3:
+        require(read(root / '.install-pin', 0o600) == (original.pin + '\n').encode(), '首装清单身份不符')
+    env = read(root / '.env', 0o600)
+    uid, gid = os.getuid(), os.getgid()
+    expected = f'COLLECTOR_UID={uid}\nCOLLECTOR_GID={gid}\nCOLLECTOR_PORT='.encode()
+    require(env.startswith(expected) and re.fullmatch(rb'[1-9][0-9]{0,4}\n', env[len(expected):]),
+            '只支持发行版标准 .env 及当前 UID、GID')
+    port = int(env[len(expected):])
+    require(port <= 65535, '端口越界')
+    passwd = read(root / 'config/passwd', 0o644)
+    require(sum(row.split(b':')[2] == str(uid).encode() for row in passwd.splitlines()) == 1,
+            '容器用户映射缺失或重复')
+    # 仅在内存中确认配置是原模板的单次展开，不解析任意 YAML，不输出键、令牌或原文。
+    token = read(root / 'config/ops-token', 0o600)
+    config = read(root / YML, 0o600)
+    require(re.fullmatch(rb'[0-9a-f]{64}\n', token) and target.template.count(b'__OPS_TOKEN__') == 1
+            and original.template == previous.template == target.template
+            and config == target.template.replace(b'__OPS_TOKEN__', token.strip()),
+            '非标准配置或凭据不一致，需要独立兼容性评审；不覆盖配置')
+    for bundle in (original, previous):
+        require(bundle.compose.count(bundle.image.encode()) == 1 and
+                bundle.compose.replace(bundle.image.encode(), target.image.encode()) == target.compose,
+                '除 app 镜像以外的 Compose 差异必须另行评审')
+    identity['settings'] = sha(encode(list(map(sha, (env, config, passwd)))))
+    return identity, port
+
+
+def runtime(root, project, port, images, *, allow_missing_app=False):
+    ids = docker('ps', '-aq', '--no-trunc', '--filter', 'label=' + LABEL + 'project=' + project).decode().split()
+    require((len(ids) == 2 or (allow_missing_app and len(ids) == 1)) and all(re.fullmatch(HEX, i) for i in ids),
+            '原项目容器数量或身份异常，不能确认 app 和 Redis 归属')
+    result = {}
+    network = project + '_default'
+    for cid in ids:
+        labels, ref, image, user, state, pid, started, mounts, ports, mode, privileged = inspect(
+            'container', cid, 'Config.Labels Config.Image Image Config.User State.Status State.Pid '
+            'State.StartedAt Mounts HostConfig.PortBindings HostConfig.NetworkMode HostConfig.Privileged')
+        role = labels[LABEL + 'service']
+        security, restart, added = inspect('container', cid, 'HostConfig.SecurityOpt HostConfig.RestartPolicy.Name HostConfig.CapAdd')
+        require(role in ('app', 'redis') and role not in result and labels[LABEL + 'project'] == project
+                and security in (['no-new-privileges:true'], ['no-new-privileges=true'], ['no-new-privileges']) and not added
+                and restart == 'unless-stopped'
+                and labels[LABEL + 'project.working_dir'] == str(root) and mode == network and not privileged,
+                '容器角色、原项目目录、网络或权限不符合发行合同')
+        if role == 'app':
+            # start 复用既有容器，不能只核对镜像而放行覆盖过的启动命令或配置来源。
+            entry, cmd, env, networks = inspect('container', cid,
+                                                'Config.Entrypoint Config.Cmd Config.Env NetworkSettings.Networks')
+            require(ref in images and image == images[ref] and entry == ['java', '-jar', APP_HOME + '/app.jar']
+                    and inspect('container', cid, 'Config.WorkingDir') == [APP_HOME]
+                    and not cmd and set(networks) == {network}, 'app 启动命令、镜像或网络发生变化')
+            defaults = inspect('image', ref, 'Config.Env')[0]
+            settings = unique(pair.split('=', 1) for pair in defaults)
+            settings.update(SPRING_CONFIG_ADDITIONAL_LOCATION='file:' + APP_HOME + '/' + YML,
+                            JAVA_TOOL_OPTIONS='-XX:MaxRAMPercentage=70.0')
+            require(unique(pair.split('=', 1) for pair in env) == settings, 'app 环境与标准发行配置不符')
+            expected = {'/var/lib/wangbin-collector': ('data', True), APP_HOME + '/logs': ('logs', True),
+                        APP_HOME + '/' + YML: (YML, False), '/etc/passwd': ('config/passwd', False)}
+            actual = unique((m['Destination'], (m['Source'], m['RW'])) for m in mounts if m['Type'] == 'bind')
+            require(len(mounts) == len(expected) and actual == {k: (str(root / p), rw) for k, (p, rw) in expected.items()}
+                    and ports == {'9090/tcp': [{'HostIp': '127.0.0.1', 'HostPort': str(port)}]}
+                    and user == f'{os.getuid()}:{os.getgid()}' and ref in images and image == images[ref]
+                    and state in ('running', 'exited', 'created') and ((pid > 0) == (state == 'running')),
+                    'app 镜像、端口、挂载、用户或状态不明')
+        else:
+            volume = project + '_redis-data'
+            redis_id, entry, defaults, cpu, os_name = inspect('image', REDIS, 'Id Config.Entrypoint Config.Env Architecture Os')
+            command, executable, env, networks = inspect('container', cid,
+                                                        'Config.Cmd Config.Entrypoint Config.Env NetworkSettings.Networks')
+            require(ref == REDIS and image == redis_id and not ports and set(networks) == {network}
+                    and cpu == ARCH[platform.machine()] and os_name == 'linux' and pid > 0
+                    and inspect('container', cid, 'Config.Healthcheck.Test') == [['CMD', 'redis-cli', 'ping']]
+                    and command == ['redis-server', '--appendonly', 'yes', '--save', '60', '1']
+                    and executable == entry and sorted(env) == sorted(defaults)
+                    and len(mounts) == 1 and mounts[0]['Type'] == 'volume' and mounts[0]['Name'] == volume
+                    and mounts[0]['Destination'] == '/data' and mounts[0]['RW'] and state == 'running'
+                    and inspect('container', cid, 'State.Health.Status') == ['healthy'],
+                    'Redis 非原镜像、原命名卷或非健康运行状态，禁止接管')
+            owner, driver, options, created = inspect('volume', volume, 'Labels Driver Options CreatedAt')
+            require(owner[LABEL + 'project'] == project and owner[LABEL + 'volume'] == 'redis-data'
+                    and driver == 'local' and not options, 'Redis 卷归属或驱动异常')
+            result['volume'] = [volume, created]
+        result[role] = {'id': cid, 'image': ref, 'state': state, 'started': started}
+    require('redis' in result, '缺少原项目 Redis，禁止维护')
+    if 'app' not in result:
+        # 项目标签查询成功且只有原 Redis，仍须排除同目录异项目和同名容器；检查失败不等于缺失。
+        require(allow_missing_app and docker('ps', '-aq', '--no-trunc', '--filter',
+                'label=' + LABEL + 'project.working_dir=' + str(root)).decode().split() == ids
+                and not docker('ps', '-aq', '--filter', 'name=^/' + project + '[-_]app[-_]1$').strip(),
+                '安装目录或 app 名称存在其他容器，禁止接管')
+        result['app'] = {'state': 'missing', 'id': None, 'image': None}
+    net_id, owner, endpoints = inspect('network', network, 'Id Labels Containers')
+    require(owner[LABEL + 'project'] == project and set(endpoints) == {
+        result[x]['id'] for x in ('app', 'redis') if result[x]['state'] == 'running'},
+        '网络归属异常或存在其他端点')
+    result['network'] = net_id
+    return result
+
+
+def space(path, size):
+    st = os.statvfs(path)
+    require(st.f_bavail * st.f_frsize >= size + 64 * MIB and st.f_favail >= 32,
+            '空间或 inode 不足，需同时保留演练、迁移和回退余量')
+
+
+def no_journal(path):
+    for suffix in ('-wal', '-shm', '-journal'):
+        sidecar = path.with_name(path.name + suffix)
+        try:
+            sidecar.lstat()
+        except FileNotFoundError:
+            continue
+        file_info(sidecar, DB_LIMIT, 0o600)
+        raise Refusal('存在附属文件，拒绝忽略 WAL、复制或清理；请独立核对正常关闭与恢复')
+
+
+@dataclass
+class LockedDatabase:
+    path: Path
+    fd: int
+    fingerprint: list
+
+    def check(self, renamed=False):
+        no_journal(self.path)
+        current = stamp(file_info(self.path, DB_LIMIT, 0o600))
+        require(current == stamp(os.fstat(self.fd)) and current[:4] == self.fingerprint[:4]
+                and (renamed or current == self.fingerprint), '维护期间数据库变化，禁止继续')
+        # 仅在原子交换后允许 ctime 变化，仍须与已上锁的原 inode 及原始字节一致。
+        self.fingerprint = current
+
+
+@contextmanager
+def stopped_database(path):
+    # OFD 全文件排他锁与 SQLite POSIX 锁冲突；同进程另一个描述符关闭不会释放此锁。
+    before = stamp(file_info(path, DB_LIMIT, 0o600))
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        require(stamp(os.fstat(fd)) == before, '数据库打开时身份变化')
+        fcntl.fcntl(fd, fcntl.F_OFD_SETLK, struct.pack('hhqqi4x', fcntl.F_WRLCK, os.SEEK_SET, 0, 0, 0))
+        locked = LockedDatabase(path, fd, before)
+        locked.check()
+        yield locked
+        locked.check()
+    finally:
+        os.close(fd)
+
+
+def readonly(path):
+    return closing(sqlite3.connect(path.as_uri() + '?mode=ro&immutable=1', uri=True, timeout=0))
+
+
+# 按稳定主键逐行计算物理内容证据。V001→V002 只放宽约束，V003 新增表必须仍为空。
+BASE_TABLES = {'dc_config_revision': 'revision', 'dc_device': 'device_id', 'dc_device_connection': 'device_id',
+               'dc_device_point': 'point_id', 'dc_protocol_profile': 'profile_id', 'dc_gateway_setting': 'setting_key',
+               'dc_remote_snapshot': 'source,snapshot_id,source_version', 'dc_json_migration': 'migration_id',
+               'sqlite_sequence': 'name'}
+MANAGEMENT = ('dc_device_version', 'dc_operation_audit', 'dc_runtime_intent', 'dc_project_group',
+              'dc_group_member', 'dc_config_template', 'dc_point_semantic_interval')
+
+
+def database(path, catalog):
+    no_journal(path)
+    before = stamp(file_info(path, DB_LIMIT, 0o600))
+    with readonly(path) as conn:
+        deadline = time.monotonic() + 120
+        conn.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
+        conn.execute('PRAGMA query_only=ON')
+        version = conn.execute('PRAGMA user_version').fetchone()[0]
+        require(version in (1, 2, 3) and conn.execute('PRAGMA application_id').fetchone() == (0x57424346,),
+                '数据库版本未知或应用身份错误')
+        schema = catalog[str(version)]
+        objects = unique((name, sha(' '.join(sql.replace('"', '').split()).encode())) for name, sql in conn.execute(
+            "SELECT name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"))
+        require(objects == schema['objects'] and conn.execute(
+            'SELECT version,script_name,checksum,app_identity FROM dc_schema_version').fetchmany(2) == [
+                (version, schema['script'], schema['checksum'], 'wangbin-collector-config')],
+                '数据库结构或迁移标识与随包指纹不一致')
+        require(conn.execute('PRAGMA integrity_check').fetchmany(2) == [('ok',)]
+                and conn.execute('PRAGMA foreign_key_check').fetchone() is None,
+                '数据库完整性或外键核对失败')
+        instance = None
+        if version == 3:
+            rows = conn.execute('SELECT singleton,installation_id FROM dc_installation').fetchmany(2)
+            require(len(rows) == 1 and rows[0][0] == 1 and re.fullmatch('[0-9a-f]{32}', rows[0][1]),
+                    'V003 安装身份缺失或损坏')
+            instance = rows[0][1]
+        h = hashlib.sha256()
+        for name, key in BASE_TABLES.items():
+            h.update(encode(name))
+            for row in conn.execute(f'SELECT * FROM {name} ORDER BY {key}'):
+                h.update(encode(row) + b'\n')
+        management = hashlib.sha256()
+        if version == 3:
+            for name in MANAGEMENT:
+                for row in conn.execute(f'SELECT * FROM {name} ORDER BY rowid'):
+                    management.update(encode([name, row]) + b'\n')
+        revision = conn.execute('SELECT COALESCE(MAX(revision),0) FROM dc_config_revision').fetchone()[0]
+    no_journal(path)
+    require(before == stamp(file_info(path, DB_LIMIT, 0o600)), '核对时数据库发生变化')
+    return {'version': version, 'installation': instance, 'revision': revision,
+            'base': h.hexdigest(), 'management': management.hexdigest()}
+
+
+def backup(source, store, facts, catalog):
+    if not os.path.lexists(store):
+        store.mkdir(mode=0o700)
+        sync_dir(store.parent)
+    directory(store, True)
+    with os.scandir(store) as entries:
+        for i, _ in enumerate(entries, 1):
+            require(i < (13 if os.path.lexists(store / '.managed') else 12),
+                    '备份位已满，含中断记录；须独立审批归档，不自动淘汰')
+    key = secrets.token_hex(16)
+    slot = store / key
+    slot.mkdir(mode=0o700)
+    sync_dir(store)
+    image = slot / 'configuration.db'
+    image.touch(mode=0o600, exist_ok=False)
+    deadline = time.monotonic() + 180
+
+    def progress(status, remaining, total):
+        require(time.monotonic() <= deadline and total >= 0, '一致性快照超时')
+
+    with readonly(source) as origin, closing(sqlite3.connect(image.as_uri() + '?mode=rw', uri=True)) as dest:
+        origin.backup(dest, pages=128, progress=progress)
+    with checked_file(image, DB_LIMIT, 0o600) as stream:
+        os.fsync(stream.fileno())
+    require(database(image, catalog) == facts['db'], '一致备份重开与原库不一致')
+    image_sha = digest(image, 0o600)
+    restore_copy(image, slot / 'rehearsal', image_sha, facts['db'], catalog)
+    require(digest(source, 0o600) == facts['raw'], '备份期间源库发生变化')
+    receipt = record(slot / 'receipt.json', {'format': 1, 'id': key, 'time': int(time.time()),
+                                          'facts': facts, 'sha256': image_sha})
+    print('备份和隔离重开已核对。请在外部受控记录保留 --snapshot', key + ':' + receipt)
+
+
+def restore_copy(image, folder, image_sha, state, catalog):
+    # 此步骤只创建新隔离目录。切换由独立的 recover 核验两侧后处理。
+    folder.mkdir(mode=0o700)
+    dest = folder / 'collector.db'
+    with checked_file(image, DB_LIMIT, 0o600) as src, dest.open('xb') as out:
+        left = os.fstat(src.fileno()).st_size
+        while left:
+            block = src.read(min(left, MIB))
+            require(block, '备份内容截断')
+            out.write(block)
+            left -= len(block)
+        out.flush()
+        os.fsync(out.fileno())
+    sync_dir(folder)
+    sync_dir(folder.parent)
+    require(digest(dest, 0o600) == image_sha and database(dest, catalog) == state,
+            '隔离副本重开、内容或完整性不符')
+
+
+def snapshot(store, ref, binding, catalog):
+    require(ref and re.fullmatch('[0-9a-f]{32}:' + HEX, ref), '需要外部登记的备份编号和回执摘要')
+    key, expected = ref.split(':')
+    slot = store / key
+    directory(store, True)
+    directory(slot, True)
+    directory(slot / 'rehearsal', True)
+    raw = read(slot / 'receipt.json', 0o600)
+    require(sha(raw) == expected, '备份回执摘要不匹配')
+    receipt = decode(raw)
+    facts = receipt['facts']
+    require(receipt['format'] == 1 and receipt['id'] == key and facts['binding'] == binding,
+            '归属、版本对、凭据、Redis 或保护目录变化，不能复用此备份')
+    for file in (slot / 'configuration.db', slot / 'rehearsal/collector.db'):
+        require(digest(file, 0o600) == receipt['sha256'] and database(file, catalog) == facts['db'],
+                '备份或演练副本已变化、损坏或与回执不一致')
+    return slot, receipt
+
+
+def validate_action(action, current, previous, target, facts, receipt):
+    state = facts['db']
+    if action == 'backup':
+        require(current == previous and state['version'] == previous.schema, '备份必须匹配原程序和原结构')
+        return
+    baseline = receipt['facts']
+    require(baseline['db']['version'] == previous.schema, '回退基线与旧程序不相容')
+    if current is None:
+        # 容器缺失不能证明目标曾运行或正常退出。即使同结构，也只接受原位、原字节、未写入的停写基线。
+        old = baseline['app']
+        require(action == 'rollback' and facts['app']['state'] == 'missing' and old['state'] == 'exited'
+                and old['image'] == previous.image and re.fullmatch(HEX, old['id'])
+                and old['id'] != facts['binding']['redis']['id'] and facts == {**baseline, 'app': facts['app']},
+                'app 缺失时仅可回退到本次升级前的原程序和未变原库，禁止恢复或覆盖配置')
+        return
+    if action == 'upgrade':
+        require(current == previous and facts == baseline, '备份后容器、文件或数据发生变化，重新预检备份')
+    elif action in ('restore', 'recover'):
+        # 迁移可能只改变物理页、结构、版本标记和新安装编号，不能吞掉任何业务写入或审计。
+        old = baseline['db']
+        require(facts['file'][:2] == baseline['file'][:2] and state['base'] == old['base']
+                and state['revision'] == old['revision'] and state['management'] == old['management']
+                and ((state == old and facts['raw'] == baseline['raw']) or
+                     (current == target and previous.schema in (1, 2) and state['version'] == 3)),
+                '升级后有新写入、库已替换或无法证明无变化；拒绝恢复，保留两侧证据')
+        if action == 'recover':
+            require(current == target and previous.schema < target.schema == state['version']
+                    and facts['app']['state'] == 'exited' and facts['app']['id'] != baseline['app']['id'],
+                    '只允许在已迁移并停写的目标上单独恢复旧结构，不替换同版或未迁移库')
+    elif action in ('rollback', 'start'):
+        program = previous if action == 'rollback' else current
+        require(action != 'rollback' or current == target, '回退要求当前容器为本次目标镜像')
+        require(state['version'] == program.schema, '程序与库版本不相容；禁止旧版打开新库，请先隔离恢复并独立审批')
+        if state['version'] == previous.schema:
+            require(state['installation'] == baseline['db']['installation'], '安装身份与备份不符')
+            if previous.schema < target.schema and action == 'rollback':
+                require(state == baseline['db'] and facts['raw'] in (baseline['raw'], receipt['sha256']),
+                        '旧库必须是未迁移的原库或独立审批后精确恢复的备份')
+
+
+def scope_for(action, snapshot_ref, facts):
+    return sha(encode({'action': action, 'uid': os.getuid(), 'snapshot': snapshot_ref, 'facts': facts}))
+
+
+def check_upgrade(slot, args, receipt, *, missing=False):
+    # 目标曾运行不代表是本次升级；启动中断时仍须有同一备份绑定的升级意图。
+    upgrade = scope_for('upgrade', args.snapshot, receipt['facts'])
+    data = read(slot / (upgrade + '.intent'), 0o600)
+    intent = decode(data)
+    require(intent['action'] == 'upgrade' and intent['scope'] == upgrade
+            and intent['app'] == receipt['facts']['app']['id'] and re.fullmatch(HEX, intent['approval']),
+            '缺少对应升级意图')
+    failed = slot / (upgrade + '.failed')
+    if not missing:
+        require(not os.path.lexists(failed), '目标容器与本次 app 缺失记录冲突，禁止接管')
+        return
+    require(os.path.lexists(failed), '没有本次升级重建失败回执，不能凭 app 缺失回退')
+    require(decode(read(slot.parent / '.managed', 0o600)) == {'install': args.install_pin},
+            '缺少本次受管安装身份')
+    # 意图写入早于提交，不能单凭缺少成功回执推断重建失败。
+    approval_anchor(upgrade, intent['approval'])
+    failure = decode(read(failed, 0o600))
+    require(failure == {'state': 'RECREATE_FAILED_APP_MISSING', 'scope': upgrade,
+                        'intent': sha(data), 'previousApp': intent['app']}, '缺少同次升级重建失败及 app 缺失依据')
+    allowed = {'receipt.json', 'configuration.db', 'rehearsal', upgrade + '.intent', upgrade + '.failed'}
+    with os.scandir(slot) as entries:
+        require(all(entry.name in allowed for entry in entries),
+                '本槽已有结果、其他动作或未明文件，禁止按 app 缺失回退')
+    return failure
+
+
+def isolated_copy(slot, args, facts, receipt, catalog):
+    # 必须是此次升级、此次停写状态下已经独立批准并完成的隔离恢复，不能任意挑选文件。
+    scope = scope_for('restore', args.snapshot, facts)
+    intent = decode(read(slot / (scope + '.intent'), 0o600))
+    require(intent['action'] == 'restore' and intent['scope'] == scope and intent['app'] == facts['app']['id']
+            and re.fullmatch(HEX, intent['approval']), '缺少对应隔离恢复意图')
+    data = read(slot / (scope + '.result'), 0o600)
+    require(sha(data) == args.isolated_result, '缺少独立登记的隔离恢复回执或现场已变化')
+    result = decode(data)
+    path = slot / 'isolated/collector.db'
+    directory(path.parent, True)
+    require(result['scope'] == scope and result['state'] == 'ISOLATED_ONLY'
+            and result['sha256'] == receipt['sha256'] == digest(path, 0o600)
+            and result['file'] == stamp(file_info(path, DB_LIMIT, 0o600))
+            and database(path, catalog) == receipt['facts']['db']
+            and result['file'][0] == facts['file'][0], '隔离副本或归属不符，禁止跨卷切换')
+    return path
+
+
+def exchange_api():
+    # 只允许一次同卷交换。没有原子交换能力时拒绝，不降级为复制、删除、覆盖或两次改名。
+    exchange = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    require(exchange is not None, '本机缺少原子交换接口，禁止替换数据库')
+    exchange.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    exchange.restype = ctypes.c_int
+    return exchange
+
+
+def exchange_configuration(live, copy, facts, receipt, catalog, expires):
+    exchange = exchange_api()
+    at_fdcwd, rename_exchange = -100, 2
+    require(digest(live.path, 0o600) == facts['raw'] and digest(copy.path, 0o600) == receipt['sha256'],
+            '交换前原库或隔离副本变化')
+    live.check()
+    copy.check()
+    require(time.time() < expires, '恢复审批已过期')
+    require(exchange(at_fdcwd, os.fsencode(live.path), at_fdcwd, os.fsencode(copy.path), rename_exchange) == 0,
+            '原子交换未得到确认；保留两侧，禁止自动重试')
+    live.path, copy.path = copy.path, live.path
+    live.check(renamed=True)
+    copy.check(renamed=True)
+    sync_dir(live.path.parent)
+    sync_dir(copy.path.parent)
+    require(digest(live.path, 0o600) == facts['raw'] and database(live.path, catalog) == facts['db']
+            and digest(copy.path, 0o600) == receipt['sha256'] and database(copy.path, catalog) == receipt['facts']['db'],
+            '已交换但双侧读回未通过，保持停写，禁止重试或启动')
+
+
+def check_exchange(slot, facts, receipt):
+    # 旧程序只能使用原位未迁移库，或本槽内有双侧读回及完整结果回执的恢复库。
+    if (not os.path.lexists(slot / 'exchange.json') and facts['file'][:2] == receipt['facts']['file'][:2]
+            and facts['raw'] == receipt['facts']['raw']):
+        return
+    result = decode(read(slot / 'exchange.json', 0o600))
+    scope = result['scope']
+    require(re.fullmatch(HEX, scope) and result == decode(read(slot / (scope + '.result'), 0o600))
+            and result['state'] == 'CONFIGURATION_EXCHANGED' and result['app'] == facts['app']
+            and result['file'] == facts['file'] and result['current'] == facts['raw'] == receipt['sha256'],
+            '缺少完整交换回执、应用身份不符或恢复后又有写入，禁止回退')
+    intent = decode(read(slot / (scope + '.intent'), 0o600))
+    require(intent['action'] == 'recover' and intent['scope'] == scope and intent['app'] == facts['app']['id']
+            and re.fullmatch(HEX, intent['approval']), '恢复意图与结果不一致')
+    retained = slot / 'isolated/collector.db'
+    directory(retained.parent, True)
+    no_journal(retained)
+    require(result['retainedFile'] == stamp(file_info(retained, DB_LIMIT, 0o600))
+            and result['retained'] == digest(retained, 0o600), '迁移后保留库不完整或已变化')
+    return sha(encode(result))
+
+
+def approval_anchor(scope, approval_sha):
+    # 独立审批方在可信目录钉住本次审批原文；调用者自己重算材料摘要不能构成授权。
+    anchor = Path('/etc/wangbin-collector/maintenance') / (scope + '.sha256')
+    for part in anchor.parents:
+        meta = part.lstat()
+        require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == 0 and not meta.st_mode & 0o022,
+                '缺少受保护的审批目录')
+    meta = anchor.lstat()
+    require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == 0
+            and not meta.st_mode & 0o022 and meta.st_size == 65
+            and anchor.read_bytes() == (approval_sha + '\n').encode(), '缺少独立审批锚点')
+
+
+def approval(args, scope):
+    require(args.approval and re.fullmatch(HEX, args.approval), '缺少独立批准摘要；P14、P43 等门禁不得以确认参数替代')
+    approval_anchor(scope, args.approval)
+    data = read(args.proof / 'approval.json', 0o600)
+    require(sha(data) == args.approval, '本次审批与可信渠道的摘要不一致')
+    ticket = decode(data)
+    require(set(ticket) == {'action', 'scope', 'uid', 'expires', 'gates'} and ticket['scope'] == scope
+            and ticket['action'] == args.action and type(ticket['uid']) is int and ticket['uid'] == os.getuid()
+            and type(ticket['expires']) is int and time.time() < ticket['expires'] <= time.time() + 86400
+            and set(ticket['gates']) == set(GATES), '审批动作、范围、操作者、有效期或前置证明不完整')
+    for gate in GATES:
+        evidence = read(args.proof / (gate + '.json'), 0o600)
+        require(sha(evidence) == ticket['gates'][gate], '门禁证明摘要不匹配：' + gate)
+        row = decode(evidence)
+        require(row == {'gate': gate, 'scope': scope, 'result': 'PASS',
+                        'evidence': digest(args.proof / (gate + '.evidence'), 0o600, 16 * MIB)},
+                '缺少与本次现场绑定的有效证明：' + gate)
+    return ticket['expires']
+
+
+def compose(root, project, bundle, *params):
+    # 只使用已经验过摘要的原始字节；项目名和所有相对绑定路径沿用首次安装。
+    return docker('compose', '--project-directory', str(root), '--env-file', str(root / '.env'),
+                  '-p', project, '-f', '-', *params, data=bundle.compose, timeout=120)
+
+
+def probe(port, path):
+    with closing(http.client.HTTPConnection('127.0.0.1', port, timeout=2)) as client:
+        client.request('GET', '/collector/' + path)
+        response = client.getresponse()
+        body = response.read(2 * MIB + 1)
+        if response.status == 200 and 0 < len(body) <= 2 * MIB:
+            return body
+        return b''
+
+
+def wait_ready(port, program):
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        try:
+            ready = probe(port, 'actuator/health/readiness')
+            if ready and decode(ready).get('status') == 'UP':
+                entry = probe(port, 'desktop/index.html')
+                if entry and (not program.entry or sha(entry) == program.entry):
+                    return
+        except (OSError, http.client.HTTPException, ValueError):
+            # 只重读就绪和网页，不重发变更命令。
+            pass
+        time.sleep(2)
+    raise Refusal('就绪或 Web 入口未得到确认，不自动重启、回退或恢复')
+
+
+def create_previous_app(root, project, port, images, previous, before, old_id):
+    # 不用 up -d 接管检查后出现的容器。先只创建，核对完整身份后才允许按 ID 启动。
+    compose(root, project, previous, 'up', '--no-start', '--no-recreate', '--no-deps', '--no-build',
+            '--pull', 'never', 'app')
+    created = runtime(root, project, port, images)
+    require(created['app']['state'] == 'created' and created['app']['image'] == previous.image
+            and created['app']['id'] != old_id and all(created[k] == before[k] for k in ('redis', 'volume', 'network')),
+            '上版 app 创建后身份或状态不符，禁止启动')
+    return created
+
+
+def activate(operation, root, project, port, images, program, before, slot, scope, intent_sha):
+    if operation == 'start':
+        docker('start', before['app']['id'], timeout=120)
+    else:
+        try:
+            compose(root, project, program, 'up', '-d', '--no-deps', '--no-build', '--pull', 'never',
+                    '--force-recreate', 'app')
+        except DockerFailure:
+            if operation != 'upgrade':
+                raise
+            observed = runtime(root, project, port, images, allow_missing_app=True)
+            if observed['app']['state'] != 'missing' or observed != {**before, 'app': observed['app']}:
+                raise
+            record(slot / (scope + '.failed'), {'state': 'RECREATE_FAILED_APP_MISSING', 'scope': scope,
+                                                'intent': intent_sha, 'previousApp': before['app']['id']})
+            raise Refusal('升级重建失败且 app 缺失。已留存失败回执，请只读核对，再单独预览、审批 rollback。')
+    wait_ready(port, program)
+    after = runtime(root, project, port, images)
+    require(after['app']['image'] == program.image and after['app']['state'] == 'running'
+            and (before['app']['id'] == after['app']['id']) == (operation == 'start')
+            and all(after[k] == before[k] for k in ('redis', 'volume', 'network')),
+            '切换后应用、网络或 Redis 身份未得到确认')
+    actual = docker('exec', after['app']['id'], 'sha256sum', APP_HOME + '/app.jar', timeout=60)
+    require(actual.split()[0].decode('ascii') == program.jar, '切换后容器内 JAR 摘要不一致')
+    require(runtime(root, project, port, images) == after, '切换核验期间运行身份变化')
+    file_info(root / DB, DB_LIMIT, 0o600)
+    record(slot / (scope + '.result'), {'scope': scope, 'time': int(time.time()), 'runtime': after,
+                                     'state': 'READY_WEB_JAR_ONLY'})
+    print('仅已核对容器、JAR、就绪与 Web；请重新鉴权核对配置、运行清单和下游任务，未发送设备 START。')
+
+
+def plan(args, arch):
+    root, proof = args.install, args.proof
+    package = Path(__file__).absolute().parent
+    directory(proof, True)
+    locations = [root, package, proof] + ([args.previous] if args.previous else [])
+    for i, location in enumerate(locations):
+        for other in locations[:i]:
+            require(not location.is_relative_to(other) and not other.is_relative_to(location),
+                    '各发行包、原安装、外部证据必须为独立且不嵌套的目录')
+    original = release(root, args.install_pin, arch)
+    previous = release(args.previous, args.previous_pin, arch) if args.previous else original
+    target = release(package, args.target_pin, arch)
+    require(target.schema == 3 and original.schema <= previous.schema <= target.schema
+            and (not args.previous or original.number < previous.number) and previous.number < target.number
+            and previous.image != target.image and previous.source != target.source,
+            '仅允许有来源证据且严格升版的 V003 目标；回退也使用同一组原版和目标参数')
+    require(target.catalog and (previous.schema != 3 or previous.catalog == target.catalog),
+            '相同版本号的数据库结构指纹不一致，拒绝程序切换')
+    catalog = decode(target.catalog)
+    project = 'wangbincollector-' + original.version.replace('.', '')
+    identity, port = deployment(root, original, previous, target)
+    images = {previous.image: check_image(previous, proof, 'previous', arch),
+              target.image: check_image(target, proof, 'target', arch)}
+    action = args.action
+    actual = runtime(root, project, port, images, allow_missing_app=action in ('status', 'verify', 'rollback'))
+    missing = actual['app']['state'] == 'missing'
+    current = None if missing else (previous if actual['app']['image'] == previous.image else target)
+    print(f'linux/{arch}  {project}  {previous.version} → {target.version}  当前',
+          'app 缺失，无法判定运行版本' if missing else current.version)
+    print('原版来源', previous.source, 'JAR', previous.jar, '镜像', previous.image)
+    print('目标来源', target.source, 'JAR', target.jar, '索引', target.image)
+    print('app', actual['app']['id'] or '无容器', actual['app']['state'], 'Redis', actual['redis']['id'], 'healthy')
+    if action == 'status':
+        if missing:
+            print('缺失不证明升级失败。先独立核对本次重建已终止；仅可核验原备份并单独预览 rollback。')
+        print('仅查看运行身份；未核实停写、备份、前置审批或业务状态。')
+        return
+    require(actual['app']['state'] == 'exited' or (missing and action in ('verify', 'rollback')) or
+            (actual['app']['state'] == 'created' and action in ('verify', 'rollback', 'restore')),
+            '须先经独立授权停止原 app 并保持停写，不停止 Redis；本向导不会代为停机')
+    if action in ('upgrade', 'backup', 'recover'):
+        code, oom, error = inspect('container', actual['app']['id'], 'State.ExitCode State.OOMKilled State.Error')
+        require(code in (0, 143) and not oom and not error, '原应用退出异常，先单独处理')
+    binding = {'path': str(root), 'directories': identity, 'platform': arch, 'project': project,
+               'pins': [original.pin, previous.pin, target.pin], 'images': images,
+               'redis': actual['redis'], 'volume': actual['volume'], 'network': actual['network']}
+    store = root / '.maintenance'
+    path = root / DB
+    slot = receipt = None
+    with stopped_database(path) as live:
+        fingerprint = live.fingerprint
+        size = fingerprint[2]
+        space(root, size * 3)
+        if os.path.lexists(store):
+            directory(store, True)
+            space(store, size * 3)
+        space(path.parent, size * 3)
+        facts = {'binding': binding, 'app': actual['app'], 'file': fingerprint,
+                 'raw': digest(path, 0o600), 'db': database(path, catalog)}
+        print('结构版本', facts['db']['version'], '配置修订', facts['db']['revision'], '源库字节', size)
+        if action != 'backup':
+            slot, receipt = snapshot(store, args.snapshot, binding, catalog)
+            if action == 'verify':
+                print('备份及演练副本与回执一致；不表示当前库可覆盖或程序可回退。')
+                return
+        validate_action(action, current, previous, target, facts, receipt)
+        if missing:
+            facts['interruptedUpgrade'] = check_upgrade(slot, args, receipt, missing=True)
+            print('本次升级意图', facts['interruptedUpgrade']['scope'], '原 app', facts['interruptedUpgrade']['previousApp'])
+            print('仅重建上版 app，不恢复配置。须独立确认升级重建失败、没有在途操作且保持停写。')
+        elif current == target:
+            check_upgrade(slot, args, receipt)
+        if action == 'restore':
+            require(not os.path.lexists(slot / 'isolated'), '已有隔离副本或中断现场，禁止重复恢复')
+            space(slot, file_info(slot / 'configuration.db', DB_LIMIT, 0o600).st_size)
+        if action == 'rollback' and previous.schema < target.schema:
+            facts['exchange'] = check_exchange(slot, facts, receipt)
+        if action == 'recover':
+            exchange_api()
+            require(not os.path.lexists(slot / 'exchange.json'), '本槽已有交换记录，禁止重复恢复')
+            isolated = isolated_copy(slot, args, facts, receipt, catalog)
+            facts['isolatedResult'] = args.isolated_result
+            facts['isolatedFile'] = stamp(file_info(isolated, DB_LIMIT, 0o600))
+            print('此动作将单独交换停写库与已核验旧结构副本，保留迁移后库，不启动程序。')
+        program = {'upgrade': target, 'rollback': previous, 'start': current}.get(action)
+        if program:
+            compose(root, project, program, 'config', '--quiet')
+            with socket.socket() as probe_socket:
+                probe_socket.bind(('127.0.0.1', port))
+        scope = scope_for(action, args.snapshot, facts)
+        if action != 'backup':
+            require(not any(os.path.lexists(slot / (scope + ext)) for ext in ('.intent', '.result', '.failed')),
+                    '本次范围已有意图或结果回执；禁止自动重试，请独立核对现场')
+        print('动作', action, '范围摘要', scope)
+        if not args.confirm:
+            print('仅预览，尚未批准。确认前核对受影响的程序、原库、备份、停写窗口和下游证据。')
+            if action != 'backup':
+                print('执行前必须核验本次独立审批及证明：', '、'.join(GATES))
+            return
+        require(args.confirm == scope, '确认已过期或动作、现场、备份发生变化')
+        if action != 'backup':
+            expires = approval(args, scope)
+        if missing:
+            require(snapshot(store, args.snapshot, binding, catalog) == (slot, receipt)
+                    and check_upgrade(slot, args, receipt, missing=True) == facts['interruptedUpgrade'],
+                    '执行前升级或备份依据变化')
+        require(deployment(root, original, previous, target) == (identity, port)
+                and digest(path, 0o600) == facts['raw']
+                and runtime(root, project, port, images, allow_missing_app=missing) == actual,
+                '执行前容器、配置、挂载或数据库变化')
+        live.check()
+        if action == 'backup':
+            backup(path, store, facts, catalog)
+            return
+        require(time.time() < expires, '审批已过期')
+        if 'exchange' in facts:
+            require(check_exchange(slot, facts, receipt) == facts['exchange'], '回退依据已变化')
+        if os.path.lexists(store / '.managed'):
+            require(decode(read(store / '.managed', 0o600)) == {'install': original.pin}, '受管安装身份变化')
+        elif current == target or missing:
+            raise Refusal('受管标识丢失；禁止继续维护')
+        elif program:
+            record(store / '.managed', {'install': original.pin})
+        intent = {'time': int(time.time()), 'approval': args.approval,
+                  'scope': scope, 'action': action, 'app': actual['app']['id']}
+        if missing:
+            intent['interruptedUpgrade'] = facts['interruptedUpgrade']
+        intent_sha = record(slot / (scope + '.intent'), intent)
+        if missing:
+            require(time.time() < expires, '回退审批已过期，未创建 app')
+            actual = create_previous_app(root, project, port, images, previous, actual,
+                                         facts['interruptedUpgrade']['previousApp'])
+            require(deployment(root, original, previous, target) == (identity, port), '创建后安装配置变化，禁止启动')
+        if action == 'restore':
+            restore_copy(slot / 'configuration.db', slot / 'isolated', receipt['sha256'],
+                         receipt['facts']['db'], catalog)
+            live.check()
+            result = record(slot / (scope + '.result'), {'state': 'ISOLATED_ONLY', 'time': int(time.time()),
+                            'file': stamp(file_info(slot / 'isolated/collector.db', DB_LIMIT, 0o600)),
+                            'scope': scope, 'sha256': receipt['sha256']})
+            print('仅恢复到本备份位 isolated/collector.db；未替换原库、启动应用或更改 Redis。')
+            print('请独立保管隔离回执摘要 --isolated-result', result)
+            return
+        if action == 'recover':
+            with stopped_database(isolated) as copy:
+                require(copy.fingerprint == facts['isolatedFile'] and runtime(root, project, port, images) == actual,
+                        '交换前容器或隔离副本变化')
+                exchange_configuration(live, copy, facts, receipt, catalog, expires)
+                require(runtime(root, project, port, images) == actual, '已交换但容器状态变化，保留现场')
+                live.check()
+                copy.check()
+                result = {'state': 'CONFIGURATION_EXCHANGED', 'scope': scope, 'time': int(time.time()),
+                          'current': receipt['sha256'], 'file': copy.fingerprint, 'app': actual['app'],
+                          'retained': facts['raw'], 'retainedFile': live.fingerprint}
+                record(slot / (scope + '.result'), result)
+                record(slot / 'exchange.json', result)
+            print('旧结构已读回，迁移后库保存在 isolated/collector.db。保持停写，单独预览并审批 rollback。')
+            return
+    # 启动 Java 之前释放数据库锁，安装目录锁仍持有；整个窗口必须由操作者排除外部写入。
+    require(time.time() < expires, '审批过期；未提交启动')
+    print('即将提交一次应用操作。中断或结果不明时只读复核，不得重复执行。', flush=True)
+    # 缺失回退仍使用 rollback 的审批及回执；仅启动锁内已创建并复核的新容器。
+    activate('start' if missing else action, root, project, port, images, program, actual, slot, scope, intent_sha)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise Refusal('参数错误，请用 -h 查看固定动作，禁止传入令牌、命令或配置原文')
+
+
+def main():
+    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('action', choices=ACTIONS)
+    parser.add_argument('--install', type=Path, required=True, help='原安装绝对路径')
+    parser.add_argument('--install-pin', required=True, help='可信原始 SHA256SUMS 的 SHA-256')
+    parser.add_argument('--previous', type=Path, help='非首次升级时，上次正式包的独立目录')
+    parser.add_argument('--previous-pin', help='上次正式包清单的外部摘要')
+    parser.add_argument('--target-pin', required=True, help='本向导所在正式包清单的外部摘要')
+    parser.add_argument('--proof', type=Path, required=True, help='外部受保护的索引及授权材料目录')
+    parser.add_argument('--snapshot', help='外部登记的备份编号:回执摘要')
+    parser.add_argument('--isolated-result', help='仅 recover：外部登记的隔离恢复回执 SHA-256')
+    parser.add_argument('--confirm', help='确认本次预览范围摘要；省略则只预览')
+    parser.add_argument('--approval', help='独立批准的 approval.json 摘要')
+    args = parser.parse_args()
+    require(bool(args.previous) == bool(args.previous_pin)
+            and ((args.action == 'recover' and re.fullmatch(HEX, args.isolated_result or ''))
+                 or (args.action != 'recover' and args.isolated_result is None))
+            and bool(args.snapshot) == (args.action not in ('backup', 'status'))
+            and not (args.action in ('verify', 'status') and args.confirm)
+            and not (args.approval and (args.action == 'backup' or not args.confirm)), '动作与参数不匹配')
+    os.umask(0o077)
+    arch = ARCH.get(platform.machine())
+    os_info = platform.freedesktop_os_release()
+    require(sys.flags.isolated and sys.flags.dont_write_bytecode and platform.system() == 'Linux'
+            and arch and os.getuid() == os.geteuid() != 0 and os_info['ID'] == 'ubuntu'
+            and os_info['VERSION_ID'] in ('22.04', '24.04'), '须以普通账号在受支持的 Ubuntu 上使用 python3 -I -B')
+    directory(args.install)
+    fd = os.open(args.install, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        engine = docker('info', '--format', '{{.OSType}}/{{.Architecture}}').decode().strip()
+        require(engine in ('linux/' + arch, 'linux/' + platform.machine()), '引擎不是宿主原生 Linux 架构')
+        plan(args, arch)
+    finally:
+        os.close(fd)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Refusal as error:
+        sys.exit('维护中止：' + str(error))
+    except (KeyboardInterrupt, Exception):
+        sys.exit('维护中止：检查输入、权限、锁、空间、摘要、SQLite 和 Docker 状态；若已有意图回执，保留现场并只读核对，不自动重试。')

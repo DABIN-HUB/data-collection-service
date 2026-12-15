@@ -50,3 +50,43 @@ export interface CloudReportResultQueryParams {
 
 export interface CloudFlushResponse { accepted: boolean; pendingBefore: number; isolated: number; triggeredAt: number; }
 export interface CloudTestResponse { enabled: boolean; configured: boolean; connected?: boolean | null; message?: string; checkedAt: number; }
+
+/** 独立对账使用左闭右开的毫秒窗口，和历史列表的包含截止时间语义分开。 */
+export interface CloudReconciliationScope {
+  deviceId?: string | null;
+  gatewayDeviceId?: string | null;
+  cloudDeviceId?: string | null;
+  startTs: number;
+  endTs: number;
+}
+
+export interface CloudReconciliationRow {
+  messageId: string;
+  devices: string[];
+  gateway?: string | null;
+  cloud?: string | null;
+  opening: boolean;
+  added: boolean;
+  closing: boolean;
+  stages: string[];
+  terminal?: CloudReportResultStatus | null;
+  archived?: CloudReportResultStatus | null;
+  completedAt?: number | null;
+  differences: string[];
+}
+
+export interface CloudReconciliationReport {
+  scope: CloudReconciliationScope;
+  observedAt: number;
+  evidenceState: "DISABLED" | "STARTING" | "READY" | "UNAVAILABLE";
+  readStatus: CloudReportReadStatus;
+  firstCheckpoint?: number | null;
+  lastCheckpoint?: number | null;
+  closed: boolean;
+  complete: boolean;
+  truncated: boolean;
+  pendingCount?: number | null;
+  missingCount?: number | null;
+  warnings: string[];
+  items: CloudReconciliationRow[];
+}

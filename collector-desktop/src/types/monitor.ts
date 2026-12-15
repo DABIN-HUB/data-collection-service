@@ -2,6 +2,7 @@ import type { DeviceRuntimeSnapshot } from "./device";
 import type { DataPoint } from "./point";
 
 export interface PointRealtimePayload extends DataPoint {
+  acquisitionMode?: "POLLING" | "EVENT" | "HYBRID" | "UNKNOWN";
   createTime?: number | string;
   updateTime?: number | string;
   lastValue?: unknown;

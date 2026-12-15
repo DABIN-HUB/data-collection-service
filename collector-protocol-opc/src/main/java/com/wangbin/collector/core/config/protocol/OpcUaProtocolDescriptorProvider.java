@@ -34,7 +34,18 @@ public class OpcUaProtocolDescriptorProvider implements ProtocolDescriptorProvid
                 ProtocolCapabilityState.RUNTIME_DEPENDENT,
                 List.of("ns=2;s=Channel1.Device1.Tag1", "ns=3;i=1001"),
                 opcUaMiloFields(registry))
-                .withDriverPrimarySchema("OPC UA 驱动数据类型", opcUaDriverDataTypes(), opcUaPointFields(registry)));
+                .withDriverPrimarySchema("OPC UA 驱动数据类型", opcUaDriverDataTypes(), opcUaPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "Eclipse Milo", "1.1.5",
+                        "Milo 会话，端点、安全策略及证书信任须匹配",
+                        "按命名空间和 NodeId 读取属性值",
+                        "按节点列表读取并逐项检查结果",
+                        "节点须可写，Variant 类型与访问权限须匹配",
+                        "依赖服务器监视项、队列与采样策略",
+                        "使用当前会话和命名空间表浏览引用，受权限限制",
+                        "读、写和浏览节点",
+                        new OpcUaPointAddressPlanner(false),
+                        "仅允许已授权的隔离匿名端点，一级浏览只返回授权节点。", true)));
         registry.registerPrimary(new ProtocolBatchPolicy(100, 200, 100, 50), registry.descriptor(plc4x.primaryCode(), "OPC UA（PLC4X 别名）",
                 "保留的 PLC4X OPC UA 采集器历史别名，用于兼容旧配置。",
                 List.of(plc4x.alias()), Plc4xOpcUaCollector.class, "OPC_UA_PLC4X", 4840, ProtocolAddressingMode.SYMBOLIC,
@@ -44,7 +55,17 @@ public class OpcUaProtocolDescriptorProvider implements ProtocolDescriptorProvid
                 ProtocolCapabilityState.RUNTIME_DEPENDENT,
                 List.of("ns=2;s=Channel1.Device1.Tag1", "ns=3;i=1001;REAL"),
                 opcUaFields(registry))
-                .withDriverPrimarySchema("OPC UA 驱动数据类型", opcUaDriverDataTypes(), opcUaPointFields(registry)));
+                .withDriverPrimarySchema("OPC UA 驱动数据类型", opcUaDriverDataTypes(), opcUaPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "PLC4X OPC UA", "0.13.0",
+                        "保留驱动连接串，不等同于 Milo 安全端点",
+                        "按驱动节点标签与类型读取",
+                        "按驱动请求限制分组，逐字段判断",
+                        "需驱动及节点权限支持",
+                        "由当前连接的驱动元数据与服务器共同决定",
+                        "驱动未声明浏览时拒绝",
+                        "节点读写、浏览及状态查询",
+                        new OpcUaPointAddressPlanner(true))));
         registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor(milo.primaryCode(), "OPC UA（Milo 实验驱动）",
                 "使用 Eclipse Milo 的独立 OPC UA 客户端，需要完成实服契约测试后再用于生产。",
                 List.of(milo.alias()), OpcUaCollector.class, "OPC_UA_MILO", 4840, ProtocolAddressingMode.SYMBOLIC,
@@ -54,7 +75,17 @@ public class OpcUaProtocolDescriptorProvider implements ProtocolDescriptorProvid
                 ProtocolCapabilityState.RUNTIME_DEPENDENT,
                 List.of("ns=2;s=Channel1.Device1.Tag1", "ns=3;i=1001"),
                 opcUaMiloFields(registry))
-                .withDriverPrimarySchema("OPC UA 驱动数据类型", opcUaDriverDataTypes(), opcUaPointFields(registry)));
+                .withDriverPrimarySchema("OPC UA 驱动数据类型", opcUaDriverDataTypes(), opcUaPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "Eclipse Milo", "1.1.5",
+                        "独立实验编码；与默认驱动共用 Milo，会话和证书须匹配",
+                        "按命名空间和 NodeId 读取属性值",
+                        "按节点列表读取并逐项检查结果",
+                        "节点须可写，Variant 类型与访问权限须匹配",
+                        "依赖服务器监视项、队列与采样策略",
+                        "使用当前会话和命名空间表浏览引用，受权限限制",
+                        "读、写和浏览节点",
+                        new OpcUaPointAddressPlanner(false))));
     }
 
     /**

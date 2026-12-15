@@ -9,6 +9,7 @@ import com.wangbin.collector.common.enums.QualityEnum;
 import com.wangbin.collector.core.processor.ProcessResult;
 import com.wangbin.collector.core.report.config.ReportProperties;
 import com.wangbin.collector.core.report.config.CloudOutboxRedisKeys;
+import com.wangbin.collector.core.report.model.ReportData.AcquisitionSource;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.lang.Nullable;
@@ -134,14 +135,46 @@ public class ShadowManager {
      * 处理当前业务流程。
      */
     public ShadowUpdateResult apply(String deviceId, DataPoint point, ProcessResult result) {
+        return apply(deviceId, point, result, null);
+    }
+
+    public ShadowUpdateResult apply(String deviceId, DataPoint point, ProcessResult result, AcquisitionSource source) {
         if (deviceId == null || deviceId.isBlank() || point == null || result == null) {
             return ShadowUpdateResult.EMPTY;
         }
+        return applySample(deviceId, point, result, source, 0L, null);
+    }
+
+    /** 只为过载移交使用；不改变正常上报的影子更新、节流和提交策略。 */
+    public Optional<ShadowUpdateResult> applyDelayed(String deviceId, DataPoint point, ProcessResult result,
+                                                      AcquisitionSource source, long sampleAt,
+                                                      java.util.function.BooleanSupplier current) {
+        if (sampleAt <= 0L || current == null || !current.getAsBoolean()) return Optional.empty();
+        try {
+            return Optional.of(applySample(deviceId, point, result, source, sampleAt, current));
+        } catch (SupersededSample ignored) {
+            return Optional.empty();
+        }
+    }
+
+    /** 在原影子变更门内中止本次尝试，不写入空影子或更新脏索引。 */
+    private static final class SupersededSample extends RuntimeException {
+        private SupersededSample() { super(null, null, false, false); }
+    }
+
+    private ShadowUpdateResult applySample(String deviceId, DataPoint point, ProcessResult result,
+                                            AcquisitionSource source, long sampleAt,
+                                            java.util.function.BooleanSupplier current) {
         String reportField = point.getReportField();
         boolean shouldMarkDirty = reportField != null && !reportField.isBlank() && point.isReportEnabled();
         ShadowUpdateResult updateResult = mutateShadow(deviceId, true, shadowMergeAttempts(),
                 ShadowDocumentKeys.REPORTED_UPDATE_ACTION, shadow -> {
-                    ShadowUpdateResult update = applyToShadow(shadow, deviceId, point, result);
+                    // 读取持久影子可能阻塞或重试；每次实际合并前用无锁代次快照重新判断。
+                    if (current != null && (!current.getAsBoolean()
+                            || (shouldMarkDirty && !shadow.canApplyDelayed(reportField, sampleAt)))) {
+                        throw new SupersededSample();
+                    }
+                    ShadowUpdateResult update = applyToShadow(shadow, deviceId, point, result, source);
                     return new Mutation<>(update, shouldMarkDirty ? DirtyChange.ADD : DirtyChange.KEEP);
                 });
         return updateResult != null ? updateResult : ShadowUpdateResult.EMPTY;
@@ -153,7 +186,7 @@ public class ShadowManager {
     private ShadowUpdateResult applyToShadow(DeviceShadow shadow,
                                              String deviceId,
                                              DataPoint point,
-                                             ProcessResult result) {
+                                             ProcessResult result, AcquisitionSource source) {
         boolean changeTriggered = false;
         EventInfo eventInfo = null;
         String field = point.getReportField();
@@ -168,7 +201,7 @@ public class ShadowManager {
                     System.currentTimeMillis(),
                     stableValueMetadata(result)
             );
-            shadow.update(field, meta, point);
+            shadow.update(field, meta, point, source);
             changeTriggered = shouldTriggerChange(shadow, point, result, field);
         }
 

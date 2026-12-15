@@ -304,6 +304,8 @@ Electron 与 Web 复用同一份 Vue renderer；保留 Hash Router、Pinia 单�
 9. 修改桌面控制台后必须至少执行 `npm --prefix collector-desktop run typecheck`、`npm --prefix collector-desktop test` 和 `npm --prefix collector-desktop run build`；涉及网页交付时必须执行 `npm --prefix collector-desktop run build:web` 并确认后端 jar 包含 `/desktop/index.html`；涉及客户端打包交付时还必须执行 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm --prefix collector-desktop run pack`。
 10. 控制台所有业务页面统一采用无装饰性外框设计。普通内容面板、工具栏、表单分组与表格外围不使用四周闭合边框或重复套框；保留必要分割线、控件及交互状态、风险提示、弹窗/浮层自身边界。深浅主题及 Web/Electron 必须一致，具体样式约束见 `collector-desktop/AGENTS.md` 的 CSS 规则。
 11. 多章节设备编辑弹窗必须共用标题栏、章节导航、内容区与底部操作栏；不得因当前章节改变弹窗外壳尺寸或创建独立外壳样式。点位数量来自实际编辑草稿，左侧章节菜单不显示数量标记，其他点位统计保持动态计算。具体布局规范见 `collector-desktop/AGENTS.md`。
+12. 配置、控制、影子工作台只有在路由明确指定的本地 `deviceId` 与当前可核实清单唯一精确匹配时才能写入。不得使用列表首项、默认选中项或刷新期间保留的旧行代替目标。切换目标或会话时撤销旧确认，异步校验后、发出写入前再次核对目标；迟到结果不得覆盖新目标。
+13. 控制台删除本地临时设备前，必须定向读取详情，核对身份与来源，冻结并展示 `persistedRevision`，以该值作为 DELETE 的 `baseRevision`（包括 0）。不得用运行代次代替修订或按 ID 降级删除。保留停采前预检与 SQLite 删除事务内校验；冲突时提示可能已停采，重新读取并确认。提交不明或已提交待恢复时仅允许回读核对，不自动重删或启动。
 
 ## 19. 运行状态与可观测性
 
@@ -330,6 +332,7 @@ Electron 与 Web 复用同一份 Vue renderer；保留 Hash Router、Pinia 单�
 10. 云上报结果历史独立记录 `PUBLISHED`、`ACK_CONFIRMED`、`FAILED`：`PUBLISHED` 不等于业务 ACK；仅有效业务 ACK 并完成 Outbox 与影子提交后记为 `ACK_CONFIRMED`，按稳定 `messageId` 去重；重试耗尽进入隔离才记为 `FAILED`。缺少或无效业务状态码的 ACK 不得默认为成功。
 11. 结果历史使用现有 TDengine 数据库的独立表，不修改已有遥测表及数据库保留策略；现有 Redis 仅作有界临时补写，不作为长期历史权威。只保存非敏感结果元数据，不保存完整报文、密钥或原始异常内容；结果记录失败不得阻断上报、ACK、Outbox 完成及影子提交。
 12. 云结果列表与统计必须区分已落库记录、待补写和已知缺口；无法证明历史完整时标示不完整，存储状态不可确认或存在待补写、缺口时计数标示未知，不得伪报精确零或完整成功。既有已删除 Outbox 消息不能事后补造结果；本地构建不等于现役 TDengine、Redis、业务 ACK 链路完成现场验收。
+13. 普通直发每次处理器调用最多发送首次加 N 次重试，失败回执与异常共用有限预算。Outbox 首发和恢复投递均按已领取的发布尝试号走单次入口，每次尝试至多调用一次业务发送，不支持时不得回退普通直发。未发布的离线延后不消耗失败隔离预算，业务重试与提交仍由 Outbox 裁决；单次业务调用不保证网络恰好投递一次。
 
 ## 21. 缓存、Redis 与历史存储
 

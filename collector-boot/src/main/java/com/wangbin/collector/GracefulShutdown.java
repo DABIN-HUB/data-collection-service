@@ -1,5 +1,6 @@
 package com.wangbin.collector;
 
+import com.wangbin.collector.core.cache.ingress.TelemetryIngressBuffer;
 import com.wangbin.collector.core.collector.scheduler.CollectionScheduler;
 import com.wangbin.collector.core.connection.manager.ConnectionManager;
 import com.wangbin.collector.core.report.service.CacheReportService;
@@ -29,6 +30,7 @@ public class GracefulShutdown implements TomcatConnectorCustomizer,
     private static final long POLL_INTERVAL_MILLIS = 100L;
 
     private final CollectionScheduler collectionScheduler;
+    private final TelemetryIngressBuffer telemetryIngressBuffer;
     private final CacheReportService cacheReportService;
     private final ConnectionManager connectionManager;
 
@@ -58,6 +60,12 @@ public class GracefulShutdown implements TomcatConnectorCustomizer,
 
         log.info("开始优雅停机，停止接收新请求和新采集任务");
         collectionScheduler.beginGracefulShutdown();
+        // 先阻止新的回放，再撤销代次；否则尚未交接的本地队首会被当作本进程陈旧任务丢弃。
+        try {
+            telemetryIngressBuffer.shutdown();
+        } catch (RuntimeException failed) {
+            log.warn("入口停机移交未确认，继续释放设备和连接，类型={}", failed.getClass().getSimpleName());
+        }
         collectionScheduler.stopAllDevices();
         cacheReportService.shutdown();
         waitForActiveRequests(currentConnector);

@@ -70,7 +70,17 @@ public class BacnetProtocolDescriptorProvider implements ProtocolDescriptorProvi
                         registry.field("foreignDeviceTtlSeconds", "number", "Foreign device TTL (s)", false, "", null, "advanced"),
                         registry.field("readTimeout", "number", "Read timeout (ms)", false, "5000", null, "advanced"),
                         registry.field("timeout", "number", "Protocol timeout (ms)", false, "5000", null, "advanced")))
-                .withDriverPrimarySchema("BACnet driver type", bacnetDriverDataTypes(), bacnetPointFields(registry)));
+                .withDriverPrimarySchema("BACnet driver type", bacnetDriverDataTypes(), bacnetPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研 BACnet", "随服务构建",
+                        "UDP；远端实例、地址及发现策略须匹配",
+                        "按对象、实例、属性和索引读取",
+                        "按设备限制拆分多属性读取，逐项返回",
+                        "写属性受对象、优先级和目标权限限制",
+                        "COV 依赖对象支持、租约及通知链路",
+                        "对象发现命令不等于通用浏览接口",
+                        "读属性、多属性、写属性与设备状态",
+                        null)));
 
         registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("BACNET_MSTP", "BACnet MS/TP",
                 "BACnet MS/TP collector over RS485 with token passing, CRC framing and serial transport.",
@@ -106,7 +116,17 @@ public class BacnetProtocolDescriptorProvider implements ProtocolDescriptorProvi
                         registry.field("retries", "number", "Retry count", false, "1", null, "advanced"),
                         registry.field("readTimeout", "number", "Read timeout (ms)", false, "5000", null, "advanced"),
                         registry.field("timeout", "number", "Protocol timeout (ms)", false, "5000", null, "advanced")))
-                .withDriverPrimarySchema("BACnet MS/TP driver type", bacnetDriverDataTypes(), bacnetPointFields(registry)));
+                .withDriverPrimarySchema("BACnet MS/TP driver type", bacnetDriverDataTypes(), bacnetPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研 BACnet", "随服务构建",
+                        "RS485 串口、站地址和令牌传递参数须匹配",
+                        "按对象、实例、属性和索引读取",
+                        "按设备限制拆分多属性读取，逐项返回",
+                        "写属性受对象、优先级和目标权限限制",
+                        "COV 依赖对象支持、租约及通知链路",
+                        "对象发现命令不等于通用浏览接口",
+                        "读属性、多属性、写属性与设备状态",
+                        null)));
 
         registry.registerPrimary(ProtocolBatchPolicy.DEFAULT, registry.descriptor("BACNET_SC", "BACnet/SC",
                 "Experimental BACnet/SC collector over secure WebSocket transport.",
@@ -136,7 +156,17 @@ public class BacnetProtocolDescriptorProvider implements ProtocolDescriptorProvi
                         registry.field("readTimeout", "number", "Read timeout (ms)", false, "5000", null, "advanced"),
                         registry.field("timeout", "number", "Protocol timeout (ms)", false, "5000", null, "advanced"),
                         registry.field("connectTimeout", "number", "Connect timeout (ms)", false, "5000", null, "advanced")))
-                .withDriverPrimarySchema("BACnet/SC driver type", bacnetDriverDataTypes(), bacnetPointFields(registry)));
+                .withDriverPrimarySchema("BACnet/SC driver type", bacnetDriverDataTypes(), bacnetPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研 BACnet", "随服务构建",
+                        "实验性安全 WebSocket；不代表完整 Hub/Node 互操作",
+                        "按对象、实例、属性和索引读取",
+                        "按设备限制拆分多属性读取，逐项返回",
+                        "写属性受对象、优先级和目标权限限制",
+                        "COV 依赖对象支持、租约及通知链路",
+                        "对象发现命令不等于通用浏览接口",
+                        "读属性、多属性、写属性与设备状态",
+                        null)));
     }
 
     private List<String> bacnetDriverDataTypes() {

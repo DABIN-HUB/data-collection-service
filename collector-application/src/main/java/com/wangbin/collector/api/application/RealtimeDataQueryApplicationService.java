@@ -687,7 +687,7 @@ public class RealtimeDataQueryApplicationService {
         String signature = state.health() + ":" + state.transport() + ":" + state.protocol()
                 + ":" + state.acquisition() + ":" + state.points().entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
-                .map(entry -> entry.getKey() + "=" + entry.getValue().outcome() + "/" + entry.getValue().failureReason())
+                .map(entry -> entry.getKey() + "=" + entry.getValue().acquisitionMode() + "/" + entry.getValue().outcome() + "/" + entry.getValue().failureReason())
                 .toList();
         healthStates.compute(deviceId, (ignored, previous) -> {
             if (previous == null) {
@@ -700,6 +700,8 @@ public class RealtimeDataQueryApplicationService {
     }
 
     private void overlay(PointRealtimePayload payload, DeviceRuntimeState state) {
+        PointAcquisitionSnapshot fact = state.points().get(payload.getPointId());
+        if (fact != null && fact.acquisitionMode() != null) payload.setAcquisitionMode(fact.acquisitionMode().name());
         PointPresentation presentation = present(state, payload.getPointId(), payload.getValue());
         payload.setLastAttemptAt(presentation.lastAttemptAt());
         payload.setLastValueAt(presentation.lastValueAt());
@@ -748,7 +750,7 @@ public class RealtimeDataQueryApplicationService {
         PointAcquisitionSnapshot fact = state.points().get(pointId);
         long attemptedAt = fact == null ? 0L : fact.lastAttemptAt();
         long valueAt = fact == null ? 0L : fact.lastValueAt();
-        boolean disconnected = state.runtime().running() && !state.runtime().connected();
+        boolean disconnected = state.runtime().running() && (!state.runtime().connected() || state.runtime().reconnecting());
         if (fact != null && fact.outcome() == PointAcquisitionSnapshot.Outcome.OBSERVED
                 && !disconnected && value != null) {
             return new PointPresentation(null, null, null, false, null, attemptedAt, valueAt);
@@ -765,6 +767,11 @@ public class RealtimeDataQueryApplicationService {
             return new PointPresentation("STALE", "STALE", disconnected ? "设备连接已断开" : "当前运行代次没有新鲜值",
                     true, DataQuality.UNCERTAIN, attemptedAt, valueAt);
         }
+        // 以本点的运行事实为准。设备级首采期限、在途读取和连接中断均不能伪造一次点位读取失败。
+        if (fact != null && fact.outcome() == PointAcquisitionSnapshot.Outcome.WAITING) {
+            String status = fact.participating() && state.runtime().running() ? "WAITING" : "UNASSESSED";
+            return new PointPresentation(status, null, null, false, null, attemptedAt, valueAt);
+        }
         if (attemptedAt > 0L || (state.firstValueDeadlineAt() > 0L
                 && state.generatedAt() >= state.firstValueDeadlineAt())) {
             return new PointPresentation("NO_VALUE", "NO_VALUE", "采集后未收到该点有效值",
@@ -780,6 +787,11 @@ public class RealtimeDataQueryApplicationService {
     private String classifyFailure(String reason) {
         if (reason == null) return "BAD";
         String normalized = reason.toUpperCase(java.util.Locale.ROOT);
+        // 保留采集账本的精确错误类别；兼容分支只处理早期非规范原因。
+        switch (normalized) {
+            case "CACHE_ERROR", "QUALITY_BAD", "PROCESS_ERROR", "COLLECT_ERROR" -> { return normalized; }
+            default -> { /* 继续按既有分类处理。 */ }
+        }
         if (normalized.contains("CONFIG") || normalized.contains("ADDRESS")) return "CONFIG_ERROR";
         if (normalized.contains("MAPPING")) return "MAPPING_ERROR";
         if (normalized.contains("DECODE") || normalized.contains("PROCESS")) return "DECODE_ERROR";

@@ -1,6 +1,7 @@
 package com.wangbin.collector.core.report.shadow;
 
 import com.wangbin.collector.common.domain.entity.DataPoint;
+import com.wangbin.collector.core.report.model.ReportData.AcquisitionSource;
 import lombok.AccessLevel;
 import lombok.Data;
 import lombok.Getter;
@@ -26,6 +27,14 @@ public class DeviceShadow {
     /** 字段最新采样版本与已确认快照版本分别持久化，不能用全局确认版本替代。 */
     @Getter(AccessLevel.NONE)
     private final Map<String, Long> latestSampleVersions = new ConcurrentHashMap<>();
+    /** 与最新字段同寿命；不持久化，不参与影子版本、脏标记或提交裁决。 */
+    @Getter(AccessLevel.NONE)
+    @lombok.ToString.Exclude
+    private final transient Map<String, AcquisitionSource> sampleSources = new ConcurrentHashMap<>();
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    @lombok.ToString.Exclude
+    private transient boolean explicitSampleVersions;
     @Getter(AccessLevel.NONE)
     private final Map<String, Long> committedSampleVersions = new ConcurrentHashMap<>();
 
@@ -119,6 +128,14 @@ public class DeviceShadow {
             return;
         }
         sequence = cached.sequence;
+        if (explicitSampleVersions && lifecycleId != null && !lifecycleId.isBlank() && Objects.equals(deviceId, cached.deviceId)) {
+            cached.sampleSources.forEach((field, source) -> {
+                Long version = latestSampleVersions.get(field);
+                if (version != null && version.equals(cached.latestSampleVersions.get(field))) {
+                    sampleSources.put(field, source);
+                }
+            });
+        }
         pointInfos.putAll(cached.pointInfos);
         lastChangeTriggerAt.putAll(cached.lastChangeTriggerAt);
         lastEventTriggerAt.putAll(cached.lastEventTriggerAt);
@@ -129,6 +146,10 @@ public class DeviceShadow {
      * 更新或刷新业务状态。
      */
     public void update(String field, ValueMeta valueMeta, DataPoint point) {
+        update(field, valueMeta, point, null);
+    }
+
+    void update(String field, ValueMeta valueMeta, DataPoint point, AcquisitionSource source) {
         if (field == null || field.isBlank() || valueMeta == null) {
             return;
         }
@@ -140,11 +161,31 @@ public class DeviceShadow {
         // 每次真实采样都是新的快照证据，即使值和质量没有变化。
         touch();
         latestSampleVersions.put(field, currentVersion());
+        if (source != null && Objects.equals(source.localDeviceId(), deviceId)) sampleSources.put(field, source);
+        else sampleSources.remove(field);
+    }
+
+    /** 仅认领同一来源的完整设备快照；含未知字段或跨代混合的快照不估算。 */
+    public List<AcquisitionSource> snapshotSources() {
+        if (sampleSources.isEmpty() || sampleSources.size() != latest.size()) return List.of();
+        AcquisitionSource owner = null;
+        for (String field : latest.keySet()) {
+            AcquisitionSource source = sampleSources.get(field);
+            if (source == null || (owner != null && !owner.equals(source))) return List.of();
+            owner = source;
+        }
+        return owner == null ? List.of() : List.of(owner);
     }
 
     /**
-     * 查询并返回业务数据。
+     * 读取单字段最近一次影子写入的服务时间，避免补偿覆盖已更新的值。
      */
+    boolean canApplyDelayed(String field, long sampleAt) {
+        ValueMeta previous = latest.get(field);
+        return previous == null || (previous.getUpdatedAt() > 0 && previous.getUpdatedAt() < sampleAt);
+    }
+
+    /** 查询并返回业务数据。 */
     public Map<String, ValueMeta> snapshot() {
         return Collections.unmodifiableMap(new LinkedHashMap<>(latest));
     }
@@ -261,6 +302,7 @@ public class DeviceShadow {
     public void restoreReported(String field, ValueMeta valueMeta) {
         if (field != null && !field.isBlank() && valueMeta != null) {
             latest.put(field, valueMeta);
+            sampleSources.remove(field);
         }
     }
 
@@ -437,6 +479,8 @@ public class DeviceShadow {
     }
 
     void restoreSampleVersions(Map<String, Long> sampled, Map<String, Long> committed) {
+        // 旧文档补齐的版本上界不证明字段来自本进程的哪次采样。
+        explicitSampleVersions = sampled.keySet().containsAll(latest.keySet());
         // 对旧文档只使用当前版本作为最新采样的保守上界，不补造确认版本。
         latest.keySet().forEach(field -> latestSampleVersions.put(field,
                 sampled.getOrDefault(field, currentVersion())));

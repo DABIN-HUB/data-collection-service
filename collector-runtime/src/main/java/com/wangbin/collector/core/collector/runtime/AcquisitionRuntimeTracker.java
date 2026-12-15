@@ -3,6 +3,14 @@ package com.wangbin.collector.core.collector.runtime;
 import com.wangbin.collector.common.domain.entity.DataPoint;
 import com.wangbin.collector.common.domain.entity.DeviceInfo;
 import com.wangbin.collector.core.collector.scheduler.CollectionTaskGuard;
+import com.wangbin.collector.core.collector.scheduler.AdaptiveCollectionUtil;
+import com.wangbin.collector.core.config.CollectorProperties;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.Cadence;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.ClockIssue;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.Evidence;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.Origin;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.Sample;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.TimeSource;
 import com.wangbin.collector.core.config.validator.ProtocolPointValidator;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -14,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** 只记录当前设备代次的点位采集事实，不把缓存命中或批次提交当作点位成功。 */
 @Slf4j
@@ -23,10 +32,20 @@ public class AcquisitionRuntimeTracker {
     private final List<ProtocolPointValidator> validators;
     private final Map<String, Window> windows = new ConcurrentHashMap<>();
 
+    private final boolean monitoring;
+
     @Autowired
+    public AcquisitionRuntimeTracker(CollectionTaskGuard taskGuard, List<ProtocolPointValidator> validators,
+                                     CollectorProperties properties) {
+        this.taskGuard = taskGuard;
+        this.validators = List.copyOf(validators);
+        this.monitoring = properties.getCommon().isEnableMonitor();
+    }
+
     public AcquisitionRuntimeTracker(CollectionTaskGuard taskGuard, List<ProtocolPointValidator> validators) {
         this.taskGuard = taskGuard;
         this.validators = List.copyOf(validators);
+        this.monitoring = true;
     }
 
     public AcquisitionRuntimeTracker(CollectionTaskGuard taskGuard) {
@@ -41,12 +60,20 @@ public class AcquisitionRuntimeTracker {
     /** 按协议扩展校验单点，坏点保留失败事实但不进入读取计划。 */
     public void open(String deviceId, long generation, DeviceInfo device, List<DataPoint> configuredPoints) {
         if (!taskGuard.isCurrent(deviceId, generation)) return;
-        Window window = new Window(generation);
+        Window window = new Window(generation, device == null ? null : device.getProtocolType());
         if (configuredPoints != null) {
             for (DataPoint point : configuredPoints) {
                 if (point == null || point.getPointId() == null || point.getPointId().isBlank()) continue;
                 PointFact fact = new PointFact(point.getPointCode(), point.getAddress(), point.getDataType());
                 window.points.put(point.getPointId(), fact);
+                fact.participating = point.isEnabled() && !"W".equalsIgnoreCase(point.getReadWrite());
+                if (monitoring && fact.participating && !"EVENT".equalsIgnoreCase(point.getCollectionMode())
+                        && !"SUBSCRIPTION".equalsIgnoreCase(point.getCollectionMode())) {
+                    fact.configuredMs = point.getBaseCollectionInterval() != null && point.getBaseCollectionInterval() > 0
+                            ? point.getBaseCollectionInterval()
+                            : device != null && device.getCollectionInterval() != null && device.getCollectionInterval() > 0
+                            ? device.getCollectionInterval().longValue() : AdaptiveCollectionUtil.DEFAULT_BASE_COLLECTION_INTERVAL;
+                }
                 if (device == null) continue;
                 for (ProtocolPointValidator validator : validators) {
                     if (!validator.supports(device)) continue;
@@ -81,7 +108,11 @@ public class AcquisitionRuntimeTracker {
             if (!taskGuard.isCurrent(deviceId, generation)) return;
             for (String pointId : pointIds) {
                 PointFact fact = window.points.get(pointId);
-                if (fact != null) fact.polling = true;
+                if (fact == null) continue;
+                fact.polling = true;
+                if (fact.configError == null && fact.configuredMs > 0L && fact.cadence == null) {
+                    fact.cadence = new PollingCadence(fact.configuredMs);
+                }
             }
         }
     }
@@ -246,23 +277,38 @@ public class AcquisitionRuntimeTracker {
         if (window == null || window.generation != generation) return false;
         synchronized (window) {
             PointFact fact = window.points.get(point.getPointId());
-            return fact != null && sampleAt >= Math.max(fact.lastObservedAt, fact.lastFailureAt);
+            return fact != null && acceptsTime(window, fact, sampleAt, System.currentTimeMillis());
         }
     }
 
     /** 核心处理回执完成后的事实入口，缓存禁用点同样可以记录真实有效值。 */
     public void recordCoreProcessedPoint(String deviceId, DataPoint point, Long generation,
                                          boolean good, Integer quality, long sampleAt, String source) {
+        recordCoreProcessedPoint(deviceId, point, generation, good, quality, sampleAt, source,
+                TimeSource.COLLECTION_METADATA, null);
+    }
+
+    public void recordCoreProcessedPoint(String deviceId, DataPoint point, Long generation,
+                                         boolean good, Integer quality, long sampleAt, String source,
+                                         TimeSource timeSource, Long receivedAt) {
         if (!matchesPoint(deviceId, generation, point)) return;
         if (!"POLLING".equals(source)) {
             recordPointEvent(deviceId, generation, point.getPointId(), true, quality, sampleAt);
         }
-        recordCachedPoint(deviceId, point, generation, good, quality, sampleAt);
+        Origin origin = "POLLING".equals(source) ? Origin.POLLING : "PUSH".equals(source) ? Origin.PUSH : Origin.OTHER;
+        recordCachedPoint(deviceId, point, generation, good, quality, sampleAt, origin, timeSource, receivedAt, true);
     }
 
     /** 兼容旧入口；时间必须是源采样时间而不是缓存写入时间。 */
     public void recordCachedPoint(String deviceId, DataPoint point, Long sourceGeneration,
                                   boolean good, Integer qualityCode, long at) {
+        recordCachedPoint(deviceId, point, sourceGeneration, good, qualityCode, at, Origin.OTHER,
+                TimeSource.COLLECTION_METADATA, null, false);
+    }
+
+    private void recordCachedPoint(String deviceId, DataPoint point, Long sourceGeneration,
+                                   boolean good, Integer qualityCode, long at, Origin origin,
+                                   TimeSource timeSource, Long receivedAt, boolean coreProcessed) {
         Window window = windows.get(deviceId);
         if (window == null || point == null || point.getPointId() == null
                 || sourceGeneration == null || window.generation != sourceGeneration) return;
@@ -272,15 +318,27 @@ public class AcquisitionRuntimeTracker {
             if (fact == null || fact.configError != null || !Objects.equals(fact.pointCode, point.getPointCode())
                     || !Objects.equals(fact.address, point.getAddress())
                     || !Objects.equals(fact.dataType, point.getDataType())) return;
-            long timestamp = normalizedTime(at, System.currentTimeMillis());
-            if (sourceGeneration == null) fact.event = true;
+            long now = System.currentTimeMillis();
+            if (!acceptsTime(window, fact, at, now)) return;
+            long timestamp = at;
             fact.lastAttemptAt = Math.max(fact.lastAttemptAt, timestamp);
-            if (good && qualityCode != null && qualityCode >= 60 && qualityCode <= 100 && at > 0L) {
-                if (window.firstValueAt == 0L && timestamp >= Math.max(fact.lastObservedAt, fact.lastFailureAt)) {
+            if (good && qualityCode != null && qualityCode >= 60 && qualityCode <= 100) {
+                boolean accepted = coreProcessed && fact.participating;
+                success(fact, timestamp, qualityCode, accepted ? window : null, point.getPointId(), now);
+                if (!fact.participating) return;
+                Sample committed = new Sample(point.getPointId(), at, receivedAt, now, origin, timeSource);
+                window.latest = committed;
+                // 兼容入口只有缓存事实，不能替代核心回执；同点多次有效提交分别计数。
+                if (accepted) {
+                    window.validSampleCount++;
+                    window.lastCoreAt = now;
+                }
+                if (window.first == null) {
+                    window.first = committed;
                     log.info("本代首个有效点位 deviceId={} pointId={} generation={} sampleAt={} quality={}",
                             deviceId, point.getPointId(), sourceGeneration, timestamp, qualityCode);
                 }
-                success(window, fact, timestamp, qualityCode);
+                if (fact.cadence != null && origin == Origin.POLLING) fact.cadence.arrived(System.nanoTime());
             } else {
                 fact.qualityCode = qualityCode;
                 failure(fact, timestamp, qualityCode == null || qualityCode < 60 || qualityCode > 100
@@ -319,38 +377,217 @@ public class AcquisitionRuntimeTracker {
         windows.remove(deviceId);
     }
 
+    /** 该句柄只持有创建时的阶段环，旧任务结束不会写入新一代窗口。 */
+    @FunctionalInterface
+    public interface StageObservation {
+        void finish(AcquisitionDiagnostics.Outcome outcome, long elapsedNanos, long queueNanos);
+    }
+
+    public boolean monitoringEnabled() {
+        return monitoring;
+    }
+
+    /** 只绑定原窗口的计数器，发起请求时不在协议锁内获取设备提交锁或查询配置。 */
+    @FunctionalInterface
+    public interface DriverReadObservation {
+        void started();
+    }
+
+    /** 仅由已覆盖驱动读入口的采集器声明；同代重连复用累计量，旧句柄不能写入新窗口。 */
+    public DriverReadObservation bindDriverReads(String deviceId, long generation) {
+        if (!monitoring || deviceId == null) return null;
+        Window window = windows.get(deviceId);
+        if (window == null || window.generation != generation || !taskGuard.isCurrent(deviceId, generation)) return null;
+        window.driverReadsObserved = true;
+        return window.driverReadRequestCount::incrementAndGet;
+    }
+
+    /** 指标采集异常只使诊断失效，不修改任何采集成功、失败或启停状态。 */
+    public void recordObservationGap(String deviceId, long generation) {
+        if (deviceId == null) return;
+        Window window = windows.get(deviceId);
+        if (window != null && window.generation == generation) window.cadenceIncomplete = true;
+    }
+
+    public StageObservation beginStage(String deviceId, Long generation, AcquisitionDiagnostics.Stage stage) {
+        if (!monitoring || deviceId == null || generation == null || stage == null) return null;
+        Window window = windows.get(deviceId);
+        if (window == null || window.generation != generation || !taskGuard.isCurrent(deviceId, generation)) return null;
+        return window.stages.begin(stage);
+    }
+
+    /** 实际进入采集器批读时记录；仅匹配当前代次已注册且应轮询的配置点。 */
+    public void recordReadStart(String deviceId, long generation, DataPoint point, long targetMs, long nowNanos) {
+        if (!monitoring || point == null || !Objects.equals(point.getDeviceId(), deviceId)) return;
+        Window window = windows.get(deviceId);
+        if (window == null || window.generation != generation || !taskGuard.isCurrent(deviceId, generation)) return;
+        PointFact fact = window.points.get(point.getPointId());
+        if (fact != null && fact.cadence != null) fact.cadence.started(nowNanos, targetMs, fact.consecutiveFailures);
+    }
+
+    /** 只在显式读取诊断时计算分位，避免在采集提交门内排序或加载设备配置。 */
+    public AcquisitionDiagnostics.Device diagnostics(String deviceId, long generation, long configVersion) {
+        Window window = windows.get(deviceId);
+        if (!monitoring || window == null || window.generation != generation
+                || !taskGuard.isCurrent(deviceId, generation)) return null;
+        int periodic = 0;
+        int evaluated = 0;
+        int late = 0;
+        Cadence worst = null;
+        long at = System.currentTimeMillis();
+        long now = System.nanoTime();
+        for (var entry : window.points.entrySet()) {
+            PointFact fact = entry.getValue();
+            if (fact.cadence == null) continue;
+            periodic++;
+            Cadence cadence = fact.cadence.snapshot(entry.getKey(), fact.consecutiveFailures, now, at);
+            if (cadence.compliancePct() != null) {
+                evaluated++;
+                if (cadence.compliancePct() < 100D) late++;
+            }
+            if (worst == null || worse(cadence, worst)) worst = cadence;
+        }
+        Evidence observation;
+        long validSamples;
+        Long driverReads;
+        synchronized (window) {
+            if (windows.get(deviceId) != window || !taskGuard.isCurrent(deviceId, generation)) return null;
+            observation = evidence(window);
+            validSamples = window.validSampleCount;
+            driverReads = window.driverReadsObserved ? window.driverReadRequestCount.get() : null;
+        }
+        return new AcquisitionDiagnostics.Device(deviceId, window.protocolType, generation, configVersion,
+                observation, window.stages.snapshot(), periodic, evaluated, late, worst, window.cadenceIncomplete,
+                validSamples, driverReads);
+    }
+
+    /** 复用协调器的新鲜度和应采范围；点位遍历与窗口统计不占用核心提交锁。 */
+    public AcquisitionDiagnostics.QualityReport observeQuality(AcquisitionDiagnostics.Device device,
+                                                                 DeviceRuntimeState state) {
+        Window window = windows.get(device.deviceId());
+        if (!monitoring || window == null || window.generation != device.generation()
+                || !device.deviceId().equals(state.deviceId()) || !state.runtime().running()
+                || state.runtime().configVersion() != device.configVersion() || state.generation() != window.generation
+                || state.acquisitionEvidence() == null || !taskGuard.runtimeId().equals(state.acquisitionEvidence().runtimeId())
+                || state.acquisitionEvidence().openedAt() != window.openedAt
+                || state.points().size() != state.configuredPointCount() || !window.points.keySet().equals(state.points().keySet())
+                || !taskGuard.isCurrent(device.deviceId(), window.generation)) return null;
+        var report = window.quality.observe(state);
+        return windows.get(device.deviceId()) == window && taskGuard.isCurrent(device.deviceId(), window.generation)
+                ? report : null;
+    }
+
+    private static boolean worse(Cadence candidate, Cadence previous) {
+        if (!Objects.equals(candidate.compliancePct(), previous.compliancePct())) {
+            return candidate.compliancePct() != null && (previous.compliancePct() == null
+                    || candidate.compliancePct() < previous.compliancePct());
+        }
+        if (candidate.consecutiveFailures() != previous.consecutiveFailures()) {
+            return candidate.consecutiveFailures() > previous.consecutiveFailures();
+        }
+        return candidate.overdue() > previous.overdue();
+    }
+
+    public AcquisitionDiagnostics diagnostics(List<AcquisitionDiagnostics.Device> devices) {
+        return new AcquisitionDiagnostics(taskGuard.runtimeId(), monitoring, System.currentTimeMillis(),
+                AcquisitionStageWindow.CAPACITY, PollingCadence.LIMIT, List.copyOf(devices));
+    }
+
+    /** 最新一次故障结束事件，不把重连或任意新样本当成有效恢复。 */
+    public record Recovery(String pointId, long detectedAt, long recoveredAt, long durationMs) { }
+
+    /** 同一个运行窗口的两个独立事实；整机查看无需复制点表。 */
+    public record CommitSummary(long lastValidAt, Recovery recovery) { }
+
+    public CommitSummary commitSummary(String deviceId, long generation) {
+        Window window = windows.get(deviceId);
+        if (window != null && window.generation == generation) {
+            synchronized (window) {
+                if (windows.get(deviceId) == window && taskGuard.isCurrent(deviceId, generation)) {
+                    return new CommitSummary(window.lastCoreAt, window.latestRecovery);
+                }
+            }
+        }
+        return new CommitSummary(0L, null);
+    }
+
+    public long latestValidCommitAt(String deviceId, long generation) {
+        return commitSummary(deviceId, generation).lastValidAt();
+    }
+
     public WindowSnapshot snapshot(String deviceId, long generation) {
         Window window = windows.get(deviceId);
         if (window == null || window.generation != generation || !taskGuard.isCurrent(deviceId, generation)) {
             return new WindowSnapshot(generation, 0L, 0L, 0L, Map.of());
         }
         synchronized (window) {
-            if (!taskGuard.isCurrent(deviceId, generation)) {
+            if (windows.get(deviceId) != window || !taskGuard.isCurrent(deviceId, generation)) {
                 return new WindowSnapshot(generation, 0L, 0L, 0L, Map.of());
             }
             Map<String, PointFactSnapshot> copy = new LinkedHashMap<>();
             window.points.forEach((id, fact) -> copy.put(id, new PointFactSnapshot(
                     fact.polling, fact.event, fact.lastAttemptAt, fact.lastObservedAt, fact.lastFailureAt,
                     fact.consecutiveFailures, fact.failureReason, fact.qualityCode,
-                    fact.configError != null ? fact.configError : fact.failureMessage)));
-            return new WindowSnapshot(generation, window.firstValueAt, window.lastEventAt,
-                    window.protocolReadyAt, Map.copyOf(copy));
+                    fact.configError != null ? fact.configError : fact.failureMessage, fact.interruption)));
+            return new WindowSnapshot(generation, window.first == null ? 0L : window.first.sampleAt(),
+                    window.lastEventAt, window.protocolReadyAt, Map.copyOf(copy), evidence(window));
         }
     }
 
-    private void success(Window window, PointFact fact, long timestamp, Integer qualityCode) {
-        if (timestamp < Math.max(fact.lastObservedAt, fact.lastFailureAt)) return;
+    /** 仅给仍在运行且已绑定同一持久来源的窗口补充启动归属，不改动首个核心提交事实。 */
+    public void bindStart(String deviceId, long generation, long configVersion, AcquisitionDiagnostics.StartOperation operation) {
+        Window window = windows.get(deviceId);
+        if (operation == null || !deviceId.equals(operation.deviceId()) || window == null || window.generation != generation) return;
+        var source = taskGuard.runningSource(deviceId, generation, configVersion);
+        if (source == null || !deviceId.equals(source.deviceId())) return;
+        synchronized (window) {
+            if (windows.get(deviceId) != window || window.start != null || !taskGuard.isCurrent(deviceId, generation)) return;
+            window.start = new AcquisitionDiagnostics.StartBinding(operation, configVersion, source.revision(), source.incarnation());
+        }
+    }
+
+    private Evidence evidence(Window window) {
+        return new Evidence(taskGuard.runtimeId(), window.generation, window.openedAt, window.first,
+                window.latest, window.clockIssue, window.rejectedSampleAt, window.clockIssueAt, window.start);
+    }
+
+    /** 迟到或越界的时间只留诊断证据，不能用缓存提交时刻替换为本代有效值。 */
+    private boolean acceptsTime(Window window, PointFact fact, long sampleAt, long now) {
+        ClockIssue issue = sampleAt <= 0L ? ClockIssue.MISSING_TIME
+                : sampleAt > now ? ClockIssue.FUTURE_TIME
+                : sampleAt < window.openedAt ? ClockIssue.BEFORE_WINDOW
+                : sampleAt < Math.max(fact.lastObservedAt, fact.lastFailureAt) ? ClockIssue.OUT_OF_ORDER : null;
+        if (issue == null) return true;
+        window.clockIssue = issue;
+        window.rejectedSampleAt = sampleAt;
+        window.clockIssueAt = now;
+        return false;
+    }
+
+    private void success(PointFact fact, long timestamp, Integer qualityCode, Window coreWindow,
+                         String pointId, long committedAt) {
+        // 只有参与采集的有效核心提交能结束故障。冻结首个恢复，后续正常读数不推迟恢复时间。
+        var episode = fact.interruption;
+        if (coreWindow != null && episode != null && episode.recoveredAt() == 0L) {
+            long elapsed = System.nanoTime() - fact.failureNanos;
+            long duration = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(Math.max(0L, elapsed));
+            fact.interruption = new Interruption(episode.detectedAt(), episode.reason(), committedAt, duration);
+            coreWindow.latestRecovery = new Recovery(pointId, episode.detectedAt(), committedAt, duration);
+        }
         fact.lastObservedAt = timestamp;
         fact.lastAttemptAt = Math.max(fact.lastAttemptAt, timestamp);
         fact.consecutiveFailures = 0;
         fact.failureReason = null;
         fact.failureMessage = null;
         fact.qualityCode = qualityCode;
-        window.firstValueAt = window.firstValueAt == 0L ? timestamp : Math.min(window.firstValueAt, timestamp);
     }
 
     private void failure(PointFact fact, long timestamp, String reason) {
         if (timestamp < Math.max(fact.lastObservedAt, fact.lastFailureAt)) return;
+        if (fact.interruption == null || fact.interruption.recoveredAt() != 0L) {
+            fact.failureNanos = System.nanoTime();
+            fact.interruption = new Interruption(System.currentTimeMillis(), reason, 0L, null);
+        }
         fact.lastFailureAt = timestamp;
         fact.consecutiveFailures++;
         fact.failureReason = reason;
@@ -362,23 +599,52 @@ public class AcquisitionRuntimeTracker {
     }
 
     public record WindowSnapshot(long generation, long firstValueAt, long lastEventAt,
-                                 long protocolReadyAt, Map<String, PointFactSnapshot> points) {
+                                 long protocolReadyAt, Map<String, PointFactSnapshot> points, Evidence evidence) {
+        public WindowSnapshot(long generation, long firstValueAt, long lastEventAt,
+                              long protocolReadyAt, Map<String, PointFactSnapshot> points) {
+            this(generation, firstValueAt, lastEventAt, protocolReadyAt, points, null);
+        }
     }
+
+    /** 本代每点仅保留最近一段故障。事件时刻取服务检测与提交时刻，耗时另用单调时钟。 */
+    public record Interruption(long detectedAt, String reason, long recoveredAt, Long durationMs) { }
 
     public record PointFactSnapshot(boolean polling, boolean event, long lastAttemptAt, long lastObservedAt,
                                     long lastFailureAt, int consecutiveFailures,
-                                    String failureReason, Integer qualityCode, String errorMessage) {
+                                    String failureReason, Integer qualityCode, String errorMessage, Interruption interruption) {
+        public PointFactSnapshot(boolean polling, boolean event, long lastAttemptAt, long lastObservedAt,
+                                 long lastFailureAt, int consecutiveFailures, String failureReason,
+                                 Integer qualityCode, String errorMessage) {
+            this(polling, event, lastAttemptAt, lastObservedAt, lastFailureAt, consecutiveFailures, failureReason,
+                    qualityCode, errorMessage, null);
+        }
     }
 
     private static final class Window {
         private final long generation;
         private final Map<String, PointFact> points = new LinkedHashMap<>();
-        private long firstValueAt;
+        private final long openedAt = System.currentTimeMillis();
+        private final String protocolType;
+        private final AcquisitionStageWindow stages = new AcquisitionStageWindow();
+        private final AcquisitionDiagnosticsQualityWindow quality = new AcquisitionDiagnosticsQualityWindow();
+        private final AtomicLong driverReadRequestCount = new AtomicLong();
+        private volatile boolean driverReadsObserved;
+        private long validSampleCount;
+        private volatile boolean cadenceIncomplete;
+        private AcquisitionDiagnostics.StartBinding start;
+        private Sample first;
+        private Sample latest;
+        private long lastCoreAt;
+        private Recovery latestRecovery;
+        private ClockIssue clockIssue;
+        private Long rejectedSampleAt;
+        private Long clockIssueAt;
         private long lastEventAt;
         private long protocolReadyAt;
 
-        private Window(long generation) {
+        private Window(long generation, String protocolType) {
             this.generation = generation;
+            this.protocolType = protocolType;
         }
     }
 
@@ -386,13 +652,18 @@ public class AcquisitionRuntimeTracker {
         private final String pointCode;
         private final String address;
         private final String dataType;
+        private boolean participating;
+        private long configuredMs;
+        private volatile PollingCadence cadence;
         private boolean polling;
         private boolean event;
         private long eventLeaseExpiresAt;
         private long lastAttemptAt;
         private long lastObservedAt;
         private long lastFailureAt;
-        private int consecutiveFailures;
+        private long failureNanos;
+        private Interruption interruption;
+        private volatile int consecutiveFailures;
         private String failureReason;
         private Integer qualityCode;
         private String configError;

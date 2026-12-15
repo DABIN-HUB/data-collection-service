@@ -37,6 +37,15 @@ public class ProtocolSchemaService {
         return canonical == null ? Optional.empty() : Optional.ofNullable(schemas.get(canonical));
     }
 
+    /** 按注册表重新解析主协议或别名，不信任客户端填报的能力状态。 */
+    public ProtocolAddressPlanning.Result planPointAddresses(String protocol, ProtocolAddressPlanning.Request input) {
+        ProtocolDescriptor descriptor = protocolDescriptorRegistry.resolve(protocol);
+        if (descriptor == null) {
+            throw new IllegalArgumentException("未注册的协议，无法规划地址");
+        }
+        return ProtocolAddressPlanning.preview(descriptor, input);
+    }
+
     public List<ProtocolFieldConfig> getConnectionFields(String protocol) {
         return getSchema(protocol)
                 .map(ProtocolSchema::getConnectionFields)
@@ -78,6 +87,6 @@ public class ProtocolSchemaService {
         if (protocol == null) {
             return "";
         }
-        return protocol.trim().toUpperCase().replace("-", "_");
+        return ProtocolDescriptorRegistry.normalizeCode(protocol);
     }
 }

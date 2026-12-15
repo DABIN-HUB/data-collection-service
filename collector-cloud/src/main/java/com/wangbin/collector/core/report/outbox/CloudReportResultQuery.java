@@ -17,4 +17,10 @@ public interface CloudReportResultQuery {
      * @return 历史页和完整性状态
      */
     CloudReportResultPage query(String deviceId, long startTs, long endTs, int page, int limit);
+
+    /** 一次读取左闭右开窗口的真实终态，不使用当前页或累计计数代替集合。 */
+    default CloudReportResultPage reconciliation(String deviceId, String gateway, String cloud,
+                                                long startTs, long endTs) {
+        return CloudReportResultPage.unavailable();
+    }
 }

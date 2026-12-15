@@ -15,7 +15,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.util.AntPathMatcher;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -49,7 +48,10 @@ import javax.crypto.spec.SecretKeySpec;
 @Slf4j
 public class AuthFilter extends OncePerRequestFilter {
 
-    public static final String ATTR_PRINCIPAL = AuthFilter.class.getName() + ".principal";
+    /** 仅由过滤器写入的已认证主体，供 MVC 注入和审计复用。 */
+    public static final String ATTR_PRINCIPAL = "com.wangbin.collector.api.filter.AuthFilter.principal";
+    /** 受控主体标识上限，不包含主体类型前缀。 */
+    private static final int MAX_SUBJECT_LENGTH = 128;
     private static final String FORWARDED_FOR_HEADER = "X-Forwarded-For";
     private static final String REAL_IP_HEADER = "X-Real-IP";
     private static final String NONCE_KEY_PREFIX = "collector:auth:nonce:";
@@ -61,7 +63,12 @@ public class AuthFilter extends OncePerRequestFilter {
     private final StringRedisTemplate stringRedisTemplate;
     private final MeterRegistry meterRegistry;
     private final ApiErrorWriter errorWriter;
-    private final AntPathMatcher matcher = new AntPathMatcher();
+    private java.util.function.Consumer<HttpServletRequest> denialAudit;
+
+    /** 注册在请求链启用之前；拒绝回调只允许读取已确认的主体。 */
+    public void onDenied(java.util.function.Consumer<HttpServletRequest> audit) {
+        this.denialAudit = java.util.Objects.requireNonNull(audit);
+    }
     private final ConcurrentMap<String, Long> localNonces = new ConcurrentHashMap<>();
 
     /**
@@ -124,7 +131,7 @@ public class AuthFilter extends OncePerRequestFilter {
             return true;
         }
         String path = resolveApplicationPath(request);
-        return matches(path, properties.getPermitAllPaths());
+        return AuthPathPolicy.matches(path, properties.getPermitAllPaths());
     }
 
     /**
@@ -141,20 +148,22 @@ public class AuthFilter extends OncePerRequestFilter {
         AuthDecision decision = authorize(securedRequest);
         recordAuthentication(decision);
         if (!decision.isAllowed()) {
+            if (denialAudit != null) denialAudit.accept(securedRequest);
             log.debug("认证失败，拒绝原因={}", decision.getMessage());
             errorWriter.write(request, response, HttpServletResponse.SC_UNAUTHORIZED,
                     "AUTH_REQUIRED", "认证失败", null);
             return;
         }
-        AuthScope requiredScope = resolveRequiredScope(securedRequest);
-        if (requiredScope != null && (decision.getPrincipal() == null
-                || !decision.getPrincipal().getScopes().contains(requiredScope))) {
-            errorWriter.write(request, response, HttpServletResponse.SC_FORBIDDEN,
-                    "PERMISSION_DENIED", "权限不足", Map.of("requiredScope", requiredScope.name()));
-            return;
-        }
-        if (decision.getPrincipal() != null) {
-            securedRequest.setAttribute(ATTR_PRINCIPAL, decision.getPrincipal());
+        AuthPrincipal principal = decision.getPrincipal();
+        securedRequest.setAttribute(ATTR_PRINCIPAL, principal);
+        for (AuthScope required : AuthPathPolicy.required(properties, securedRequest.getMethod(),
+                resolveApplicationPath(securedRequest))) {
+            if (!principal.getScopes().contains(required)) {
+                if (denialAudit != null) denialAudit.accept(securedRequest);
+                errorWriter.write(request, response, HttpServletResponse.SC_FORBIDDEN,
+                        "PERMISSION_DENIED", "权限不足", new AuthPathPolicy.MissingScope(required));
+                return;
+            }
         }
         filterChain.doFilter(securedRequest, response);
     }
@@ -211,8 +220,8 @@ public class AuthFilter extends OncePerRequestFilter {
         }
         if (properties.isAllowIpAuthentication()
                 && ipAllowed(resolveClientIp(request), properties.getIpAllowList())) {
-            return AuthDecision.allow(AuthPrincipal.ops(
-                    "ip-allowlist", "global", Set.copyOf(properties.getDefaultOpsScopes())));
+            return AuthDecision.allow(new AuthPrincipal("IP", "ip-allowlist", "global",
+                    Set.copyOf(AuthProperties.implicitScopes(properties.getDefaultOpsScopes()))));
         }
         return AuthDecision.deny("missing credential");
     }
@@ -226,7 +235,7 @@ public class AuthFilter extends OncePerRequestFilter {
             return AuthDecision.deny("ops tokens not configured");
         }
         String label = opsTokens.get(token);
-        if (!StringUtils.hasText(label)) {
+        if (!validSubject(label)) {
             return AuthDecision.deny("invalid ops token");
         }
         String ip = resolveClientIp(request);
@@ -239,7 +248,7 @@ public class AuthFilter extends OncePerRequestFilter {
      */
     private AuthDecision authorizeService(HttpServletRequest request, String serviceId) {
         AuthProperties.ServiceClient client = properties.getServiceClients().get(serviceId);
-        if (client == null || !client.isEnabled()) {
+        if (client == null || !client.isEnabled() || !validSubject(serviceId)) {
             return AuthDecision.deny("service client disabled or not found");
         }
         String clientIp = resolveClientIp(request);
@@ -248,11 +257,11 @@ public class AuthFilter extends OncePerRequestFilter {
         if (!StringUtils.hasText(signatureHeader)) {
             if (client.isAllowIpFallback() && ipTrusted) {
                 return AuthDecision.allow(AuthPrincipal.service(
-                        serviceId, clientIp, "ip-fallback", Set.copyOf(client.getScopes())));
+                        serviceId, clientIp, Set.copyOf(AuthProperties.implicitScopes(client.getScopes()))));
             }
             if (!client.isRequireSignature()) {
                 return AuthDecision.allow(AuthPrincipal.service(
-                        serviceId, clientIp, "header-only", Set.copyOf(client.getScopes())));
+                        serviceId, clientIp, Set.copyOf(AuthProperties.implicitScopes(client.getScopes()))));
             }
             return AuthDecision.deny("signature required");
         }
@@ -289,55 +298,30 @@ public class AuthFilter extends OncePerRequestFilter {
             if (client.isAllowIpFallback() && ipTrusted) {
                 log.warn("服务签名校验失败，但来源 IP 已受信任，降级放行，服务={}，来源IP={}", serviceId, clientIp);
                 return AuthDecision.allow(AuthPrincipal.service(
-                        serviceId, clientIp, "ip-fallback", Set.copyOf(client.getScopes())));
+                        serviceId, clientIp, Set.copyOf(AuthProperties.implicitScopes(client.getScopes()))));
             }
             return AuthDecision.deny("signature mismatch");
         }
         if (!registerNonce(serviceId, nonce, skewSeconds)) {
             return AuthDecision.deny("request replayed");
         }
-        return AuthDecision.allow(AuthPrincipal.service(
-                serviceId,
-                clientIp,
-                StringUtils.hasText(keyVersion) ? keyVersion : "default",
-                Set.copyOf(client.getScopes())));
+        return AuthDecision.allow(AuthPrincipal.service(serviceId, clientIp, Set.copyOf(client.getScopes())));
     }
 
-    /**
-     * 解析或转换业务数据。
-     */
-    private AuthScope resolveRequiredScope(HttpServletRequest request) {
-        String path = resolveApplicationPath(request);
-        String method = request.getMethod().toUpperCase(Locale.ROOT);
-        for (AuthProperties.AccessRule rule : properties.getAccessRules()) {
-            boolean methodMatches = CollectionUtils.isEmpty(rule.getMethods())
-                    || rule.getMethods().stream().anyMatch(method::equalsIgnoreCase);
-            if (methodMatches && matches(path, rule.getPaths())) {
-                return rule.getRequiredScope();
-            }
-        }
-        return properties.getDefaultRequiredScope();
+    /** 仅受控标识可以进入审计；禁止把令牌本身或日志控制字符当作主体。 */
+    private boolean validSubject(String id) {
+        return StringUtils.hasText(id) && id.length() <= MAX_SUBJECT_LENGTH && id.equals(id.strip())
+                && id.chars().noneMatch(Character::isISOControl) && !properties.getOpsTokens().containsKey(id);
     }
 
-    /**
-     * 执行当前业务逻辑。
-     */
-    private boolean matches(String path, List<String> patterns) {
-        if (CollectionUtils.isEmpty(patterns)) {
-            return false;
-        }
-        for (String pattern : patterns) {
-            if (StringUtils.hasText(pattern) && matcher.match(pattern, path)) {
-                return true;
-            }
-        }
-        return false;
+    /** 只认本次过滤器写入的身份，未认证返回空，不从请求参数推断操作者。 */
+    public static AuthPrincipal currentPrincipal(HttpServletRequest request) {
+        Object value = request.getAttribute(ATTR_PRINCIPAL);
+        return value instanceof AuthPrincipal principal ? principal : null;
     }
 
-    /**
-     * 解析或转换业务数据。
-     */
-    private String resolveApplicationPath(HttpServletRequest request) {
+    /** 移除部署上下文，路径规则不含上下文前缀。 */
+    static String resolveApplicationPath(HttpServletRequest request) {
         String path = request.getRequestURI();
         String contextPath = request.getContextPath();
         if (StringUtils.hasText(contextPath) && path.startsWith(contextPath)) {
@@ -651,11 +635,13 @@ public class AuthFilter extends OncePerRequestFilter {
         /**
          * 执行当前业务逻辑。
          */
-        static AuthPrincipal service(String serviceId,
-                                     String source,
-                                     String credential,
-                                     Set<AuthScope> scopes) {
-            return new AuthPrincipal("SERVICE", serviceId + ":" + credential, source, scopes);
+        static AuthPrincipal service(String serviceId, String source, Set<AuthScope> scopes) {
+            return new AuthPrincipal("SERVICE", serviceId, source, scopes);
+        }
+
+        /** 稳定的非凭据标识，轮换密钥不改变服务主体。 */
+        public String getActorId() {
+            return type + ":" + id;
         }
     }
 }

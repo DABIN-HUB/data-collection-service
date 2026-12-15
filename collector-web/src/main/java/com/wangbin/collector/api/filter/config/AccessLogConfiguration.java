@@ -21,8 +21,9 @@ public class AccessLogConfiguration {
      */
     @Bean
     @ConditionalOnProperty(prefix = "logging.access", name = "enabled", havingValue = "true", matchIfMissing = true)
-    public FilterRegistrationBean<LogFilter> accessLogFilter(AccessLogProperties properties) {
-        FilterRegistrationBean<LogFilter> registration = new FilterRegistrationBean<>(new LogFilter(properties));
+    public FilterRegistrationBean<LogFilter> accessLogFilter(AccessLogProperties properties, AuthProperties auth) {
+        FilterRegistrationBean<LogFilter> registration = new FilterRegistrationBean<>(
+                new LogFilter(properties, auth.getTokenHeader()));
         registration.setOrder(ACCESS_LOG_FILTER_ORDER);
         registration.setName("accessLogFilter");
         registration.addUrlPatterns("/*");

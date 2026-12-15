@@ -57,7 +57,7 @@ const matches = computed(() => {
 
 function label(key: string) {
   const point = props.options.get(key);
-  return [point?.pointName, point?.pointCode || key].filter(Boolean).join(" · ");
+  return [...new Set([point?.pointName, point?.pointCode, key].filter(Boolean))].join(" · ");
 }
 
 function open() {

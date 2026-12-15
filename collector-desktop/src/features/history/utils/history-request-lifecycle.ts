@@ -83,14 +83,12 @@ export function buildHistoryDataQueryParams(context: HistoryQueryContext): {
 }
 
 export function buildHistoryRelatedAlarmQuery(context: HistoryQueryContext): {
-  pointCode: string;
   pointId: string;
   startTs?: number;
   endTs?: number;
   limit: number;
 } {
   return {
-    pointCode: context.pointRef,
     pointId: context.pointRef,
     startTs: context.startTs,
     endTs: context.endTs,
@@ -135,14 +133,20 @@ function isSameTextArray(left: string[], right: string[]): boolean {
 }
 
 function normalizeTimestamp(rawNumber?: number, rawText?: string): number | undefined {
-  if (Number.isFinite(rawNumber)) {
-    return Math.trunc(rawNumber as number);
+  if (rawNumber !== undefined) {
+    return Number.isSafeInteger(rawNumber) && Number.isFinite(new Date(rawNumber).getTime()) ? rawNumber : undefined;
   }
   if (!rawText) {
     return undefined;
   }
-  const timestamp = new Date(rawText).getTime();
-  return Number.isFinite(timestamp) ? timestamp : undefined;
+  const local = new Date(rawText);
+  if (!Number.isFinite(local.getTime())) return undefined;
+  // datetime-local 中不存在的本地时刻会被 Date 自动进位，不能静默改查另一个时间窗。
+  const parts = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?$/u.exec(rawText);
+  if (parts && (local.getFullYear() !== Number(parts[1]) || local.getMonth() + 1 !== Number(parts[2])
+    || local.getDate() !== Number(parts[3]) || local.getHours() !== Number(parts[4])
+    || local.getMinutes() !== Number(parts[5]) || local.getSeconds() !== Number(parts[6] ?? 0))) return undefined;
+  return local.getTime();
 }
 
 function normalizeInteger(value: unknown): number {

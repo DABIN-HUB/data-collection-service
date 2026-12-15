@@ -113,7 +113,8 @@ public class RuntimeStateCoordinator {
                 if (included && outcome == PointAcquisitionSnapshot.Outcome.FAILED) failed++;
                 if (included && outcome == PointAcquisitionSnapshot.Outcome.STALE) stale++;
                 points.put(point.getPointId(), new PointAcquisitionSnapshot(point.getPointId(), mode, outcome,
-                        fact == null ? null : fact.qualityCode(), attemptedAt, valueAt, failureAt,
+                        fact == null ? null : fact.qualityCode(), attemptedAt, valueAt,
+                        noFirstValue && !latestFailed ? pointDeadlineAt : failureAt,
                         fact == null ? 0 : fact.consecutiveFailures(),
                         latestFailed ? fact.failureReason() : noFirstValue ? "NO_VALUE" : null,
                         fact == null ? null : fact.errorMessage(), outdated || latestFailed, included));
@@ -188,7 +189,7 @@ public class RuntimeStateCoordinator {
                 acquisition, runtime.generation(), firstValueAt, polling ? firstValueDeadlineAt : 0L,
                 lastValueAt, facts.lastEventAt(),
                 configured == null ? 0 : configured.size(), observed, failed, stale,
-                Map.copyOf(points), now);
+                Map.copyOf(points), now, facts.evidence());
     }
 
     /** 当前配置中的所有设备均可查询，包括尚未启动的设备。 */

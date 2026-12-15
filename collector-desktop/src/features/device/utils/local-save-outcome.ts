@@ -1,6 +1,8 @@
 import { classifyConfigCommitResponse } from "@/api/config.api";
 import { ApiRequestError } from "@/api/http";
 import type { LocalDeviceConfigResponse } from "@/types/config";
+import type { StartOperation } from "@/types/device";
+import { ownsStart, sameFirst, startIdentity } from "./start-evidence";
 import { resolveEditorDeviceId } from "./local-device-editor-utils";
 import { extractLocalDeviceBundle, type LocalDeviceBundle } from "./local-device-utils";
 
@@ -16,6 +18,7 @@ export interface LocalSaveOutcome {
   startStatus: StartStatus;
   startError?: string;
   firstSampleAt?: number;
+  startOperation?: Readonly<StartOperation>;
 }
 
 export type LocalSaveReview = "unknown" | "reconciled" | "recovery" | "conflict";
@@ -47,17 +50,14 @@ function startStatusOf(result: LocalDeviceConfigResponse, requested: boolean): S
   }
 }
 
-// 只认本次受理后产生的同设备、同配置、新代次样本；时间线不可信时宁可等待。
-function verifiedSample(result: LocalDeviceConfigResponse, target: LocalSaveTarget): number | undefined {
+// 保存回执只是当时的快照；窗口尚未提交时继续只读跟踪，不比较浏览器墙钟或上个进程的代次。
+function verifiedSample(result: LocalDeviceConfigResponse, request?: StartOperation): number | undefined {
   const runtime = result.runtime;
-  if (!runtime || runtime.deviceId !== target.deviceId || runtime.configVersion !== result.configVersion
-    || runtime.ready !== true || runtime.running !== true || runtime.phase !== "ONLINE") return;
-  const { startedAt, generation, firstSampleAt, generatedAt } = runtime;
-  if (!validRevision(generation) || generation === 0 || !validRevision(startedAt)
-    || !validRevision(firstSampleAt) || !validRevision(generatedAt)) return;
-  if (target.previousGeneration !== undefined && (!validRevision(target.previousGeneration) || generation <= target.previousGeneration)) return;
-  if (startedAt < target.submittedAt || firstSampleAt < startedAt || firstSampleAt > generatedAt || generatedAt > Date.now()) return;
-  return firstSampleAt;
+  if (!request || !runtime || runtime.ready !== true || runtime.phase !== "ONLINE"
+    || !validRevision(result.configVersion) || !validRevision(result.persistedRevision)
+    || !ownsStart(request, runtime, result.configVersion, result.persistedRevision)
+    || !sameFirst(runtime, runtime.acquisitionEvidence)) return;
+  return runtime.acquisitionEvidence?.first?.sampleAt;
 }
 
 export function resolveLocalSave(result: LocalDeviceConfigResponse, target: LocalSaveTarget): LocalSaveOutcome | LocalSaveReview {
@@ -67,10 +67,11 @@ export function resolveLocalSave(result: LocalDeviceConfigResponse, target: Loca
     || result.reconciled === false || result.deviceIds !== undefined || !validRevision(result.configVersion)
     || !validRevision(result.persistedRevision) || (target.baseRevision !== undefined && result.persistedRevision < target.baseRevision)) return "unknown";
   const startStatus = startStatusOf(result, target.startRequested);
+  const startOperation = startStatus === "ACCEPTED" ? startIdentity(target.deviceId, result.startOperation) : undefined;
   return {
     kind: "saved", deviceId: target.deviceId, configVersion: result.configVersion, persistedRevision: result.persistedRevision,
     changed: result.changed, startStatus,
-    firstSampleAt: startStatus === "ACCEPTED" ? verifiedSample(result, target) : undefined,
+    startOperation, firstSampleAt: verifiedSample(result, startOperation),
     // 仅映射服务端已知原因，禁止回显底层异常、地址或凭据。
     startError: startStatus !== "FAILED" ? undefined : result.startError === "启动未被接受，请检查设备运行状态"
       ? "启动未被接受，请检查设备运行状态。" : "启动失败，请核对通信参数和本机日志。"

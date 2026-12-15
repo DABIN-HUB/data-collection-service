@@ -6,7 +6,6 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wangbin.collector.common.constant.MessageConstant;
-import com.wangbin.collector.common.domain.entity.DataPoint;
 import com.wangbin.collector.common.domain.cloud.CloudDeviceIdentity;
 import com.wangbin.collector.core.cloud.ota.CloudOtaService;
 import com.wangbin.collector.core.cloud.protocol.CloudProtocolAdapter;
@@ -16,11 +15,10 @@ import com.wangbin.collector.core.cloud.protocol.alink.codec.AlinkMessageEnvelop
 import com.wangbin.collector.core.cloud.protocol.alink.codec.AlinkPayloadDecoder;
 import com.wangbin.collector.core.cloud.service.CloudDeviceIdentityService;
 import com.wangbin.collector.core.cloud.topology.CloudTopologyService;
-import com.wangbin.collector.core.collector.manager.CollectionManager;
-import com.wangbin.collector.core.config.manager.ConfigManager;
 import com.wangbin.collector.core.config.manager.ConfigSyncService;
-import com.wangbin.collector.core.report.config.ReportProperties;
-import com.wangbin.collector.core.report.shadow.ShadowManager;
+import com.wangbin.collector.core.config.persistence.OperationJournal;
+import com.wangbin.collector.core.config.persistence.SqliteConfigService;
+import org.springframework.beans.factory.ObjectProvider;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
@@ -31,8 +29,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 
 /**
  * 处理统一 MQTT 上报连接收到的平台下行消息。
@@ -52,12 +50,9 @@ public class MqttDownlinkService {
             "productKey", "timestamp", "shadowVersion", "expectedVersion", "source"
     );
 
+    private final ObjectProvider<SqliteConfigService> controlAudit;
     private final ObjectMapper objectMapper;
-    private final ConfigManager configManager;
     private final ConfigSyncService configSyncService;
-    private final ReportProperties reportProperties;
-    private final CollectionManager collectionManager;
-    private final ShadowManager shadowManager;
     private final CloudDeviceIdentityService cloudDeviceIdentityService;
     @Nullable
     private final AlinkPayloadDecoder alinkPayloadDecoder;
@@ -72,22 +67,16 @@ public class MqttDownlinkService {
      * 创建 MQTT 下行服务。
      */
     public MqttDownlinkService(ObjectMapper objectMapper,
-                               ConfigManager configManager,
+                               ObjectProvider<SqliteConfigService> controlAudit,
                                ConfigSyncService configSyncService,
-                               ReportProperties reportProperties,
-                               CollectionManager collectionManager,
-                               ShadowManager shadowManager,
                                CloudDeviceIdentityService cloudDeviceIdentityService,
                                @Nullable AlinkPayloadDecoder alinkPayloadDecoder,
                                @Nullable CloudTopologyService cloudTopologyService,
                                @Nullable CloudOtaService cloudOtaService,
                                @Nullable CloudProtocolAdapterRegistry cloudProtocolAdapters) {
+        this.controlAudit = controlAudit;
         this.objectMapper = objectMapper;
-        this.configManager = configManager;
         this.configSyncService = configSyncService;
-        this.reportProperties = reportProperties;
-        this.collectionManager = collectionManager;
-        this.shadowManager = shadowManager;
         this.cloudDeviceIdentityService = cloudDeviceIdentityService;
         this.alinkPayloadDecoder = alinkPayloadDecoder;
         this.cloudTopologyService = cloudTopologyService;
@@ -124,12 +113,16 @@ public class MqttDownlinkService {
         String messageId = envelope != null && StringUtils.hasText(envelope.id())
                 ? envelope.id()
                 : resolveMessageId(root);
+        // 报文声明不能把控制主题改派到其他具有副作用的入口。
+        String topicMethod = topic == null || topic.endsWith("_reply") ? null : resolveMethod(null, topic);
+        if (controlMethod(topicMethod)) return denyControl(messageId, topicMethod);
         if (!StringUtils.hasText(method)) {
             return MqttDownlinkResult.of(messageId, null, null, 400, "missing method", Map.of("topic", topic));
         }
         return switch (method) {
-            case MessageConstant.MESSAGE_TYPE_PROPERTY_SET -> handlePropertySet(topic, root, messageId, method);
-            case MessageConstant.MESSAGE_TYPE_SERVICE_INVOKE -> handleServiceInvoke(topic, root, messageId, method);
+            // 云消息没有当前运维主体和一次性确认；在写影子或调用设备前拒绝，不接受报文自报授权。
+            case MessageConstant.MESSAGE_TYPE_PROPERTY_SET, MessageConstant.MESSAGE_TYPE_SERVICE_INVOKE ->
+                    denyControl(messageId, method);
             case MessageConstant.MESSAGE_TYPE_CONFIG_PUSH -> handleConfigPush(topic, root, messageId, method);
             case MessageConstant.MESSAGE_TYPE_OTA_UPGRADE -> handleOtaUpgrade(topic, root, messageId, method);
             case MessageConstant.MESSAGE_TYPE_TOPO_CHANGE -> handleTopology(topic, root, messageId, method);
@@ -140,97 +133,25 @@ public class MqttDownlinkService {
         };
     }
 
-    /**
-     * 处理当前业务流程。
-     */
-    private MqttDownlinkResult handlePropertySet(String topic, JsonNode root, String messageId, String method) {
-        String deviceId = resolveDeviceId(root, topic);
-        if (!StringUtils.hasText(deviceId)) {
-            return MqttDownlinkResult.of(messageId, method, null, 400,
-                    "missing cloudTarget mapping", Map.of("topic", topic));
-        }
-
-        Map<String, Object> desired = extractBusinessParams(root);
-        if (desired.isEmpty()) {
-            return MqttDownlinkResult.of(messageId, method, deviceId, 400, "empty params", Map.of());
-        }
-
-        Long expectedVersion = resolveExpectedVersion(root);
-        try {
-            shadowManager.updateDesired(deviceId, desired, "mqtt", expectedVersion);
-        } catch (IllegalStateException e) {
-            return MqttDownlinkResult.of(messageId, method, deviceId, 409, e.getMessage(), Map.of());
-        }
-
-        WritePlan plan = buildWritePlan(deviceId, desired);
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("desired", desired);
-        data.put("fields", plan.fieldResults);
-
-        if (!plan.pointsToWrite.isEmpty()) {
-            try {
-                Map<String, Boolean> writeResults = collectionManager.writePoints(deviceId, plan.pointsToWrite);
-                applyWriteResults(plan, writeResults);
-            } catch (Exception e) {
-                plan.fieldResults.forEach((field, fieldResult) -> {
-                    if (Boolean.TRUE.equals(fieldResult.get("mapped"))) {
-                        fieldResult.put(CommonMapKeys.SUCCESS, false);
-                        fieldResult.put(CommonMapKeys.ERROR, e.getMessage());
-                    }
-                });
-            }
-        }
-
-        data.put("fields", plan.fieldResults);
-        int code = plan.responseCode();
-        String message = code == 0 ? "success" : code == 207 ? "partial success" : "write failed";
-        return MqttDownlinkResult.of(messageId, method, deviceId, code, message, data);
+    private boolean controlMethod(String method) {
+        return MessageConstant.MESSAGE_TYPE_PROPERTY_SET.equals(method)
+                || MessageConstant.MESSAGE_TYPE_SERVICE_INVOKE.equals(method);
     }
 
-    /**
-     * 处理当前业务流程。
-     */
-    private MqttDownlinkResult handleServiceInvoke(String topic, JsonNode root, String messageId, String method) {
-        String deviceId = resolveDeviceId(root, topic);
-        if (!StringUtils.hasText(deviceId)) {
-            return MqttDownlinkResult.of(messageId, method, null, 400,
-                    "missing cloudTarget mapping", Map.of("topic", topic));
-        }
-
-        Map<String, Object> params = extractBusinessParams(root);
-        String directCommand = firstText(root, "command");
-        if (!StringUtils.hasText(directCommand)) {
-            directCommand = firstString(params, "command");
-        }
-
-        String requestedCommand = directCommand;
-        String command = directCommand;
-        if (!StringUtils.hasText(command)) {
-            requestedCommand = firstText(root, "service", "identifier", "serviceId");
-            if (!StringUtils.hasText(requestedCommand)) {
-                requestedCommand = firstString(params, "service", "identifier", "serviceId");
-            }
-            command = resolveServiceCommand(requestedCommand);
-        }
-        if (!StringUtils.hasText(command)) {
-            return MqttDownlinkResult.of(messageId, method, deviceId, 400, "missing command", Map.of("params", params));
-        }
-
+    /** 不信任下行报文中的操作者、设备或关联号。审计不可用也必须拒绝控制。 */
+    private MqttDownlinkResult denyControl(String messageId, String method) {
+        String action = MessageConstant.MESSAGE_TYPE_PROPERTY_SET.equals(method)
+                ? "MQTT.PROPERTY_SET" : "MQTT.SERVICE_INVOKE";
         try {
-            Object result = collectionManager.executeCommand(deviceId, command, params);
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put(CommonMapKeys.COMMAND, command);
-            if (StringUtils.hasText(requestedCommand) && !Objects.equals(requestedCommand, command)) {
-                data.put("requestedCommand", requestedCommand);
-                data.put("mappingApplied", true);
-            }
-            data.put("result", result);
-            return MqttDownlinkResult.success(messageId, method, deviceId, data);
-        } catch (Exception e) {
-            return MqttDownlinkResult.of(messageId, method, deviceId, 500,
-                    e.getMessage(), Map.of("command", command));
+            OperationJournal.Identity identity = new OperationJournal.Identity(UUID.randomUUID().toString(),
+                    "UNAUTHENTICATED", "MQTT");
+            controlAudit.getObject().recordOperation(identity, null, action, OperationJournal.Result.REJECTED);
+        } catch (RuntimeException unavailable) {
+            log.warn("已拒绝未授权 MQTT 控制，审计未确认：{}", action);
         }
+        return MqttDownlinkResult.of(messageId, method, null, 403, "设备控制需要本地授权和操作确认", Map.of());
     }
+
     /**
      * 处理当前业务流程。
      */
@@ -310,8 +231,7 @@ public class MqttDownlinkService {
                 CloudProtocolAdapter adapter = cloudProtocolAdapters.resolve(cloudProvider);
                 return adapter.decode(topic, payload);
             } catch (Exception e) {
-                log.debug("云协议适配器解码失败，回退到兼容解析 provider={} 主题={} err={}",
-                        cloudProvider, topic, e.getMessage());
+                log.debug("云协议适配器解码失败，回退到兼容解析，异常类别={}", e.getClass().getSimpleName());
             }
         }
         if (alinkPayloadDecoder == null) {
@@ -327,7 +247,7 @@ public class MqttDownlinkService {
                     envelope.payload(),
                     envelope.params());
         } catch (Exception e) {
-            log.debug("Alink 解码失败，回退到兼容解析 主题={} err={}", topic, e.getMessage());
+            log.debug("Alink 解码失败，回退到兼容解析，异常类别={}", e.getClass().getSimpleName());
             return null;
         }
     }
@@ -383,33 +303,6 @@ public class MqttDownlinkService {
     /**
      * 解析或转换业务数据。
      */
-    private String resolveServiceCommand(String requestedCommand) {
-        if (!StringUtils.hasText(requestedCommand)) {
-            return null;
-        }
-        Map<String, String> mappings = reportProperties.getMqtt().getServiceCommandMappings();
-        if (mappings == null || mappings.isEmpty()) {
-            return requestedCommand;
-        }
-
-        String direct = mappings.get(requestedCommand);
-        if (StringUtils.hasText(direct)) {
-            return direct;
-        }
-
-        String normalizedRequested = normalize(requestedCommand).replace('-', '_');
-        for (Map.Entry<String, String> entry : mappings.entrySet()) {
-            if (normalizedRequested.equals(normalize(entry.getKey()).replace('-', '_'))
-                    && StringUtils.hasText(entry.getValue())) {
-                return entry.getValue();
-            }
-        }
-        return requestedCommand;
-    }
-
-    /**
-     * 解析或转换业务数据。
-     */
     private String resolveConfigPushType(JsonNode root, Map<String, Object> params, String deviceId) {
         String configType = firstText(root, "configType", "type", "scope", "syncType");
         if (!StringUtils.hasText(configType)) {
@@ -431,96 +324,6 @@ public class MqttDownlinkService {
             case "full", "global", "full_sync", "global_sync" -> "all";
             default -> normalized;
         };
-    }
-
-    /**
-     * 创建并返回业务对象。
-     */
-    private WritePlan buildWritePlan(String deviceId, Map<String, Object> values) {
-        WritePlan plan = new WritePlan();
-        List<DataPoint> points = configManager.getDataPoints(deviceId);
-        for (Map.Entry<String, Object> entry : values.entrySet()) {
-            String field = entry.getKey();
-            Map<String, Object> fieldResult = new LinkedHashMap<>();
-            plan.fieldResults.put(field, fieldResult);
-
-            DataPoint point = resolvePoint(points, field);
-            if (point == null) {
-                fieldResult.put("mapped", false);
-                fieldResult.put(CommonMapKeys.SUCCESS, false);
-                fieldResult.put(CommonMapKeys.ERROR, "point not found");
-                continue;
-            }
-
-            fieldResult.put("mapped", true);
-            fieldResult.put(CommonMapKeys.POINT_ID, point.getPointId());
-            fieldResult.put(CommonMapKeys.POINT_CODE, point.getPointCode());
-            if (!point.isWritable()) {
-                fieldResult.put(CommonMapKeys.SUCCESS, false);
-                fieldResult.put(CommonMapKeys.ERROR, "point is not writable");
-                continue;
-            }
-
-            plan.pointsToWrite.put(point, entry.getValue());
-            fieldResult.put(CommonMapKeys.SUCCESS, false);
-            fieldResult.put(CommonMapKeys.ERROR, "pending");
-        }
-        return plan;
-    }
-
-    /**
-     * 处理当前业务流程。
-     */
-    private void applyWriteResults(WritePlan plan, Map<String, Boolean> writeResults) {
-        for (Map.Entry<DataPoint, Object> entry : plan.pointsToWrite.entrySet()) {
-            DataPoint point = entry.getKey();
-            String field = plan.resolveField(point);
-            Map<String, Object> fieldResult = plan.fieldResults.get(field);
-            if (fieldResult == null) {
-                continue;
-            }
-            Boolean success = resolveWriteSuccess(writeResults, point);
-            fieldResult.put(CommonMapKeys.SUCCESS, Boolean.TRUE.equals(success));
-            if (Boolean.TRUE.equals(success)) {
-                fieldResult.remove(CommonMapKeys.ERROR);
-            } else {
-                fieldResult.put(CommonMapKeys.ERROR, "protocol write returned false");
-            }
-        }
-    }
-
-    /**
-     * 解析或转换业务数据。
-     */
-    private Boolean resolveWriteSuccess(Map<String, Boolean> writeResults, DataPoint point) {
-        if (writeResults == null || writeResults.isEmpty() || point == null) {
-            return false;
-        }
-        return Optional.ofNullable(writeResults.get(point.getPointId()))
-                .or(() -> Optional.ofNullable(writeResults.get(point.getPointCode())))
-                .or(() -> Optional.ofNullable(writeResults.get(point.getReportField())))
-                .orElse(false);
-    }
-
-    /**
-     * 解析或转换业务数据。
-     */
-    private DataPoint resolvePoint(List<DataPoint> points, String field) {
-        if (points == null || points.isEmpty() || !StringUtils.hasText(field)) {
-            return null;
-        }
-        String normalized = normalize(field);
-        return points.stream()
-                .filter(point -> matches(point, normalized))
-                .findFirst()
-                .orElse(null);
-    }
-
-    /**
-     * 执行当前业务逻辑。
-     */
-    private boolean matches(DataPoint point, String normalizedField) {
-        return normalizedField.equals(normalize(point.getReportField()));
     }
 
     /**
@@ -612,27 +415,6 @@ public class MqttDownlinkService {
     /**
      * 解析或转换业务数据。
      */
-    private Long resolveExpectedVersion(JsonNode root) {
-        JsonNode node = root.get("shadowVersion");
-        if (node == null || node.isNull()) {
-            node = root.get("expectedVersion");
-        }
-        if (node == null || node.isNull()) {
-            return null;
-        }
-        if (node.isNumber()) {
-            return node.longValue();
-        }
-        try {
-            return Long.parseLong(node.asText());
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
-    /**
-     * 解析或转换业务数据。
-     */
     private Map<String, Object> extractBusinessParams(JsonNode root) {
         JsonNode params = root.get(MessageConstant.FIELD_PARAMS);
         if (params != null && params.isObject()) {
@@ -709,44 +491,6 @@ public class MqttDownlinkService {
         } catch (Exception e) {
             String fallback = "{\"code\":500,\"msg\":\"build response failed\"}";
             return fallback.getBytes(StandardCharsets.UTF_8);
-        }
-    }
-
-    /**
-     * 定义当前模块的业务组件。
-     */
-    private static class WritePlan {
-        private final Map<DataPoint, Object> pointsToWrite = new LinkedHashMap<>();
-        private final Map<String, Map<String, Object>> fieldResults = new LinkedHashMap<>();
-
-        /**
-         * 解析或转换业务数据。
-         */
-        private String resolveField(DataPoint point) {
-            for (Map.Entry<String, Map<String, Object>> entry : fieldResults.entrySet()) {
-                Object pointId = entry.getValue().get(CommonMapKeys.POINT_ID);
-                Object pointCode = entry.getValue().get(CommonMapKeys.POINT_CODE);
-                if (Objects.equals(point.getPointId(), pointId) || Objects.equals(point.getPointCode(), pointCode)) {
-                    return entry.getKey();
-                }
-            }
-            return point.getPointCode();
-        }
-
-        /**
-         * 执行当前业务逻辑。
-         */
-        private int responseCode() {
-            if (fieldResults.isEmpty()) {
-                return 400;
-            }
-            long success = fieldResults.values().stream()
-                    .filter(field -> Boolean.TRUE.equals(field.get(CommonMapKeys.SUCCESS)))
-                    .count();
-            if (success == fieldResults.size()) {
-                return 0;
-            }
-            return success > 0 ? 207 : 500;
         }
     }
 }

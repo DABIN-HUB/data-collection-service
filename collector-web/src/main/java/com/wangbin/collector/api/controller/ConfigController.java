@@ -17,6 +17,10 @@ import com.wangbin.collector.api.controller.dto.DeviceConnectionConfigResponse;
 import com.wangbin.collector.api.controller.dto.DeviceIdResponse;
 import com.wangbin.collector.api.controller.dto.DevicePointConfigResponse;
 import com.wangbin.collector.api.controller.dto.LocalDeviceConfigRequest;
+import com.wangbin.collector.api.filter.AuthFilter;
+import com.wangbin.collector.api.filter.config.AuthScope;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import com.wangbin.collector.api.controller.dto.LocalDeviceConfigResponse;
 import com.wangbin.collector.common.domain.entity.DataPoint;
 import com.wangbin.collector.common.domain.entity.DeviceConnection;
@@ -77,6 +81,7 @@ public class ConfigController {
     @PostMapping("/local/devices")
     public ApiResult<LocalDeviceConfigResponse> createLocalDevice(
             @Valid @RequestBody LocalDeviceConfigRequest request) {
+        if (!canStartAfterSave(request)) return ApiResult.error(403, "保存并启动需要独立的采集启停权限，未保存配置");
         return configConsoleApplicationService.createLocalDevice(request);
     }
 
@@ -90,7 +95,16 @@ public class ConfigController {
     @PutMapping("/local/device/{deviceId}")
     public ApiResult<LocalDeviceConfigResponse> updateLocalDevice(@PathVariable String deviceId,
                                                                     @Valid @RequestBody LocalDeviceConfigRequest request) {
+        if (!canStartAfterSave(request)) return ApiResult.error(403, "保存并启动需要独立的采集启停权限，未保存配置");
         return configConsoleApplicationService.updateLocalDevice(deviceId, request);
+    }
+
+    /** 开始写入前拦截组合操作，防止仅有配置权限的旧客户端借保存请求启动设备。 */
+    private boolean canStartAfterSave(LocalDeviceConfigRequest request) {
+        if (!request.isStartAfterSave()) return true;
+        if (!(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes)) return false;
+        var principal = AuthFilter.currentPrincipal(attributes.getRequest());
+        return principal != null && principal.getScopes().contains(AuthScope.DEVICE_CONTROL);
     }
 
     /**

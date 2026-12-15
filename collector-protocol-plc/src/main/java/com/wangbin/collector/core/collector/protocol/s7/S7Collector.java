@@ -224,6 +224,7 @@ public class S7Collector extends ConnectionBackedCollector {
      */
     @Override
     protected void doConnect() throws Exception {
+        bindDriverReadObservation();
         DeviceConnection desiredConfig = requireConnectionConfig();
         int configuredMaxFields = desiredConfig.getInt("maxFieldsPerRequest", 64);
         if (configuredMaxFields <= 0) {
@@ -566,11 +567,12 @@ public class S7Collector extends ConnectionBackedCollector {
             S7Address address = requireAddress(point);
             String fieldName = resolvePointTagName(point);
             session = requireConnection();
-            PlcReadResponse response = await(session.getClient()
+            var read = session.getClient()
                     .readRequestBuilder()
                     .addTagAddress(fieldName, address.getPlc4xAddress())
-                    .build()
-                    .execute(), session);
+                    .build();
+            recordDriverReadRequest();
+            PlcReadResponse response = await(read.execute(), session);
             recordResponseCode("read", point, address.getRawAddress(), response != null ? response.getResponseCode(fieldName) : null);
             ensureResponseOk(response, fieldName, "read");
             return extractValue(response, fieldName, point, address);
@@ -1549,11 +1551,12 @@ public class S7Collector extends ConnectionBackedCollector {
         long startedAt = System.nanoTime();
         batchRequestCount.incrementAndGet();
         try {
-            PlcReadResponse response = await(session.getClient()
+            var read = session.getClient()
                     .readRequestBuilder()
                     .addTagAddress(READ_PLAN_BLOCK_FIELD_NAME, readPlan.getBlockReadAddress())
-                    .build()
-                    .execute(), session);
+                    .build();
+            recordDriverReadRequest();
+            PlcReadResponse response = await(read.execute(), session);
             ensureResponseOk(response, READ_PLAN_BLOCK_FIELD_NAME, "read");
             PlcValue plcValue = response.getPlcValue(READ_PLAN_BLOCK_FIELD_NAME);
             return plcValue == null || plcValue.isNull() ? null : plcValue.getRaw();
@@ -1583,7 +1586,9 @@ public class S7Collector extends ConnectionBackedCollector {
                     builder.addTagAddress(resolvePointTagName(point), item.getAddress().getPlc4xAddress());
                 }
             }
-            return await(builder.build().execute(), session);
+            var read = builder.build();
+            recordDriverReadRequest();
+            return await(read.execute(), session);
         } catch (Exception ex) {
             if (isTimeout(ex)) batchTimeoutCount.incrementAndGet();
             if (isTransportFailure(ex)) {

@@ -3,36 +3,51 @@
     <summary>样本详情 · 原时间与单位</summary>
     <template v-if="open && current">
       <label>当前曲线
-        <select v-model="key">
+        <select v-model="key" @change="page = 1">
           <option v-for="item in series" :key="item.key" :value="item.key">{{ item.label }}</option>
         </select>
       </label>
       <div v-if="current.rows.length" class="sample-scroll" tabindex="0" role="region" aria-label="曲线样本明细">
         <table>
-          <thead><tr><th>时间</th><th>原始时间</th><th>值</th><th>单位</th></tr></thead>
+          <thead><tr><th>事件时间</th><th>时间依据</th><th>来源 / 采集时间</th><th>值</th><th>原单位</th><th>判定</th><th>语义依据</th><th>原始记录</th></tr></thead>
           <tbody>
-            <tr v-for="(row, index) in current.rows" :key="index">
-              <td>{{ formatHistoryTime(row) }}</td>
-              <td>{{ row.event_ts ?? row.eventTs ?? row.ts ?? row.timestamp ?? row.time ?? row.collectTime ?? row.createdAt ?? '—' }}</td>
-              <td>{{ historyDisplayValue(row) }}</td><td>{{ row.unit || current.unit || '未知' }}</td>
+            <tr v-for="(sample, index) in visibleSamples" :key="`${current.key}-${page}-${index}`">
+              <td>{{ timeLabel(sample.time) }}</td><td>{{ sample.timeSource }}</td>
+              <td><div>来源 {{ timeLabel(sample.sourceTime ?? null) }}</div><div>采集 {{ timeLabel(sample.collectTime ?? null) }}</div></td>
+              <td>{{ historyDisplayValue(sample.row) }}</td>
+              <td>{{ sample.unit || '未知' }}</td><td>{{ sampleVerdict(sample) }}</td>
+              <td>
+                <div>源实例 {{ sample.sourceIncarnation || '未知' }} · 采样修订 {{ sample.sourceRevision ?? '未知' }}</div>
+                <div>{{ sample.interval ? `生效段起始修订 ${sample.interval.revision}` : sample.isolation || '归属未确认' }}</div>
+              </td>
+              <td><details><summary>查看</summary><code>{{ JSON.stringify(sample.row) }}</code></details></td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-else>当前曲线暂无样本</p>
+      <p v-else>{{ current.coverage?.coverage === 'EMPTY' ? '查询成功，当前曲线暂无样本' : '未返回样本，覆盖证据不足' }}</p>
+      <el-pagination v-if="current.samples.length > pageSize" v-model:current-page="page" :page-size="pageSize"
+        :total="current.samples.length" :pager-count="5" layout="prev, pager, next" />
     </template>
   </details>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { formatHistoryTime, historyDisplayValue } from "../utils/history-data-utils";
+import { computed, ref, watch } from "vue";
+import { timeLabel, sampleVerdict, historyDisplayValue } from "../utils/history-data-utils";
 import type { HistoryTrendSeriesSummary } from "../utils/history-trend-utils";
 
 const props = defineProps<{ series: HistoryTrendSeriesSummary[] }>();
 const open = ref(false);
 const key = ref(props.series[0]?.key);
-const current = computed(() => props.series.find(item => item.key === key.value));
+const current = computed(() => props.series.find(item => item.key === key.value) ?? props.series[0]);
+const page = ref(1);
+const pageSize = 100;
+const visibleSamples = computed(() => current.value?.samples.slice((page.value - 1) * pageSize, page.value * pageSize));
+watch(() => props.series, () => {
+  key.value = current.value?.key;
+  page.value = 1;
+});
 
 function onToggle(event: Event) {
   open.value = (event.currentTarget as HTMLDetailsElement).open;

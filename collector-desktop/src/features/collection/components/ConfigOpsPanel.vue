@@ -6,11 +6,12 @@
         <div class="surface-card-head">
           <h3>配置导出</h3>
           <div class="inline-actions">
-            <button type="button" :disabled="exporting" @click="runExport">导出配置</button>
-            <button type="button" :disabled="!exportText" @click="downloadExport">下载 JSON</button>
+            <button type="button" :disabled="!transferAllowed || exporting || importing" @click="runExport('preview')">导出配置</button>
+            <button type="button" :disabled="!transferAllowed || !exportText || importing || exporting" @click="runExport('savePreview')">下载 JSON</button>
           </div>
         </div>
-        <pre class="json-view config-export-view" tabindex="0" aria-label="完整导出配置包，可滚动查看">{{ exportText || '点击“导出配置”后查看当前配置包。' }}</pre>
+        <p class="config-operation-note">仅导出设备、连接与点表。已知凭据字段会脱敏，仍含地址和标识；请核对自定义内容，不可替代一致备份。</p>
+        <pre class="json-view config-export-view" tabindex="0" aria-label="脱敏配置包，可滚动查看">{{ exportText || '点击“导出配置”后查看当前配置包。' }}</pre>
       </section>
     </details>
 
@@ -26,7 +27,7 @@
         <p id="config-import-help" class="config-operation-note">仅校验 JSON 格式和包数量，不验证设备配置或连接。</p>
         <div class="inline-actions">
           <button type="button" @click="validateImportJson">校验 JSON 格式</button>
-          <button type="button" class="wide config-risk-action" :disabled="importing" @click="runImport">提交导入</button>
+          <button type="button" class="wide config-risk-action" :disabled="!transferAllowed || importing || exporting" @click="runImport">提交导入</button>
         </div>
         <p id="config-validation-status" class="config-validation-status" :data-state="jsonValidationState" role="status">{{ jsonValidationText }}</p>
         <p v-if="importAttemptAt" class="config-operation-note">{{ importAttemptText }}</p>
@@ -71,12 +72,13 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 
-import { exportConfigs, getConfigSyncStatus, importConfigs, triggerFullConfigSync, triggerPartialConfigSync } from "@/api/config.api";
+import { getConfigSyncStatus, importConfigs, triggerFullConfigSync, triggerPartialConfigSync } from "@/api/config.api";
 import OperationSourceStatus from "@/components/ui/OperationSourceStatus.vue";
 import { CONFIG_SYNC_TYPES, normalizeSyncStatusItems } from "@/features/collection/utils/config-sync-utils";
-import { buildConfigExportFilename, buildConfigImportRequest, normalizeConfigExportText, parseConfigImportText } from "@/features/config/utils/config-transfer-utils";
+import { buildConfigImportRequest, parseConfigImportText } from "@/features/config/utils/config-transfer-utils";
+import { useConfigTransfer } from "@/features/config/utils/use-config-transfer";
 import type { ApiResult } from "@/types/api";
 import type { ConfigImportResult, ConfigSyncStatusResponse, DeviceIdResponse } from "@/types/config";
 import type { DeviceInfo } from "@/types/device";
@@ -91,7 +93,6 @@ const emit = defineEmits<{
   synced: [];
 }>();
 
-const exportText = ref("");
 const importText = ref("");
 const importResult = ref<ConfigImportResult | Record<string, unknown> | null>(null);
 const syncResult = ref<ApiResult<null> | DeviceIdResponse | Record<string, unknown> | null>(null);
@@ -100,7 +101,6 @@ const syncType = ref("device");
 const broadcast = Symbol("确认广播");
 const syncDeviceId = ref<string | typeof broadcast>("");
 const reloadAfterImport = ref(true);
-const exporting = ref(false);
 const importing = ref(false);
 const syncing = ref(false);
 const jsonValidationState = ref<"unchecked" | "valid" | "invalid">("unchecked");
@@ -130,7 +130,7 @@ const jsonValidationText = computed(() => jsonValidationState.value === "valid"
 const importAttemptText = computed(() => {
   const time = importAttemptAt.value ? new Date(importAttemptAt.value).toLocaleString("zh-CN", { hour12: false }) : "";
   if (importOutcome.value === "pending") return `本次导入尝试 ${time}：处理中。${importResult.value ? "下方保留的是此前尝试结果，不是本次结果。" : "尚无本次结果。"}${importDraftChanged.value ? "草稿已变更，本次尝试不属于当前草稿。" : ""}`;
-  const outcome = importOutcome.value === "returned" ? "请求已返回，导入明细见原始结果" : importSubmitted.value ? "请求未完成" : "本地解析未通过，未发送导入请求";
+  const outcome = importOutcome.value === "returned" ? "请求已返回，导入明细见原始结果" : importSubmitted.value ? "请求未完成" : "未通过提交前核对，未发送导入请求";
   return `上次导入尝试 ${time}：${outcome}。${importDraftChanged.value ? "草稿已变更，以下结果不属于当前草稿。" : "以下结果仅属于该次尝试。"}`;
 });
 // 清单失效时不把原来的定向同步悄悄放大成广播。广播保留独立、显式的选项。
@@ -170,33 +170,20 @@ onMounted(() => {
   loadSyncStatus().catch(() => undefined);
 });
 
-async function runExport() {
-  exporting.value = true;
-  try {
-    const response = await exportConfigs();
-    exportText.value = normalizeConfigExportText(response);
-    ElMessage.success("配置已导出，可复制或下载 JSON");
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : "配置导出失败");
-  } finally {
-    exporting.value = false;
-  }
-}
-
-function downloadExport() {
-  if (!exportText.value) {
-    return;
-  }
-  const blob = new Blob([exportText.value], { type: "application/json;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = buildConfigExportFilename();
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
+const { capture, allowed: transferAllowed, exporting, exportText, runExport } = useConfigTransfer(() => {
+  importing.value = false;
+  importText.value = "";
+  importResult.value = null;
+  importAttemptAt.value = null;
+  importResultReadFailed.value = false;
+  importSubmitted.value = false;
+});
 
 async function runImport() {
+  const owner = capture();
+  if (!owner.current() || exporting.value || importing.value) return;
+  const draft = importText.value;
+  const reload = reloadAfterImport.value;
   importing.value = true;
   importAttemptAt.value = Date.now();
   importSubmitted.value = false;
@@ -209,19 +196,30 @@ async function runImport() {
     if (bundles.length === 0) {
       throw new Error("导入配置包 bundles 不能为空");
     }
+    const accepted = await ElMessageBox.confirm(`即将提交 ${bundles.length} 个配置包，可能覆盖原有配置。请先核对标识和修订，点位脱敏凭据须重新填写。`,
+      "确认配置导入", { type: "warning", confirmButtonText: "确认导入", cancelButtonText: "取消" }).then(() => true, () => false);
+    if (!owner.current()) return;
+    if (!accepted) { importAttemptAt.value = null; return; }
+    await owner.verify();
+    if (!owner.current()) return;
+    if (importDraftChanged.value || draft !== importText.value || reload !== reloadAfterImport.value) throw new Error();
     importSubmitted.value = true;
-    importResult.value = await importConfigs(payload);
+    const result = await importConfigs(payload);
+    if (!owner.current()) return;
+    if (result?.total !== bundles.length || result.success !== bundles.length || !Array.isArray(result.failedDevices) || result.failedDevices.length) throw new Error();
+    importResult.value = result;
     importResultReadFailed.value = false;
     importOutcome.value = "returned";
     ElMessage.success("配置导入请求已提交");
     emit("imported");
-  } catch (error) {
-    importResult.value = { error: error instanceof Error ? error.message : "配置导入失败" };
+  } catch {
+    if (!owner.current()) return;
+    importResult.value = null;
     importResultReadFailed.value = true;
     importOutcome.value = "error";
-    ElMessage.error("配置导入未完成，请检查格式、配置包或接口访问权限");
+    ElMessage.error(importSubmitted.value ? "未获完整回执，请先回读设备及修订，勿重复提交。" : "未提交，请检查配置包、权限或草稿变动。");
   } finally {
-    importing.value = false;
+    if (owner.current()) importing.value = false;
   }
 }
 

@@ -31,6 +31,10 @@ public interface ConfigurationStore extends ConfigurationReader, AutoCloseable {
     interface Writer extends ConfigurationReader {
         /** 在当前写事务内按候选 pointId 查询既有归属；不得加载全量点位。 */
         Map<String, String> findPointOwners(Collection<String> pointIds);
+        /** 单台复制及模板新增专用；不支持事务复核的存储不可降级为普通新建。 */
+        default void requireFreeTemplateTarget(String catalogRevision, ProjectCatalog.Target target) {
+            throw new UnsupportedOperationException("当前配置存储不支持模板实例目标复核");
+        }
         StoredDeviceConfiguration saveDevice(DeviceConfiguration configuration, long expectedRevision);
         void deleteDevice(String deviceId, long expectedRevision);
         ProtocolProfile saveProtocolProfile(String profileId, String protocolType, String configJson, long expectedRevision);

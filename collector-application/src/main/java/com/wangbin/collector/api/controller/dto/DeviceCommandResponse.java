@@ -11,6 +11,9 @@ import java.util.Map;
 @Data
 @Builder
 public class DeviceCommandResponse {
+    private ControlOutcome outcome;
+    private String operationId;
+
 
     /**
      * 本地设备唯一标识。

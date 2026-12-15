@@ -304,6 +304,9 @@ public class PointRealtimePayload {
      */
     private String realtimeStatus;
 
+    /** 本代实际参与的采集方式；与配置期望的 collectionMode 分开，混合点仍需核实轮询推进。 */
+    private String acquisitionMode;
+
     /** 失败分类：CONFIG_ERROR、COMM_ERROR、MAPPING_ERROR、DECODE_ERROR、NO_VALUE 等。 */
     private String failureType;
     private String errorCode;
@@ -392,7 +395,9 @@ public class PointRealtimePayload {
                     ? new HashMap<>()
                     : new HashMap<>(processResult.getMetadata());
             this.value = processResult.getFinalValue();
-            this.rawValue = processResult.getRawValue();
+            // 普通轮询先转换再进入质量处理；处理器的输入不一定是采集原值。
+            // 无采集元数据的旧结果保留原接口回退，正式核对仅采用显式采集证据。
+            this.rawValue = payload.getOrDefault(ProcessResultMetadataKeys.RAW_VALUE, processResult.getRawValue());
             this.processedValue = processResult.getProcessedValue();
             this.hasCachedValue = true;
             this.quality = processResult.getQuality();

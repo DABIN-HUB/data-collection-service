@@ -9,6 +9,8 @@ export interface AlarmQueryContext {
   level: string;
   keyword: string;
   hours: number;
+  /** 仅诊断跳转固定截止时间，普通刷新仍查询最近时段。 */
+  endTs?: number;
   limit: number;
 }
 
@@ -20,7 +22,9 @@ export interface AlarmAcknowledgementRefreshContext {
 export function describeAlarmScope(context: AlarmQueryContext): string {
   const level = context.level ? alarmLevelText(context.level) : "全部级别";
   const match = context.keyword ? ` · 结果内查找“${context.keyword}”` : "";
-  return `${context.deviceId || "全部设备"} · ${level} · 最近 ${context.hours} 小时 · 上限 ${context.limit} 条${match}`;
+  const range = context.endTs == null ? `最近 ${context.hours} 小时`
+    : `${new Date(context.endTs - context.hours * 3600000).toLocaleString()} 至 ${new Date(context.endTs).toLocaleString()}`;
+  return `${context.deviceId || "全部设备"} · ${level} · ${range} · 上限 ${context.limit} 条${match}`;
 }
 
 export function readAlarmResult(response: AlarmHistoryDataResponse, context: AlarmQueryContext) {
@@ -39,6 +43,7 @@ export function buildAlarmQueryContext(input: {
   level?: string;
   keyword?: string;
   hours?: number;
+  endTs?: number;
   limit?: number;
 }): AlarmQueryContext {
   return {
@@ -46,6 +51,7 @@ export function buildAlarmQueryContext(input: {
     level: normalizeText(input.level),
     keyword: normalizeText(input.keyword),
     hours: normalizeInteger(input.hours),
+    ...(input.endTs == null ? {} : { endTs: input.endTs }),
     limit: normalizeInteger(input.limit)
   };
 }
@@ -60,6 +66,7 @@ export function isSameAlarmQueryContext(
   return normalizeText(left.deviceId) === normalizeText(right.deviceId)
     && normalizeText(left.level) === normalizeText(right.level)
     && normalizeText(left.keyword) === normalizeText(right.keyword)
+    && left.endTs === right.endTs
     && normalizeInteger(left.hours) === normalizeInteger(right.hours)
     && normalizeInteger(left.limit) === normalizeInteger(right.limit);
 }

@@ -14,6 +14,7 @@ jobs:
     outputs:
       source_sha: ${{ steps.source.outputs.sha }}
       jar_sha256: ${{ steps.jar.outputs.sha256 }}
+      evidence: ${{ steps.jar.outputs.evidence }}
       version: ${{ steps.source.outputs.version }}
     permissions:
       actions: read
@@ -108,6 +109,7 @@ jobs:
           cp linux/Dockerfile "$RUNNER_TEMP/linux-image/Dockerfile"
           jar tf "$RUNNER_TEMP/linux-image/app.jar" > "$RUNNER_TEMP/jar-entries.txt"
           python3 .github/verify-web-jar.py "$RUNNER_TEMP/linux-image/app.jar"
+          python3 .github/record-candidate.py "$RUNNER_TEMP/linux-image/app.jar" "$RUNNER_TEMP/candidate.json" --recipe linux --clean-source
           grep -q '^BOOT-INF/lib/collector-config-sqlite-.*\.jar$' "$RUNNER_TEMP/jar-entries.txt"
           grep -q '^BOOT-INF/lib/collector-storage-.*\.jar$' "$RUNNER_TEMP/jar-entries.txt"
           unzip -p "$RUNNER_TEMP/linux-image/app.jar" 'BOOT-INF/lib/collector-config-sqlite-*.jar' > "$RUNNER_TEMP/sqlite.jar"
@@ -117,6 +119,12 @@ jobs:
           jar tf "$RUNNER_TEMP/storage.jar" | grep -qx 'mapper/storage/DataRepository.xml'
           jar_sha="$(sha256sum "$RUNNER_TEMP/linux-image/app.jar" | cut -d' ' -f1)"
           echo "sha256=$jar_sha" >> "$GITHUB_OUTPUT"
+      - name: 保留源码、网页、JAR 与结构版本核对清单
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-candidate-manifest
+          path: ${{ runner.temp }}/candidate.json
+          if-no-files-found: error
       - name: 传递经过核验的同一 JAR 和 Dockerfile
         uses: actions/upload-artifact@v4
         with:
@@ -163,7 +171,7 @@ jobs:
           [[ "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" == '${{ needs.prepare.outputs.source_sha }}' ]]
           bash linux/package.sh "$RUNNER_TEMP/release" '${{ needs.prepare.outputs.source_sha }}' \
             '${{ needs.prepare.outputs.jar_sha256 }}' '__APP_IMAGE__' '${{ matrix.arch }}' \
-            '${{ needs.prepare.outputs.version }}'
+            '${{ needs.prepare.outputs.version }}' '${{ needs.prepare.outputs.evidence }}'
           name=WangbinCollector-${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}.tar.gz
           tar -tzf "$RUNNER_TEMP/release/$name"
           (cd "$RUNNER_TEMP/release" && sha256sum -c "$name.sha256")
@@ -261,7 +269,7 @@ jobs:
           [[ "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" == '${{ needs.prepare.outputs.version }}' ]]
           bash linux/package.sh "$RUNNER_TEMP/release" '${{ needs.prepare.outputs.source_sha }}' \
             '${{ needs.prepare.outputs.jar_sha256 }}' "$image" '${{ matrix.arch }}' \
-            '${{ needs.prepare.outputs.version }}'
+            '${{ needs.prepare.outputs.version }}' '${{ needs.prepare.outputs.evidence }}'
           name=WangbinCollector-${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}.tar.gz
           tar -tzf "$RUNNER_TEMP/release/$name"
           (cd "$RUNNER_TEMP/release" && sha256sum -c "$name.sha256")
@@ -410,6 +418,7 @@ jobs:
             grep -Fxq "platform=linux/$arch" "$manifest"
             grep -Fxq "source_sha=${{ needs.prepare.outputs.source_sha }}" "$manifest"
             grep -Fxq "jar_sha256=${{ needs.prepare.outputs.jar_sha256 }}" "$manifest"
+            grep -Fxq "build_evidence=${{ needs.prepare.outputs.evidence }}" "$manifest"
             grep -Fxq "app_image=$image" "$manifest"
           done
           [[ "$(find "$RUNNER_TEMP/release" -maxdepth 1 -type f | wc -l)" == 4 ]]

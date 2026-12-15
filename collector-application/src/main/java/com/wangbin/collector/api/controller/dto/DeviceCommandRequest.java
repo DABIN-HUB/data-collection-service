@@ -11,6 +11,9 @@ import java.util.Map;
  */
 @Data
 public class DeviceCommandRequest {
+    /** 仅执行请求携带，禁止进入日志或审计。 */
+    @lombok.ToString.Exclude
+    private String confirmation;
     @NotBlank(message = "命令不能为空")
     private String command;
     private Map<String, Object> params = new LinkedHashMap<>();

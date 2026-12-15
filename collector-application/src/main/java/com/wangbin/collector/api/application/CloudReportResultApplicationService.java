@@ -1,5 +1,7 @@
 package com.wangbin.collector.api.application;
 
+import com.wangbin.collector.core.report.outbox.CloudReportEvidence;
+
 import com.wangbin.collector.core.report.outbox.CloudReportResultPage;
 import com.wangbin.collector.core.report.outbox.CloudReportResultQuery;
 import com.wangbin.collector.storage.config.TdengineProperties;
@@ -21,8 +23,49 @@ public class CloudReportResultApplicationService {
     private static final int MAX_PAGE_SIZE = 50;
     private static final int MAX_PAGE = 10000;
 
+    private CloudReportEvidence evidence;
+
+    /** 可选旁路观察，未装配时保留原投递与查询能力。 */
+    @Autowired(required = false)
+    void observeWith(CloudReportEvidence evidence) {
+        this.evidence = evidence;
+    }
+
     private final ObjectProvider<CloudReportResultQuery> queryProvider;
     private final TdengineProperties tdengineProperties;
+
+    /** 按消息身份核对整段区间，不复用列表分页和包含结束毫秒的旧查询条件。 */
+    public CloudReconciliation.Report reconcile(String deviceId, String gatewayDeviceId, String cloudDeviceId,
+                                                 long startTs, long endTs) {
+        if (startTs <= 0 || endTs <= startTs || endTs > System.currentTimeMillis() || endTs - startTs > MAX_WINDOW_MILLIS) {
+            throw new IllegalArgumentException("请选择不超过三十一天且已结束的有效对账区间");
+        }
+        var scope = new CloudReconciliation.Scope(filter(deviceId, 128), filter(gatewayDeviceId, 256),
+                filter(cloudDeviceId, 256), startTs, endTs);
+        var snapshot = evidence == null
+                ? new CloudReportEvidence.Snapshot(CloudReportEvidence.State.UNAVAILABLE, java.util.List.of())
+                : evidence.snapshot();
+        CloudReportResultPage history = CloudReportResultPage.unavailable();
+        try {
+            CloudReportResultQuery query = queryProvider.getIfAvailable();
+            if (query != null) {
+                history = query.reconciliation(scope.deviceId(), scope.gatewayDeviceId(), scope.cloudDeviceId(), startTs, endTs);
+            } else if (tdengineProperties != null && !tdengineProperties.isEnabled()) {
+                history = CloudReportResultPage.disabled();
+            }
+        } catch (RuntimeException failure) {
+            log.warn("对账终态来源不可用，保留独立证据，异常类型={}", failure.getClass().getSimpleName());
+        }
+        return new CloudReconciliation(scope).evaluate(snapshot, history == null ? CloudReportResultPage.unavailable() : history);
+    }
+
+    private String filter(String value, int max) {
+        if (value == null) return null;
+        if (value.length() > max || value.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalArgumentException("对账设备或目标标识无效");
+        }
+        return value.isBlank() ? null : value.trim();
+    }
 
     /** 兼容原构造入口；没有配置证据时，端口缺失只能判定为不可用。 */
     public CloudReportResultApplicationService(ObjectProvider<CloudReportResultQuery> queryProvider) {

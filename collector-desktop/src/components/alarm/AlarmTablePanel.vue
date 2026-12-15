@@ -12,24 +12,30 @@
           <el-option label="告警中" value="ACTIVE" />
           <el-option label="已确认" value="ACKED" />
           <el-option label="已恢复" value="RECOVERED" />
+        <el-option label="质量未知" value="UNKNOWN" />
+        <el-option label="维护抑制" value="SUPPRESSED" />
         </el-select>
-        <el-input v-model="keyword" placeholder="搜索设备/点位/内容" clearable class="compact-select" />
+        <el-input v-model="keyword" placeholder="筛选本批设备、点位或内容" clearable class="compact-select" />
         <el-date-picker v-model="timeRange" type="datetimerange" range-separator="至" start-placeholder="开始" end-placeholder="结束" />
-        <el-button :loading="loading" @click="load">刷新</el-button>
-        <el-button type="primary" plain :disabled="!selectedRows.some((row) => !row.acknowledged && row.alarmId)" @click="openBatchAck">批量确认</el-button>
+        <el-button :disabled="acking" :loading="loading" @click="load()">刷新</el-button>
+        <el-button v-if="access.can('ALARM_ACK')" type="primary" plain :disabled="!selectedRows.some(canAck)" @click="openBatchAck">批量确认</el-button>
       </div>
     </div>
 
-    <div class="alarm-stat-list">
+    <p v-if="receipt" role="status">{{ receipt }}</p>
+    <p v-if="limited" role="status">已达读取上限，仅统计本批匹配记录。请缩短查询范围。</p>
+    <p v-if="disabled">告警历史存储未启用。</p>
+    <div v-else-if="!loading && !error" class="alarm-stat-list">
       <article class="alarm-stat-card info"><span>告警总数</span><strong>{{ summary.total }}</strong><small>当前查询结果</small></article>
-      <article class="alarm-stat-card danger"><span>活动中</span><strong>{{ summary.active }}</strong><small>等待处理</small></article>
-      <article class="alarm-stat-card warning"><span>已恢复</span><strong>{{ summary.recovered }}</strong><small>已恢复正常</small></article>
-      <article class="alarm-stat-card success"><span>已确认</span><strong>{{ summary.acknowledged }}</strong><small>ACK 完成</small></article>
+      <article class="alarm-stat-card danger"><span>活动中</span><strong>{{ summary.active }}</strong><small>含已确认但未恢复</small></article>
+      <article class="alarm-stat-card warning"><span>已恢复</span><strong>{{ summary.recovered }}</strong><small>已记录恢复事件</small></article>
+      <article class="alarm-stat-card success"><span>已确认</span><strong>{{ summary.acknowledged }}</strong><small>不代表恢复</small></article>
     </div>
 
     <el-alert v-if="error" :title="error" type="warning" :closable="false" />
-    <el-table v-loading="loading" :data="filteredRows" height="420" border @selection-change="selectedRows = $event">
-      <el-table-column type="selection" width="44" />
+    <el-table v-if="!disabled && !error" v-loading="loading" :data="filteredRows"
+      :empty-text="loading ? '正在读取告警…' : limited ? '本批无匹配项，其余未核实' : '本次查询范围内无匹配告警'" height="420" border @selection-change="selectedRows = $event">
+      <el-table-column type="selection" width="44" :selectable="canAck" />
       <el-table-column label="级别" width="110"><template #default="{ row }"><el-tag :type="levelType(row.level)" effect="light">{{ levelText(row.level) }}</el-tag></template></el-table-column>
       <el-table-column label="设备名称" min-width="160"><template #default="{ row }"><span class="cell-ellipsis" :title="String(row.deviceName || row.deviceId || '-')">{{ row.deviceName || row.deviceId || '-' }}</span></template></el-table-column>
       <el-table-column label="点位名称" min-width="150"><template #default="{ row }"><span class="cell-ellipsis" :title="String(row.pointCode || row.pointId || '-')">{{ row.pointCode || row.pointId || '-' }}</span></template></el-table-column>
@@ -37,16 +43,17 @@
       <el-table-column label="开始时间" min-width="160"><template #default="{ row }">{{ formatTime(row.startedAt) }}</template></el-table-column>
       <el-table-column label="最近发生" min-width="160"><template #default="{ row }">{{ formatTime(row.lastOccurredAt) }}</template></el-table-column>
       <el-table-column label="恢复时间" min-width="160"><template #default="{ row }">{{ formatTime(row.recoveredAt) }}</template></el-table-column>
-      <el-table-column label="状态" width="110"><template #default="{ row }">{{ alarmStatusText(row) }}</template></el-table-column>
-      <el-table-column label="操作" width="150" fixed="right"><template #default="{ row }"><el-button link @click="detail = row">详情</el-button><el-button type="primary" link :disabled="row.acknowledged || !row.alarmId" @click="openAck(row)">确认</el-button></template></el-table-column>
+      <el-table-column label="状态" min-width="190"><template #default="{ row }">{{ alarmStatusText(row) }}</template></el-table-column>
+      <el-table-column label="操作" width="150" fixed="right"><template #default="{ row }"><el-button link @click="detail = row">详情</el-button><el-button type="primary" link v-if="access.can('ALARM_ACK')" :disabled="!canAck(row)" @click="openAck(row)">确认</el-button></template></el-table-column>
     </el-table>
 
-    <el-dialog v-model="ackDialogVisible" :title="ackTargetRows.length > 1 ? '批量确认告警' : '确认告警'" width="520px">
-      <el-alert :title="`待确认告警：${ackTargetRows.length} 条`" type="info" :closable="false" />
-      <el-input v-model="ackNote" type="textarea" :rows="4" placeholder="确认说明，例如：现场已处理 / 已通知值班人员" />
+    <el-dialog v-model="ackDialogVisible" :title="ackTargetRows.length > 1 ? '批量确认告警' : '确认告警'" width="min(520px, 92vw)">
+      <el-alert :title="`设备 ${deviceId} · 待确认 ${ackTargetRows.length} 条，确认不代表恢复`" type="info" :closable="false" />
+      <ul class="confirmation-list"><li v-for="item in ackTargetRows" :key="item.alarmId">{{ item.pointCode || item.pointId }} · {{ item.ruleName || item.ruleId }} · {{ formatTime(item.startedAt) }} · {{ item.alarmId }}</li></ul>
+      <el-input v-model="ackNote" maxlength="500" type="textarea" :rows="4" placeholder="确认说明，例如：现场已处理 / 已通知值班人员" />
       <template #footer>
         <el-button @click="ackDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="acking" @click="confirmAck">确认</el-button>
+        <el-button type="primary" :loading="acking" :disabled="!ackTargetRows.length || !ackTargetRows.every(canAck)" @click="confirmAck">确认</el-button>
       </template>
     </el-dialog>
     <el-drawer :model-value="Boolean(detail)" title="告警详情" size="min(620px, 90vw)" @close="detail = null">
@@ -73,17 +80,26 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { ElDrawer, ElMessage } from "element-plus";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { ElDrawer } from "element-plus";
 
 import { getAlarmLifecycles } from "@/api/alarm.api";
 import { acknowledgeAlarm } from "@/api/ops.api";
-import { buildAlarmAckPayload } from "@/features/alarm/utils/alarm-utils";
-import type { AlarmLifecycleItem } from "@/types/alarm";
+import { buildAlarmAckPayload, writeRisks } from "@/features/alarm/utils/alarm-utils";
+import { useAccessStore } from "@/stores/access.store";
+import type { AlarmLifecycleItem, AlarmLifecycleQuery } from "@/types/alarm";
 
 const props = defineProps<{
-  deviceId?: string;
+  deviceId: string;
+  isCurrent: (id: string) => boolean;
 }>();
+
+const access = useAccessStore();
+const current = computed(() => props.isCurrent(props.deviceId) && access.can("VIEW"));
+const limited = ref(false);
+const disabled = ref(false);
+const receipt = ref("");
+let disposed = false;
 
 const loading = ref(false);
 const acking = ref(false);
@@ -92,7 +108,7 @@ const rows = ref<AlarmLifecycleItem[]>([]);
 const selectedRows = ref<AlarmLifecycleItem[]>([]);
 const ackTargetRows = ref<AlarmLifecycleItem[]>([]);
 const detail = ref<AlarmLifecycleItem | null>(null);
-const statusFilter = ref("");
+const statusFilter = ref<AlarmLifecycleQuery["state"] | "">("");
 let generation = 0;
 const level = ref("");
 const keyword = ref("");
@@ -107,71 +123,109 @@ const filteredRows = computed(() => {
 });
 const summary = computed(() => ({
   total: filteredRows.value.length,
-  active: filteredRows.value.filter((row) => row.lifecycleState === "ACTIVE").length,
+  active: filteredRows.value.filter((row) => row.lifecycleState !== "RECOVERED").length,
   recovered: filteredRows.value.filter((row) => row.lifecycleState === "RECOVERED").length,
   acknowledged: filteredRows.value.filter((row) => row.acknowledged).length
 }));
 
-async function load() {
+function clearConfirmation() {
+  ackDialogVisible.value = false;
+  ackTargetRows.value = [];
+  ackNote.value = "";
+}
+
+async function load(keepReceipt = false) {
   const ticket = ++generation;
+  const deviceId = props.deviceId;
+  clearConfirmation();
+  detail.value = null;
+  rows.value = selectedRows.value = [];
+  disabled.value = limited.value = loading.value = false;
+  if (!keepReceipt) receipt.value = "";
+  if (!deviceId?.trim() || deviceId.trim() !== deviceId || !current.value) {
+    error.value = "请先核实设备和查看权限。";
+    return;
+  }
   loading.value = true;
   error.value = "";
   try {
-    const params: { deviceId?: string; level?: string; state?: "ACTIVE" | "ACKED" | "RECOVERED";
-      limit: number; startTs?: number; endTs?: number } =
-      { deviceId: props.deviceId, level: level.value || undefined,
-        state: statusFilter.value as "ACTIVE" | "ACKED" | "RECOVERED" || undefined, limit: 200 };
+    const params: AlarmLifecycleQuery = { deviceId, level: level.value || undefined,
+      state: statusFilter.value || undefined, limit: 200 };
     if (timeRange.value) {
       params.startTs = timeRange.value[0].getTime();
       params.endTs = timeRange.value[1].getTime();
+      if (!Number.isSafeInteger(params.startTs) || !Number.isSafeInteger(params.endTs) || params.startTs >= params.endTs) {
+        error.value = "请选择有效的起止时间。";
+        return;
+      }
     }
     const response = await getAlarmLifecycles(params);
-    if (ticket !== generation) return;
-    if (response.status === "disabled") {
-      rows.value = [];
-      error.value = "告警历史存储未启用";
-    } else {
-      rows.value = response.items;
+    if (ticket !== generation || disposed || !current.value) return;
+    if (response?.status === "disabled") {
+      disabled.value = true;
+      return;
     }
-  } catch (caught) {
-    if (ticket === generation) error.value = caught instanceof Error ? caught.message : "告警数据加载失败";
+    if (response?.status !== "success" || !Array.isArray(response.items) || response.count !== response.items.length
+      || !response.items.every(row => row?.deviceId === deviceId && typeof row.acknowledged === "boolean"
+        && ["ACTIVE", "ACKED", "RECOVERED"].includes(row.lifecycleState)
+        && typeof row.qualityUnknown === "boolean" && typeof row.suppressed === "boolean")) {
+      error.value = "告警记录不完整或设备不匹配，请重新读取。";
+      return;
+    }
+    limited.value = response.limitReached === true || response.count >= 200;
+    rows.value = response.items;
+  } catch {
+    if (ticket === generation) error.value = "告警数据加载失败，请核对服务、历史存储及权限。";
   } finally {
     if (ticket === generation) loading.value = false;
   }
 }
 
+function canAck(row: AlarmLifecycleItem): boolean {
+  return !disposed && !acking.value && !loading.value && !error.value && !disabled.value
+    && current.value && access.can("ALARM_ACK") && row.deviceId === props.deviceId
+    && !row.acknowledged && !!row.pointId && typeof row.alarmId === "string" && !!row.alarmId.trim()
+    && row.alarmId.trim() === row.alarmId && filteredRows.value.includes(row)
+    && rows.value.filter(item => item.alarmId === row.alarmId).length === 1;
+}
+
 function openAck(row: AlarmLifecycleItem) {
+  if (!canAck(row)) return;
   ackTargetRows.value = [row];
   ackNote.value = "";
   ackDialogVisible.value = true;
 }
 
 function openBatchAck() {
-  ackTargetRows.value = selectedRows.value.filter((row) => !row.acknowledged && row.alarmId);
+  ackTargetRows.value = selectedRows.value.filter(canAck);
   ackNote.value = "";
-  ackDialogVisible.value = true;
+  ackDialogVisible.value = ackTargetRows.value.length > 0;
 }
 
 async function confirmAck() {
-  const deviceId = props.deviceId;
-  const targets = ackTargetRows.value
-    .map((row) => String(row.alarmId || ""))
-    .filter(Boolean);
-  if (targets.length === 0) {
-    error.value = "告警缺少 alarmId，无法确认";
-    return;
-  }
+  if (!ackDialogVisible.value || !ackTargetRows.value.length || !ackTargetRows.value.every(canAck)) return;
+  const ticket = generation;
+  const ids = [...new Set(ackTargetRows.value.map(row => row.alarmId))];
+  const note = ackNote.value;
+  clearConfirmation();
   acking.value = true;
-  error.value = "";
+  let confirmed = 0;
   try {
-    await Promise.all(targets.map((alarmId) => acknowledgeAlarm(alarmId, buildAlarmAckPayload(ackNote.value, alarmId))));
-    ElMessage.success(`已确认 ${targets.length} 条告警`);
-    ackDialogVisible.value = false;
-    if (deviceId === props.deviceId) await load();
-  } catch (caught) {
-    if (deviceId === props.deviceId) error.value = caught instanceof Error ? caught.message : "告警确认失败";
+    // 每次只发一个确认。切换会话或目标后不再提交后续事件，未知回执不能重试。
+    for (const id of ids) {
+      if (disposed || ticket !== generation || !current.value || !access.can("ALARM_ACK")) return;
+      const result = await acknowledgeAlarm(id, buildAlarmAckPayload(note, id));
+      if (result?.alarmId !== id || !Number.isSafeInteger(result.acknowledgedAt) || Number(result.acknowledgedAt) <= 0) throw new Error("确认回执不匹配");
+      confirmed++;
+    }
+    if (ticket === generation) receipt.value = `已核实 ${confirmed} 条确认记录，未改变恢复状态。`;
+  } catch {
+    if (ticket === generation) receipt.value = `已确认 ${confirmed} 条，另有 1 条结果待核实（${ids[confirmed]}），${ids.length - confirmed - 1} 条未提交。请核对回读结果。`;
   } finally {
-    acking.value = false;
+    if (!disposed) {
+      acking.value = false;
+      if (ticket === generation) void load(true);
+    }
   }
 }
 
@@ -200,8 +254,10 @@ function levelText(levelValue?: string | null): string {
 }
 
 function alarmStatusText(row: AlarmLifecycleItem): string {
-  if (row.lifecycleState === "RECOVERED") return `已恢复 / ${row.acknowledged ? "已确认" : "未确认"}`;
-  return row.lifecycleState === "ACKED" ? "已确认" : "告警中 / 未确认";
+  const state = row.lifecycleState === "RECOVERED" ? `已恢复 / ${row.acknowledged ? "已确认" : "未确认"}`
+    : row.lifecycleState === "ACKED" ? "已确认 / 未恢复" : "告警中 / 未确认";
+  return [state, row.qualityUnknown && "质量未知", row.suppressed && "维护抑制中",
+    row.stateWriteRisk && (writeRisks[row.stateWriteRisk] || "状态持久化未知")].filter(Boolean).join(" · ");
 }
 
 function formatTime(value: unknown): string {
@@ -211,14 +267,21 @@ function formatTime(value: unknown): string {
   return value ? String(value) : "-";
 }
 
-onMounted(load);
-watch(() => [props.deviceId, level.value, statusFilter.value,
-  timeRange.value?.[0]?.getTime(), timeRange.value?.[1]?.getTime()], load);
-watch(() => props.deviceId, () => { rows.value = []; selectedRows.value = []; detail.value = null; });
-onUnmounted(() => { generation += 1; });
+watch([() => props.deviceId, () => access.generation, current, level, statusFilter,
+  () => timeRange.value?.[0]?.getTime(), () => timeRange.value?.[1]?.getTime()], () => { void load(); },
+{ immediate: true, flush: "sync" });
+watch(keyword, clearConfirmation, { flush: "sync" });
+onBeforeUnmount(() => { disposed = true; generation++; });
 </script>
 
 <style scoped>
+.confirmation-list {
+  max-height: 30vh;
+  padding-inline-start: 20px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .alarm-workbench,
 .monitor-panel {
   display: flex;

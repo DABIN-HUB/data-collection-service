@@ -1,5 +1,9 @@
 package com.wangbin.collector.core.report.service;
 
+import com.wangbin.collector.core.report.outbox.CloudReportEvidence.Kind;
+import com.wangbin.collector.core.report.outbox.CloudReportEvidence;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.wangbin.collector.common.constant.MessageConstant;
 import com.wangbin.collector.core.cloud.aggregation.CloudAggregateSnapshot;
 import com.wangbin.collector.core.cloud.aggregation.CloudPackReportAssembler;
@@ -32,6 +36,14 @@ import java.util.concurrent.ThreadLocalRandom;
 @Slf4j
 @Service
 class CloudDeliveryCoordinator {
+    private CloudReportEvidence evidence;
+
+    /** 可选旁路观察，未装配时保留原投递与查询能力。 */
+    @Autowired(required = false)
+    void observeWith(CloudReportEvidence evidence) {
+        this.evidence = evidence;
+    }
+
     private final ReportManager reportManager;
     private final ReportProperties reportProperties;
     private final ShadowManager shadowManager;
@@ -55,6 +67,27 @@ class CloudDeliveryCoordinator {
         this.cloudOutboxService = cloudOutboxService;
     }
 
+    /** 未形成业务消息时只生成决策引用，不把它写入消息或作为重试身份。 */
+    void observeDecision(String device, String gateway, boolean filtered) {
+        if (evidence != null) evidence.beforeMessage(filtered ? Kind.FILTERED : Kind.NOT_STAGED, device, gateway);
+    }
+
+    /** 准备阶段可能已发生部分副作用，不能据异常断言未入队。 */
+    void preparationUnknown(String device, String gateway) {
+        if (evidence != null) evidence.beforeMessage(Kind.PREPARATION_UNKNOWN, device, gateway);
+    }
+
+    private void observeStageFailure(ReportData data, List<String> devices, String gateway) {
+        if (evidence == null || !evidence.recording()) return;
+        Object id = data.getMetadata().get(MessageConstant.FIELD_MESSAGE_ID);
+        if (!(id instanceof String messageId) || messageId.isBlank()) {
+            if (devices.isEmpty()) evidence.gap();
+            else devices.forEach(device -> preparationUnknown(device, gateway));
+        } else {
+            evidence.decision(Kind.STAGE_UNKNOWN, messageId, devices, gateway, data.getDeviceId());
+        }
+    }
+
     /** 会话仍由刷新协调器持有，投递方只登记分片、查询窗口并通知结果。 */
     interface ChunkProgress {
         String deviceId();
@@ -76,6 +109,10 @@ class CloudDeliveryCoordinator {
     boolean dispatchBatch(ReportData aggregatedData, ReportConfig reportConfig, String gatewayDeviceId,
                           List<BatchMember> members) {
         aggregatedData.addMetadata(CloudOutboxMetadataKeys.GATEWAY_DEVICE_ID, gatewayDeviceId);
+        aggregatedData.attachSources(members.stream()
+                .flatMap(member -> member.snapshot().acquisitionSources().stream()
+                        .filter(source -> source.localDeviceId().equals(member.deviceId())))
+                .distinct().toList());
         String outboxMessageId = null;
         if (outboxRequested()) {
             try {
@@ -99,8 +136,9 @@ class CloudDeliveryCoordinator {
                     throw new IllegalStateException("可靠上报未持久化，不允许直接发送");
                 }
             } catch (RuntimeException exception) {
-                log.error("持久化多设备聚合上报失败，本次不发送，网关设备={}",
-                        gatewayDeviceId, exception);
+                observeStageFailure(aggregatedData, members.stream().map(BatchMember::deviceId).toList(), gatewayDeviceId);
+                log.error("持久化多设备聚合上报失败，本次不发送，网关设备={}，异常类型={}",
+                        gatewayDeviceId, exception.getClass().getSimpleName());
                 members.forEach(candidate -> candidate.release().run());
                 return true;
             }
@@ -209,11 +247,13 @@ class CloudDeliveryCoordinator {
         if (aggregateSnapshot == null) {
             return null;
         }
-        return cloudPackReportAssembler.assemble(
+        ReportData pack = cloudPackReportAssembler.assemble(
                 resolveGatewayCloudIdentity(reportConfig, gatewayDeviceId),
                 gatewayDeviceId,
                 List.of(aggregateSnapshot)
         );
+        if (pack != null) pack.attachSources(snapshot.acquisitionSources());
+        return pack;
     }
 
     private CloudAggregateSnapshot snapshotToAggregateSnapshot(ReportData snapshot) {
@@ -270,6 +310,7 @@ class CloudDeliveryCoordinator {
                           int attempt) {
         String chunkKey = tracker != null ? tracker.tryRegisterDispatch(data) : null;
         if (tracker != null && chunkKey == null) {
+            observeDecision(tracker.deviceId(), gatewayOf(data), false);
             tracker.markFailure();
             log.warn("跳过分片分发，原因=待处理数量达到上限, 设备={}, 点位={}",
                     data.getDeviceId(), data.getPointCode());
@@ -280,8 +321,10 @@ class CloudDeliveryCoordinator {
         try {
             outboxMessageId = stageOutbox(data, tracker);
         } catch (RuntimeException exception) {
-            log.error("持久化云端上报消息失败，本次不发送，设备={}, 点位={}",
-                    resolveLocalDeviceId(data, tracker), data.getPointCode(), exception);
+            String localDevice = resolveLocalDeviceId(data, tracker);
+            observeStageFailure(data, localDevice == null ? List.of() : List.of(localDevice), gatewayOf(data));
+            log.error("持久化云端上报消息失败，本次不发送，设备={}，异常类型={}",
+                    localDevice, exception.getClass().getSimpleName());
             if (tracker != null) {
                 tracker.markFailure();
                 tracker.completeChunk(false);
@@ -442,6 +485,11 @@ class CloudDeliveryCoordinator {
             tracker.markFailure();
             tracker.completeChunk(false);
         }
+    }
+
+    private String gatewayOf(ReportData data) {
+        Object value = data.getMetadata().get(CloudOutboxMetadataKeys.GATEWAY_DEVICE_ID);
+        return value instanceof String id ? id : null;
     }
 
     private String resolveLocalDeviceId(ReportData data, ChunkProgress tracker) {

@@ -1,5 +1,5 @@
 import type { DataPoint } from "./point";
-import type { DeviceInfo, DeviceRuntimeSnapshot } from "./device";
+import type { DeviceInfo, DeviceRuntimeSnapshot, StartOperation } from "./device";
 
 export interface ConfigCacheStatsResponse {
   deviceCount: number;
@@ -146,6 +146,7 @@ export interface LocalDeviceConfigResponse {
   bundle?: ConfigBundle;
   saved?: boolean;
   changed?: boolean;
+  previousVersion?: number;
   configVersion?: number;
   persistedRevision?: number;
   committed?: boolean | "UNKNOWN";
@@ -154,6 +155,7 @@ export interface LocalDeviceConfigResponse {
   deviceIds?: string[];
   startRequested?: boolean;
   startStatus?: "NOT_REQUESTED" | "ALREADY_RUNNING" | "ACCEPTED" | "RESTART_PENDING" | "STOP_SUPERSEDED" | "FAILED";
+  startOperation?: StartOperation;
   startError?: string;
   runtime?: DeviceRuntimeSnapshot;
   started?: boolean;
@@ -214,6 +216,8 @@ export interface ConfigSyncStatusResponse {
 }
 
 export interface ConfigExportResponse {
+  transferScope?: "SQLITE_CONFIGURATION" | "RUNTIME_CONTEXTS";
+  recoveryNotice?: string;
   bundles: ConfigBundle[];
   [key: string]: unknown;
 }

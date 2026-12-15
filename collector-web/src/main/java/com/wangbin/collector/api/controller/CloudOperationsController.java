@@ -1,6 +1,9 @@
 package com.wangbin.collector.api.controller;
 
 import com.wangbin.collector.api.application.CloudOperationsApplicationService;
+import com.wangbin.collector.api.application.CloudReconciliation;
+import com.wangbin.collector.api.filter.RequireScope;
+import com.wangbin.collector.api.filter.config.AuthScope;
 import com.wangbin.collector.api.application.CloudReportResultApplicationService;
 import com.wangbin.collector.api.controller.dto.CloudFlushResponse;
 import com.wangbin.collector.api.controller.dto.CloudOutboxDetailResponse;
@@ -38,6 +41,24 @@ public class CloudOperationsController {
             HttpServletRequest request) {
         try {
             return ResponseEntity.ok(ApiResult.success(resultService.query(deviceId, startTs, endTs, page, limit)));
+        } catch (IllegalArgumentException exception) {
+            return ApiErrorResponseFactory.response(request, HttpStatus.BAD_REQUEST,
+                    "INVALID_QUERY_RANGE", exception.getMessage(), null);
+        }
+    }
+
+    /** 只读对账和导出共用一份有界、无载荷快照；禁止将未封闭窗口视为完整。 */
+    @GetMapping("/results/reconciliation")
+    @RequireScope(AuthScope.VIEW)
+    public ResponseEntity<ApiResult<CloudReconciliation.Report>> reconcile(
+            @RequestParam(required = false) String deviceId,
+            @RequestParam(required = false) String gatewayDeviceId,
+            @RequestParam(required = false) String cloudDeviceId,
+            @RequestParam long startTs, @RequestParam long endTs, HttpServletRequest request) {
+        try {
+            var report = resultService.reconcile(deviceId, gatewayDeviceId, cloudDeviceId, startTs, endTs);
+            return ResponseEntity.ok().cacheControl(org.springframework.http.CacheControl.noStore())
+                    .body(ApiResult.success(report));
         } catch (IllegalArgumentException exception) {
             return ApiErrorResponseFactory.response(request, HttpStatus.BAD_REQUEST,
                     "INVALID_QUERY_RANGE", exception.getMessage(), null);

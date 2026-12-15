@@ -44,7 +44,8 @@ public class ConfigImportExportApplicationService {
      * @return 配置导出响应
      */
     public ApiResult<ConfigExportResponse> exportConfigs() {
-        List<ConfigBundle> bundles = configManager.isSqlitePersistenceEnabled()
+        boolean persisted = configManager.isSqlitePersistenceEnabled();
+        List<ConfigBundle> bundles = persisted
                 ? configManager.getSqliteConfigurationExportSnapshots().stream()
                         .map(snapshot -> exportBundle(snapshot.context(), snapshot.persistedRevision()))
                         .toList()
@@ -52,16 +53,26 @@ public class ConfigImportExportApplicationService {
                         .map(context -> exportBundle(context, null))
                         .toList();
         ConfigExportResponse response = ConfigExportResponse.builder()
+                .transferScope(persisted ? "SQLITE_CONFIGURATION" : "RUNTIME_CONTEXTS")
+                .recoveryNotice("仅含设备、连接与点表，保留目标标识；已按已知凭据字段脱敏。点位掩码必须重填，"
+                        + "设备与连接掩码仅可在原目标校验通过后沿用。不含项目目录、模板库、历史、待发任务或运行会话，不能替代一致备份。")
                 .bundles(bundles)
                 .build();
         return success(response);
     }
 
     private ConfigBundle exportBundle(DeviceContext context, Long persistedRevision) {
+        DeviceInfo device = sensitiveConfigSanitizer.sanitize(context.getDeviceInfo());
+        if (device != null) device.setLastError(null);
+        List<DataPoint> points = context.copyDataPoints();
+        for (DataPoint point : points) {
+            point.setLastValue(null);
+            point.setAdditionalConfig(sensitiveConfigSanitizer.exportPointOptions(point.getAdditionalConfig()));
+        }
         return ConfigBundle.builder()
-                .device(sensitiveConfigSanitizer.sanitize(context.getDeviceInfo()))
+                .device(device)
                 .connection(sensitiveConfigSanitizer.sanitize(context.getConnectionConfig()))
-                .points(context.getDataPoints())
+                .points(points)
                 .persistedRevision(persistedRevision)
                 .build();
     }
@@ -131,6 +142,9 @@ public class ConfigImportExportApplicationService {
         for (DataPoint point : sourcePoints) {
             if (point == null || (StringUtils.hasText(point.getDeviceId()) && !deviceId.equals(point.getDeviceId()))) {
                 return error("导入设备与点位身份冲突");
+            }
+            if (bundle.getPoints() != null && sensitiveConfigSanitizer.hasMaskedPointOptions(point.getAdditionalConfig())) {
+                return error("点位扩展含脱敏凭据，请为对应点位重新填写后再导入");
             }
         }
         DeviceContext candidate = DeviceContext.of(sourceDevice, sourceConnection, sourcePoints);

@@ -126,9 +126,14 @@ export function realtimeValueText(row: RealtimePointRow): string {
   return row.stale ? `${text}（旧值）` : text;
 }
 export function realtimeQualityText(row: RealtimePointRow): string {
+  if (row.stale === true || row.realtimeStatus === "STALE") return "旧值";
+  if (failureGroup(row) === "PROCESS") return "处理失败";
   if (row.qualityAvailable === false) {
     return "未评估";
   }
+  const grade = realtimeQualityClass(row);
+  if (!grade) return "未评估";
+  if (grade === "is-bad" && row.qualityAcceptable !== false) return "异常";
   if (row.qualityDescription) {
     return row.qualityDescription;
   }
@@ -140,38 +145,49 @@ export function realtimeQualityText(row: RealtimePointRow): string {
     "10": "配置错误", "20": "设备错误", "30": "超时", "40": "值无效",
     "60": "处理错误", "70": "缓存错误"
   };
-  if (row.qualityAcceptable === false || row.processSuccess === false) {
+  if (row.qualityAcceptable === false) {
     return labels[quality] === "良好" ? "异常" : labels[quality] || "异常";
   }
   return labels[quality] || "未知";
 }
 
 export function realtimeQualityClass(row: RealtimePointRow): string {
-  if (row.qualityAvailable === false) {
-    return "";
+  if (isGoodQuality(row)) return "is-good";
+  if (isOldValue(row) || failureGroup(row)) return "is-bad";
+  if (row.realtimeStatus === "WAITING" || row.realtimeStatus === "UNASSESSED") return "";
+  if (row.qualityAcceptable === false && row.qualityAvailable !== false) return "is-bad";
+  if (row.qualityAvailable === false) return "";
+  const quality = String(valueOf(row, ["qualityLevel", "quality", "qualityCode"], "")).toUpperCase();
+  return ["BAD", "ERROR", "FAILED", "D", "0", "10", "20", "30", "40", "60", "70"].includes(quality) ? "is-bad" : "";
+}
+
+export function isOldValue(row: RealtimePointRow) {
+  return row.stale === true || row.realtimeStatus === "STALE";
+}
+
+/** 失败原因与旧值标记独立；失败后仍有上次值时两个筛选都应命中。 */
+export function failureGroup(row: RealtimePointRow) {
+  const reason = row.failureType || row.realtimeStatus;
+  switch (reason) {
+    case "COMM_ERROR": case "NO_VALUE": case "MAPPING_ERROR": case "COLLECT_ERROR": return "READ";
+    case "PROCESS_ERROR": case "DECODE_ERROR": case "CACHE_ERROR": case "QUALITY_BAD": return "PROCESS";
+    case "CONFIG_ERROR": case "BAD": return "FAILED";
+    case "WAITING": case "UNASSESSED": case "CONNECTING": return null;
+    default: return row.processSuccess === false && !isOldValue(row) ? "PROCESS" : null;
   }
-  if (row.qualityAcceptable === false || row.processSuccess === false) {
-    return "is-bad";
-  }
-  const quality = String(valueOf(row, ["qualityLevel", "quality", "qualityCode"], "UNKNOWN")).toUpperCase();
-  if (["A", "GOOD", "OK", "SUCCESS", "100"].includes(quality) && row.stale !== true) {
-    return "is-good";
-  }
-  if (["BAD", "ERROR", "FAILED", "D", "0", "10", "20", "30", "40", "60", "70"].includes(quality)) {
-    return "is-bad";
-  }
-  return "";
 }
 
 export function realtimeStatusText(row: RealtimePointRow): string {
   switch (String(row.realtimeStatus || "UNASSESSED").toUpperCase()) {
-    case "GOOD": return "正常";
+    case "GOOD": return isGoodQuality(row) ? "正常" : isOldValue(row) ? "旧值" : "当前值未核实";
     case "WAITING": return "等待首次采集";
     case "CONNECTING": return "连接中";
     case "DISCONNECTED": return "连接已断开";
     case "COLLECT_ERROR": return "采集失败";
     case "BAD": return "采集失败";
     case "PROCESS_ERROR": return "处理失败";
+    case "CACHE_ERROR": return "缓存处理失败";
+    case "QUALITY_BAD": return "质量不合格";
     case "NO_VALUE": return "暂无有效采集值";
     case "CONFIG_ERROR": return "配置错误";
     case "COMM_ERROR": return "通信失败";
@@ -190,6 +206,9 @@ function realtimeFailureText(failureType: string): string {
     case "COMM_ERROR": return "通信失败";
     case "MAPPING_ERROR": return "映射错误";
     case "DECODE_ERROR": return "解码失败";
+    case "PROCESS_ERROR": return "处理失败";
+    case "CACHE_ERROR": return "缓存处理失败";
+    case "QUALITY_BAD": return "质量不合格";
     case "NO_VALUE": return "无有效值";
     case "BAD": return "采集失败";
     default: return failureType;
@@ -208,7 +227,11 @@ export function realtimeDeviceHealthText(health?: string): string {
 }
 
 export function realtimeErrorText(row: RealtimePointRow): string {
-  return String(row.errorMessage || row.processMessage || realtimeStatusText(row));
+  if (isOldValue(row)) return "请核对最近读取和连接状态，不要将旧值用于当前判断。";
+  if (row.failureType === "CONFIG_ERROR") return "核对点位地址、数据类型和启用状态。";
+  if (failureGroup(row) === "PROCESS") return "核对解析、转换和质量处理结果。";
+  if (failureGroup(row) === "READ") return "核对连接和点位返回值。";
+  return realtimeStatusText(row);
 }
 
 export function realtimeProcessingText(row: RealtimePointRow): string {
@@ -254,7 +277,7 @@ function isGoodQuality(row: RealtimePointRow): boolean {
   if (row.qualityAvailable === false || row.qualityAcceptable === false || row.processSuccess === false || row.stale === true) {
     return false;
   }
-  if (row.realtimeStatus && (row.realtimeStatus !== "GOOD" || row.value === null || row.value === undefined)) {
+  if (row.realtimeStatus !== "GOOD" || row.failureType || row.value === null || row.value === undefined) {
     return false;
   }
   const quality = String(valueOf(row, ["qualityLevel", "quality", "qualityCode"], "")).toUpperCase();

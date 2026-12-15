@@ -1,4 +1,6 @@
-import { createLocalPointId } from "@/features/device/utils/local-device-utils";
+import { createLocalPointId, defaultCollectionMode } from "@/features/device/utils/local-device-utils";
+import { createUniqueCode } from "./point-draft-utils";
+import type { DebugAddition } from "@/api/device-debug.api";
 import type { RealtimePointRow } from "@/types/monitor";
 import type { DataPoint } from "@/types/point";
 import type { ProtocolFieldConfig } from "@/types/protocol";
@@ -12,6 +14,7 @@ export interface BuildIncrementalPointsOptions {
   dataType: string;
   readWrite: string;
   collectionMode?: string;
+  plannedAddresses?: string[];
 }
 
 export interface PointBatchEditPayload {
@@ -34,12 +37,48 @@ export interface PointLocationTarget {
   pointLabel: string;
 }
 
-export function defaultCollectionMode(protocolType?: string): string {
-  return String(protocolType || "").trim().toUpperCase() === "MQTT" ? "SUBSCRIPTION" : "POLLING";
+export { defaultCollectionMode };
+
+/** OPC UA 仅使用获准的完整 NodeId；不给浏览草稿附加写入、告警或上报能力。 */
+export function browsedPoint(target: DebugAddition, source: DataPoint[]): DataPoint {
+  const { pointId, deviceId, address, dataType, options } = target;
+  const pointCode = createUniqueCode(source, "point");
+  return { pointId, deviceId, address, dataType, pointCode, pointName: `点位 ${source.length + 1}`,
+    readWrite: "R", status: 1, alarmEnabled: 0, additionalConfig: { ...options, nodeId: address, reportEnabled: false } };
+}
+
+/** 同一设备内复制时保留协议参数，避免复用身份、采样状态和云字段。 */
+export function copyPointDraft(source: DataPoint, points: DataPoint[]): DataPoint {
+  const copy: DataPoint = JSON.parse(JSON.stringify(source));
+  for (const field of ["id", "createTime", "updateTime", "stableCount", "lastValue", "changeRate", "lastAdjustTime",
+    "reportFieldConflict", "currentCollectionInterval", "actualValue", "quality", "realtimeStatus"]) delete copy[field];
+  copy.pointId = createLocalPointId();
+  copy.pointCode = createUniqueCode(points, `${source.pointCode || "point"}_copy`);
+  copy.pointName = `${source.pointName || source.pointCode || "点位"} 副本`;
+  if (copy.additionalConfig?.reportField) {
+    const existing = new Set(points.map(point => point.additionalConfig?.reportField ?? point.pointCode));
+    let index = 0;
+    const base = `${copy.additionalConfig.reportField}_copy`;
+    let field = base;
+    while (existing.has(field)) field = `${base}_${++index}`;
+    copy.additionalConfig.reportField = field;
+  }
+  return copy;
+}
+
+export function matchesPoint(point: DataPoint, keyword: string, type = "", readWrite = "") {
+  const search = keyword.trim().toLowerCase();
+  return (!type || type === point.dataType) && (!readWrite || readWrite === point.readWrite)
+    && (!search || [point.pointName, point.pointCode, point.address, point.pointId]
+      .some(value => String(value ?? "").toLowerCase().includes(search)));
 }
 
 export function buildIncrementalPoints(options: BuildIncrementalPointsOptions): DataPoint[] {
-  const count = Math.max(0, options.count);
+  const { count, plannedAddresses } = options;
+  if (!Number.isSafeInteger(count) || count < 1 || count > 1000
+      || !Number.isSafeInteger(options.addressStep) || options.addressStep < 1) throw new Error("数量或步长无效");
+  if (plannedAddresses && (plannedAddresses.length !== count || new Set(plannedAddresses).size !== count
+      || plannedAddresses.some(value => !value?.trim()))) throw new Error("规划地址不完整或重复，请重新预览");
   const collectionMode = options.collectionMode || "POLLING";
   return Array.from({ length: count }, (_unused, index) => {
     const suffix = String(index + 1).padStart(3, "0");
@@ -47,7 +86,7 @@ export function buildIncrementalPoints(options: BuildIncrementalPointsOptions): 
       pointId: createLocalPointId(),
       pointCode: `${options.pointCodePrefix}_${suffix}`,
       pointName: `${options.pointNamePrefix}${suffix}`,
-      address: incrementAddress(options.baseAddress, index * options.addressStep),
+      address: plannedAddresses?.[index] ?? incrementAddress(options.baseAddress, index * options.addressStep),
       dataType: options.dataType,
       readWrite: options.readWrite,
       collectionMode,
@@ -158,8 +197,10 @@ export function parseJsonTextarea<T>(text: string, fallback: T): T {
 }
 
 function incrementAddress(baseAddress: string, offset: number): string {
+  // 只保留纯数字旧调用；复合地址必须使用后端按协议给出的结果，禁止回退复制原地址。
+  if (!/^\d+$/.test(baseAddress)) throw new Error("复合地址必须先按协议规划");
   const numberValue = Number(baseAddress);
-  if (!Number.isFinite(numberValue)) return baseAddress;
+  if (!Number.isSafeInteger(numberValue + offset)) throw new Error("地址超过安全整数范围");
   return String(numberValue + offset).padStart(baseAddress.length, "0");
 }
 

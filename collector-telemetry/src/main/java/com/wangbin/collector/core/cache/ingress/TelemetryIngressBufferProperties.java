@@ -25,4 +25,8 @@ public class TelemetryIngressBufferProperties {
 
     @Min(1)
     private int localQueueCapacity = 10_000;
+
+    /** 可选，每个 Redis 待处理或隔离列表各自的条数上限，默认十万，正整数，重启生效；不裁剪存量。 */
+    @Min(1)
+    private int redisQueueCapacity = 100_000;
 }

@@ -8,6 +8,7 @@
         </div>
       </div>
       <div class="heading-actions">
+        <OperationAuditDrawer />
         <button type="button" class="log-auto-refresh" :class="{ 'is-active': logAutoRefresh }" :aria-pressed="logAutoRefresh" @click="toggleAutoRefresh">
           <span class="log-toggle-track" aria-hidden="true"><i></i></span>
           {{ logAutoRefresh ? '停止自动刷新' : '自动刷新' }} · 5 秒
@@ -174,6 +175,7 @@ import { ApiRequestError } from "@/api/http";
 import { getExceptionStats } from "@/api/monitor.api";
 import { getOpsLogs, normalizeLogRows } from "@/api/ops.api";
 import OperationSourceStatus from "@/components/ui/OperationSourceStatus.vue";
+import OperationAuditDrawer from "@/features/log/components/OperationAuditDrawer.vue";
 import {
   buildLogExportFilename,
   buildLogQueryParams,

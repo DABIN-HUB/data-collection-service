@@ -2,7 +2,6 @@ package com.wangbin.collector.core.collector.protocol.modbus.base;
 
 
 import com.wangbin.collector.common.constant.CommonMapKeys;
-import com.wangbin.collector.common.config.ThreadPoolFallbacks;
 import com.wangbin.collector.common.domain.entity.DataPoint;
 import com.wangbin.collector.common.domain.entity.DeviceConnection;
 import com.wangbin.collector.common.enums.DataType;
@@ -10,23 +9,23 @@ import com.wangbin.collector.common.enums.Parity;
 import com.wangbin.collector.core.collector.protocol.base.ConnectionBackedCollector;
 import com.wangbin.collector.core.collector.protocol.modbus.domain.ModbusAddress;
 import com.wangbin.collector.core.collector.protocol.modbus.domain.ModbusAddressMode;
+import com.wangbin.collector.core.collector.protocol.modbus.domain.ModbusAddressParser;
 import com.wangbin.collector.core.collector.protocol.modbus.domain.RegisterType;
 import com.wangbin.collector.core.collector.protocol.modbus.plan.ModbusReadPlan;
 import com.wangbin.collector.core.collector.protocol.modbus.plan.ModbusReadPlanBuilder;
 import com.wangbin.collector.core.collector.protocol.modbus.plan.PointOffset;
 import com.wangbin.collector.core.collector.protocol.modbus.utils.ModbusUtils;
+import com.wangbin.collector.core.collector.scheduler.CollectionTaskGuard;
+import com.wangbin.collector.core.connection.adapter.ConnectionAdapter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 
 import java.nio.ByteOrder;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.stream.Collectors;
+import java.util.function.BooleanSupplier;
 
 /**
  * Modbus采集器抽象基类
@@ -36,24 +35,22 @@ public abstract class AbstractModbusCollector extends ConnectionBackedCollector 
 
     private static final int MAX_WRITE_REGISTERS = 123;
     private static final int MAX_WRITE_COILS = 1968;
-    private static final ExecutorService DEFAULT_MODBUS_READ_EXECUTOR = Executors.newFixedThreadPool(
-            Math.max(2, Runtime.getRuntime().availableProcessors()),
-            runnable -> {
-                Thread thread = new Thread(runnable, "modbus-read-shared");
-                thread.setDaemon(true);
-                return thread;
-            });
 
     protected int timeout = 3000;
     protected volatile List<ModbusReadPlan> readPlans = List.of();
+    private volatile ReadIndex readIndex = new ReadIndex(null, Map.of());
+    protected CollectionTaskGuard requestTaskGuard;
 
     // 订阅缓存
     protected final Map<RegisterType, Map<Integer, DataPoint>> registerCache = new ConcurrentHashMap<>();
     private Executor modbusReadExecutor;
 
-    /**
-     * 注入 Modbus 批量读取线程池。
-     */
+    @Autowired(required = false)
+    public void setRequestTaskGuard(CollectionTaskGuard guard) {
+        requestTaskGuard = guard;
+    }
+
+    /** 保留已有执行器注入接口；批读本身不向采集池二次提交。 */
     @Autowired(required = false)
     public void setModbusReadExecutor(@Qualifier("asyncCollectorExecutor") Executor modbusReadExecutor) {
         this.modbusReadExecutor = modbusReadExecutor;
@@ -67,12 +64,30 @@ public abstract class AbstractModbusCollector extends ConnectionBackedCollector 
      */
     @Override
     protected void buildReadPlans(String deviceId, List<DataPoint> points) {
-        this.readPlans = ModbusReadPlanBuilder.build(deviceId,
+        List<ModbusReadPlan> plans = ModbusReadPlanBuilder.build(deviceId,
                 points,
                 this::resolveUnitId,
                 this::parseModbusAddressForPoint
         );
-        log.info("Modbus 读取计划构建完成，计划数: {}", readPlans.size());
+        // 只在计划重建时索引全表，小批次不扫描其他站号或未到期的点。
+        Map<String, PlannedPoint> index = new HashMap<>();
+        for (ModbusReadPlan plan : plans) {
+            for (PointOffset offset : plan.getPointOffsets()) {
+                index.put(offset.getPointId(), new PlannedPoint(plan, offset));
+            }
+        }
+        readIndex = new ReadIndex(deviceId, Collections.unmodifiableMap(index));
+        readPlans = plans;
+        log.info("Modbus 读取计划构建完成，计划数: {}", plans.size());
+    }
+
+    private record ReadIndex(String deviceId, Map<String, PlannedPoint> byPoint) {
+    }
+
+    private record PlannedPoint(ModbusReadPlan plan, PointOffset offset) {
+        ModbusAddress address() {
+            return new ModbusAddress(plan.getRegisterType(), plan.getStartAddress() + offset.getOffset());
+        }
     }
 
     protected ModbusAddress parseModbusAddressForPoint(DataPoint point, String address) {
@@ -81,73 +96,11 @@ public abstract class AbstractModbusCollector extends ConnectionBackedCollector 
         if (configuredMode == null && connection != null) configuredMode = connection.getProperty("addressMode");
         ModbusAddressMode mode = ModbusAddressMode.from(configuredMode);
         Object configuredType = point.getAdditionalConfig("registerType");
-        RegisterType registerType = resolveRegisterType(configuredType);
-        return parseModbusAddress(address, mode, registerType);
-    }
-
-    private RegisterType parseRegisterTypeToken(String token) {
-        String normalized = token == null ? "" : token.trim().toUpperCase(Locale.ROOT);
-        return switch (normalized) {
-            case "0", "COIL" -> RegisterType.COIL;
-            case "1", "DISCRETE_INPUT" -> RegisterType.DISCRETE_INPUT;
-            case "3", "INPUT_REGISTER" -> RegisterType.INPUT_REGISTER;
-            case "4", "HOLDING_REGISTER" -> RegisterType.HOLDING_REGISTER;
-            default -> throw new IllegalArgumentException("Unsupported Modbus register type: " + token);
-        };
-    }
-
-    private RegisterType resolveRegisterType(Object value) {
-        return value == null ? null : parseRegisterTypeToken(value.toString());
-    }
-
-    private ModbusAddress parseModbusAddress(String address, ModbusAddressMode mode, RegisterType configuredType) {
-        if (address == null || address.isBlank()) {
-            throw new IllegalArgumentException("Modbus address cannot be empty");
-        }
-        String text = address.trim();
-        boolean typed = text.contains("x") || text.contains("X") || text.contains(":");
-        if (typed) {
-            String[] parts = text.split("[xX:]");
-            if (parts.length != 2) throw new IllegalArgumentException("Invalid Modbus address: " + address);
-            RegisterType type = parseRegisterTypeToken(parts[0]);
-            int value = parseAddressNumber(parts[1], address);
-            // 0x00001 的前导零也属于五位引用地址，不能按整数 1 当作原始偏移。
-            boolean reference = parts[1].length() == 5
-                    && parts[1].charAt(0) == parts[0].charAt(0)
-                    && Character.isDigit(parts[1].charAt(0));
-            int offset = reference || value >= 10000 ? value % 10000 - 1 : value;
-            return new ModbusAddress(type, validateOffset(offset, address));
-        }
-        int value = parseAddressNumber(text, address);
-        if (mode == ModbusAddressMode.RAW_OFFSET || (mode == ModbusAddressMode.AUTO_COMPAT && value < 10000)) {
-            RegisterType type = configuredType != null ? configuredType : RegisterType.HOLDING_REGISTER;
-            return new ModbusAddress(type, validateOffset(value, address));
-        }
-        return parseReferenceAddress(value, address);
-    }
-
-    private int parseAddressNumber(String value, String address) {
-        try {
-            return Integer.parseInt(value.trim());
-        } catch (NumberFormatException exception) {
-            throw new IllegalArgumentException("Invalid Modbus address: " + address);
-        }
-    }
-
-    private int validateOffset(int offset, String address) {
-        if (offset < 0 || offset > 65535) {
-            throw new IllegalArgumentException("Modbus address out of range: " + address);
-        }
-        return offset;
-    }
-
-    private ModbusAddress parseReferenceAddress(int reference, String address) {
-        RegisterType type = parseRegisterTypeToken(String.valueOf(reference / 10000));
-        return new ModbusAddress(type, validateOffset(reference % 10000 - 1, address));
+        return ModbusAddressParser.parse(address, mode, ModbusAddressParser.resolveRegisterType(configuredType));
     }
 
     public ModbusAddress parseModbusAddress(String addressStr) {
-        return parseModbusAddress(addressStr, ModbusAddressMode.AUTO_COMPAT, null);
+        return ModbusAddressParser.parse(addressStr, ModbusAddressMode.AUTO_COMPAT, null);
     }
 
     /**
@@ -192,28 +145,74 @@ public abstract class AbstractModbusCollector extends ConnectionBackedCollector 
         return status;
     }
 
-    /**
-     * 执行当前业务逻辑。
-     */
+    /** 在外层采集任务的线程和连接租约内顺序执行，不等待同池子任务。 */
     @Override
     protected Map<String, Object> doReadPoints(List<DataPoint> points) {
-        if (readPlans.isEmpty()) {
-            return Collections.emptyMap();
+        if (points == null || points.isEmpty()) return Map.of();
+        ReadIndex index = readIndex;
+        String deviceId = deviceInfo != null ? deviceInfo.getDeviceId() : index.deviceId();
+        if (deviceId == null) return Map.of();
+        long generation = runtimeGeneration;
+        BooleanSupplier sourceCurrent = captureBatchSource(deviceId);
+        Map<String, Object> results = new LinkedHashMap<>();
+        Map<ModbusReadPlan, List<DataPoint>> groups = new LinkedHashMap<>();
+        Set<String> requested = new HashSet<>();
+        for (DataPoint point : points) {
+            if (!batchTaskCurrent(deviceId, generation)) return results;
+            if (point == null || point.getPointId() == null || point.getPointId().isBlank()
+                    || !requested.add(point.getPointId())) continue;
+            PlannedPoint planned = index.byPoint().get(point.getPointId());
+            try {
+                ModbusAddress address = parseModbusAddressForPoint(point, point.getAddress());
+                if (planned == null || !Objects.equals(deviceId, point.getDeviceId())
+                        || !Objects.equals(deviceId, planned.plan().getDeviceId())
+                        || planned.plan().getUnitId() != resolveUnitId(point)
+                        || !planned.address().equals(address)
+                        || !Objects.equals(planned.offset().getDataType(), point.getDataType())) {
+                    throw new IllegalArgumentException("点位与当前 Modbus 读取计划不匹配");
+                }
+                groups.computeIfAbsent(planned.plan(), ignored -> new ArrayList<>()).add(point);
+            } catch (Exception error) {
+                recordReadFailure(results, List.of(point.getPointId()), error);
+            }
         }
-
-        Map<String, Object> results = new ConcurrentHashMap<>();
-        Map<Integer, List<ModbusReadPlan>> groupedPlans = readPlans.stream()
-                .collect(Collectors.groupingBy(ModbusReadPlan::getUnitId, LinkedHashMap::new, Collectors.toList()));
-
-        List<CompletableFuture<Void>> futures = new ArrayList<>();
-        for (List<ModbusReadPlan> group : groupedPlans.values()) {
-            futures.add(CompletableFuture.runAsync(
-                    () -> group.forEach(plan -> processReadPlan(plan, results)),
-                    resolveModbusReadExecutor()));
+        for (var group : groups.entrySet()) {
+            ModbusReadPlan original = group.getKey();
+            // 只在原计划内拆分，不能越过被剔除的地址，也不能合并相邻的限长分帧。
+            List<ModbusReadPlan> selected = group.getValue().size() == original.getPointOffsets().size()
+                    ? List.of(original)
+                    : ModbusReadPlanBuilder.build(deviceId, group.getValue(), ignored -> original.getUnitId(),
+                            (point, ignored) -> index.byPoint().get(point.getPointId()).address());
+            for (ModbusReadPlan plan : selected) {
+                // 配置核对可能等待读锁，返回后再校验任务截止与代次。
+                if (!sourceCurrent.getAsBoolean() || readIndex != index || !batchTaskCurrent(deviceId, generation)) {
+                    return results;
+                }
+                processReadPlan(plan, results);
+            }
         }
-
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
         return results;
+    }
+
+    /** 回执包含调度层的单调截止时间，不能按站号或分帧重新开始计时。 */
+    protected boolean batchTaskCurrent(String deviceId, long generation) {
+        if (Thread.currentThread().isInterrupted() || runtimeGeneration != generation) return false;
+        if (requestTaskGuard == null) return true;
+        var task = requestTaskGuard.captureCurrentContext();
+        return (task == null || (Objects.equals(task.deviceId(), deviceId) && task.generation() == generation
+                && (task.receipt() == null || !task.receipt().isCancelled())))
+                && (generation == 0L || requestTaskGuard.isCurrent(deviceId, generation));
+    }
+
+    /** 整批绑定原配置和原连接；不持有配置锁或连接锁等待网络。 */
+    protected BooleanSupplier captureBatchSource(String deviceId) {
+        long version = runtimeConfigVersion;
+        ConnectionAdapter<?> adapter = connectionManager == null ? null : connectionManager.getConnection(deviceId);
+        Object client = adapter == null ? null : adapter.getClient();
+        return () -> runtimeConfigVersion == version
+                && (configManager == null || configManager.getDeviceConfigVersion(deviceId) == version)
+                && (connectionManager == null || (adapter != null && connectionManager.getConnection(deviceId) == adapter
+                    && client != null && adapter.getClient() == client)) && isConnected();
     }
 
     /**
@@ -308,48 +307,38 @@ public abstract class AbstractModbusCollector extends ConnectionBackedCollector 
         }
     }
 
-    /**
-     * 处理当前业务流程。
-     */
+    /** 通信错误只影响当前帧；解码错误只影响当前点。 */
     private void processReadPlan(ModbusReadPlan plan, Map<String, Object> results) {
+        byte[] raw;
         try {
-            byte[] raw = getModbusTransport().read(
+            raw = getModbusTransport().read(
                     plan.getUnitId(),
                     plan.getRegisterType(),
                     plan.getStartAddress(),
                     plan.getQuantity());
-
-            if (plan.getRegisterType() == RegisterType.COIL ||
-                    plan.getRegisterType() == RegisterType.DISCRETE_INPUT) {
-                List<Boolean> boolValues = ModbusUtils.getCoilValues(raw, plan.getQuantity(), getModbusParity());
-                for (PointOffset pointOffset : plan.getPointOffsets()) {
-                    Boolean value = null;
-                    int offset = pointOffset.getOffset();
-                    if (offset >= 0 && offset < boolValues.size()) {
-                        value = boolValues.get(offset);
-                    }
-                    results.put(pointOffset.getPointId(), value);
-                }
-            } else {
-                for (PointOffset pointOffset : plan.getPointOffsets()) {
-                    Object value = ModbusUtils.parseValue(
-                            raw,
-                            pointOffset.getOffset(),
-                            DataType.valueOf(pointOffset.getDataType()),
-                            getModbusByteOrder());
-                    results.put(pointOffset.getPointId(), value);
-                }
-            }
-
-        } catch (Exception e) {
-            log.error("ReadPlan 执行失败: unitId={}, type={}, addr={}",
-                    plan.getUnitId(),
-                    plan.getRegisterType(),
-                    plan.getStartAddress(),
-                    e);
-            // ConcurrentHashMap 不允许写入 null。计划读取失败时保持点位缺失，
-            // 由上层按空结果判定本轮采集失败，避免真实异常被二次 NPE 覆盖。
+        } catch (Exception error) {
+            if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+            recordReadFailure(results, plan.getPointOffsets().stream().map(PointOffset::getPointId).toList(), error);
+            return;
         }
+        boolean bits = plan.getRegisterType() == RegisterType.COIL || plan.getRegisterType() == RegisterType.DISCRETE_INPUT;
+        for (PointOffset offset : plan.getPointOffsets()) {
+            try {
+                Object value = bits ? ModbusUtils.parseCoilValue(raw, offset.getOffset(), getModbusParity())
+                        : ModbusUtils.parseValue(raw, offset.getOffset(), DataType.valueOf(offset.getDataType()),
+                                getModbusByteOrder());
+                if (value == null) throw new IllegalStateException("Modbus 响应缺少点位值");
+                results.put(offset.getPointId(), value);
+            } catch (Exception error) {
+                recordReadFailure(results, List.of(offset.getPointId()), error);
+            }
+        }
+    }
+
+    /** 普通模板保留缺值语义，支持失败快照的实现可回填原异常。 */
+    protected void recordReadFailure(Map<String, Object> results, List<String> pointIds, Exception error) {
+        log.error("Modbus 读取失败: 设备={}, 首点={}, 点数={}", deviceInfo != null ? deviceInfo.getDeviceId() : null,
+                pointIds.get(0), pointIds.size(), error);
     }
 
     /**
@@ -501,15 +490,9 @@ public abstract class AbstractModbusCollector extends ConnectionBackedCollector 
         return resolveUnitId(point);
     }
 
-    /**
-     * 解析或转换业务数据。
-     */
+    /** 兼容已有子类的执行器查询；无注入时不再创建后台线程池。 */
     protected Executor resolveModbusReadExecutor() {
-        return ThreadPoolFallbacks.preferExecutor(
-                modbusReadExecutor,
-                DEFAULT_MODBUS_READ_EXECUTOR,
-                "AbstractModbusCollector",
-                "modbus-read-shared");
+        return modbusReadExecutor != null ? modbusReadExecutor : Runnable::run;
     }
 
     protected abstract ModbusTransport getModbusTransport();

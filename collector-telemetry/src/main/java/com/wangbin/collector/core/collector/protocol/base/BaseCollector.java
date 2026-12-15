@@ -15,6 +15,9 @@ import com.wangbin.collector.core.config.manager.ConfigManager;
 import com.wangbin.collector.core.config.model.DeviceContext;
 import com.wangbin.collector.core.collector.ingress.TelemetryIngressService;
 import com.wangbin.collector.core.collector.runtime.AcquisitionRuntimeTracker;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.TimeSource;
+import com.wangbin.collector.core.processor.ProcessResultMetadataKeys;
 import com.wangbin.collector.core.collector.runtime.SubscriptionFallbackStrategy;
 import com.wangbin.collector.core.collector.runtime.SubscriptionRuntimeMode;
 import com.wangbin.collector.core.port.DeviceDataActivityReporter;
@@ -58,10 +61,23 @@ public abstract class BaseCollector implements ProtocolCollector,
     protected TelemetryIngressService telemetryIngressService;
     protected DeviceDataActivityReporter deviceDataActivityReporter;
     private AcquisitionRuntimeTracker acquisitionRuntimeTracker;
+    private volatile AcquisitionRuntimeTracker.DriverReadObservation driverReadObservation;
 
     @Autowired(required = false)
     public void setAcquisitionRuntimeTracker(AcquisitionRuntimeTracker tracker) {
         this.acquisitionRuntimeTracker = tracker;
+    }
+
+    /** 在本代采集窗口建立后由已接入的驱动显式绑定，未接入者不报告零次。 */
+    protected final void bindDriverReadObservation() {
+        driverReadObservation = acquisitionRuntimeTracker == null || deviceInfo == null ? null
+                : acquisitionRuntimeTracker.bindDriverReads(deviceInfo.getDeviceId(), runtimeGeneration);
+    }
+
+    /** 请求构建成功后、调用驱动读取前记录一次；不依赖响应成功，不含驱动内部拆包或重试。 */
+    protected final void recordDriverReadRequest() {
+        var observation = driverReadObservation;
+        if (observation != null) observation.started();
     }
 
     /** 子类仅在真实协议握手/订阅确认后调用，代次不匹配的旧采集器事件会被忽略。 */
@@ -254,22 +270,15 @@ protected volatile boolean connected = false;
      */
     @Override
     public Object readPoint(DataPoint point) throws CollectorException {
-            checkConnection();
-            resetInvocationProcessResults();
-
+        resetInvocationProcessResults();
+        long generation = runtimeGeneration;
+        long version = invocationConfigVersion.get();
         long startTime = System.currentTimeMillis();
+        checkReadConnection(Collections.singletonList(point), startTime, generation, version);
         try {
             log.debug("读取 点位 {}.{}", deviceInfo.getDeviceId(), point.getPointName());
 
-            Object rawValue = doReadPoint(point);
-            Object processedValue = convertData(point, rawValue);
-
-            ProcessContext context = new ProcessContext();
-            context.addAttribute(CommonMapKeys.DEVICE_ID, deviceInfo.getDeviceId());
-            ProcessResult processResult = dataQualityProcessor.process(context, point, processedValue);
-            enrichTelemetryMetadata(processResult, rawValue, processedValue,
-                    readSampleAt(point, startTime), readSampleSource(point));
-            lastProcessResults.put(point.getPointId(), processResult);
+            ProcessResult processResult = processRead(point, doReadPoint(point), startTime, generation, version);
             invocationProcessResults.set(Map.of(point.getPointId(), processResult.snapshot()));
 
             if (!processResult.isSuccess()) {
@@ -288,12 +297,15 @@ protected volatile boolean connected = false;
             return finalValue;
         } catch (Exception e) {
             invocationProcessResults.remove();
+            interruptRead(point, startTime, generation, version);
             totalErrorCount.incrementAndGet();
             lastError = e.getMessage();
             log.error("点位 读取 失败 {}.{}", deviceInfo.getDeviceId(), point.getPointName(), e);
             recordException(e, point);
             throw new CollectorException("点位读取失败", deviceInfo.getDeviceId(),
                     point.getPointId(), DataQuality.DEVICE_ERROR);
+        } finally {
+            finishInvocationProcessResults();
         }
     }
 
@@ -303,10 +315,11 @@ protected volatile boolean connected = false;
  */
 @Override
     public Map<String, Object> readPoints(List<DataPoint> points) throws CollectorException {
-            checkConnection();
-            resetInvocationProcessResults();
-
+        resetInvocationProcessResults();
+        long generation = runtimeGeneration;
+        long version = invocationConfigVersion.get();
         long startTime = System.currentTimeMillis();
+        checkReadConnection(points, startTime, generation, version);
         Map<String, Object> results = new HashMap<>();
         Map<String, ProcessResult> batchProcessResults = new LinkedHashMap<>();
 
@@ -331,24 +344,19 @@ protected volatile boolean connected = false;
             for (DataPoint point : validPoints) {
                 String pointId = point.getPointId();
                 try {
-                    if (!rawValues.containsKey(pointId)) {
+                    if (rawValues == null || !rawValues.containsKey(pointId)) {
+                        interruptRead(point, startTime, generation, version);
                         continue;
                     }
                     Object rawValue = rawValues.get(pointId);
 
                     if (rawValue == null) {
+                        interruptRead(point, startTime, generation, version);
                         results.put(pointId, null);
                         continue;
                     }
 
-                    Object processedValue = convertData(point, rawValue);
-
-                    ProcessContext context = new ProcessContext();
-                    context.addAttribute(CommonMapKeys.DEVICE_ID, deviceInfo.getDeviceId());
-                    ProcessResult processResult = dataQualityProcessor.process(context, point, processedValue);
-                    enrichTelemetryMetadata(processResult, rawValue, processedValue,
-                    readSampleAt(point, startTime), readSampleSource(point));
-                    lastProcessResults.put(pointId, processResult);
+                    ProcessResult processResult = processRead(point, rawValue, startTime, generation, version);
                     batchProcessResults.put(pointId, processResult.snapshot());
 
                     if (!processResult.isSuccess()) {
@@ -358,6 +366,7 @@ protected volatile boolean connected = false;
 
                     results.put(pointId, processResult.getFinalValue());
                 } catch (Exception e) {
+                    interruptRead(point, startTime, generation, version);
                     log.error("处理点位数据失败: {}.{}", deviceInfo.getDeviceId(), point.getPointName(), e);
                     recordException(e, point);
                     results.put(pointId, null);
@@ -374,12 +383,69 @@ protected volatile boolean connected = false;
             return results;
         } catch (Exception e) {
             invocationProcessResults.remove();
+            if (points != null) {
+                for (DataPoint point : points) {
+                    if (point != null && !results.containsKey(point.getPointId())) {
+                        interruptRead(point, startTime, generation, version);
+                    }
+                }
+            }
             totalErrorCount.incrementAndGet();
             lastError = e.getMessage();
             log.error("批量点位读取失败: {}", deviceInfo.getDeviceId(), e);
             recordException(e, null);
             throw new CollectorException("批量点位读取失败", deviceInfo.getDeviceId(), null, e);
+        } finally {
+            finishInvocationProcessResults();
         }
+    }
+
+    /** 同一协议观测的值、质量和时间必须一起交接，不能在转换后重新查询可变缓存。 */
+    protected interface ReadSample {
+        Object value();
+        int quality();
+        long collectTime();
+        TimeSource timeSource();
+        String source();
+    }
+
+    private ProcessResult processRead(DataPoint point, Object reading, long startedAt, long generation, long version) {
+        ReadSample sample = reading instanceof ReadSample observation ? observation : null;
+        Object raw = sample == null ? reading : sample.value();
+        Object converted = convertData(point, raw);
+        long at = sample == null ? readSampleAt(point, startedAt) : sample.collectTime();
+        String source = sample == null ? readSampleSource(point) : sample.source();
+        int quality = sample == null ? DataQuality.GOOD.getCode() : sample.quality();
+        ProcessContext context = DataQualityProcessor.sampleContext(deviceInfo.getDeviceId(), generation, version, at, quality);
+        context.addAttribute(ProcessResultMetadataKeys.SOURCE, source);
+        ProcessResult result = dataQualityProcessor.process(context, point, converted);
+        enrichTelemetryMetadata(result, raw, converted, at, source);
+        if (sample != null) {
+            result.addMetadata(ProcessResultMetadataKeys.CONFIG_VERSION, version);
+            result.setQuality(Math.min(result.getQuality(), quality));
+            result.addMetadata(ProcessResultMetadataKeys.COLLECT_TIME_SOURCE, sample.timeSource().name());
+        }
+        lastProcessResults.put(point.getPointId(), result);
+        return result;
+    }
+
+    /** 连接检查失败也属于缺读，保留原连接异常，不包装成协议读取异常。 */
+    private void checkReadConnection(List<DataPoint> points, long at, long generation, long version) {
+        try {
+            checkConnection();
+        } catch (RuntimeException failure) {
+            clearInvocationProcessResults();
+            if (points != null) {
+                for (DataPoint point : points) interruptRead(point, at, generation, version);
+            }
+            throw failure;
+        }
+    }
+
+    private void interruptRead(DataPoint point, long at, long generation, long version) {
+        if (point == null || !point.isEnabled() || "W".equalsIgnoreCase(point.getReadWrite())
+                || dataQualityProcessor == null || deviceInfo == null) return;
+        dataQualityProcessor.interruptRead(deviceInfo.getDeviceId(), point, generation, version, at);
     }
 
 
@@ -800,7 +866,20 @@ protected volatile boolean connected = false;
      * 数据转换
      */
     protected Object convertData(DataPoint point, Object rawValue) {
-        return valueConverter.convertData(point, rawValue);
+        // 在统一转换器调用处计时，避免依赖对受保护方法或同类调用的代理拦截。
+        var observation = acquisitionRuntimeTracker == null || deviceInfo == null ? null
+                : acquisitionRuntimeTracker.beginStage(deviceInfo.getDeviceId(), runtimeGeneration,
+                        AcquisitionDiagnostics.Stage.CONVERT);
+        if (observation == null) return valueConverter.convertData(point, rawValue);
+        long start = System.nanoTime();
+        AcquisitionDiagnostics.Outcome status = AcquisitionDiagnostics.Outcome.FAILED;
+        try {
+            Object result = valueConverter.convertData(point, rawValue);
+            if (result != null) status = AcquisitionDiagnostics.Outcome.COMPLETED;
+            return result;
+        } finally {
+            observation.finish(status, System.nanoTime() - start, -1L);
+        }
     }
 
     /**
@@ -821,11 +900,7 @@ protected volatile boolean connected = false;
         return pointId == null ? null : lastProcessResults.get(pointId);
     }
 
-    /**
-     * 获取并清理当前采集调用生成的处理结果快照。
-     *
-     * @return 当前调用的处理结果
-     */
+    /** 默认采用本轮采集端的读取起点；协议可提供更早的原始观测时间。 */
     protected long readSampleAt(DataPoint point, long requestedAt) {
         return requestedAt;
     }
@@ -966,19 +1041,21 @@ protected volatile boolean connected = false;
             return null;
         }
 
-        String resolvedDeviceId = point.getDeviceId();
-        if ((resolvedDeviceId == null || resolvedDeviceId.isBlank()) && deviceInfo != null) {
-            resolvedDeviceId = deviceInfo.getDeviceId();
-        }
+        String resolvedDeviceId = deviceInfo == null ? null : deviceInfo.getDeviceId();
+        if (resolvedDeviceId == null || !resolvedDeviceId.equals(point.getDeviceId())) return null;
+        long generation = runtimeGeneration;
+        long version = runtimeConfigVersion;
         long collectTime = System.currentTimeMillis();
 
         try {
             Object processedValue = convertData(point, rawValue);
 
-            ProcessContext context = new ProcessContext();
-            context.addAttribute(CommonMapKeys.DEVICE_ID, resolvedDeviceId);
+            ProcessContext context = DataQualityProcessor.sampleContext(resolvedDeviceId, generation, version,
+                    collectTime, DataQuality.GOOD.getCode());
             ProcessResult processResult = dataQualityProcessor.process(context, point, processedValue);
+            if (processResult.isSkipped() && processResult.getQuality() < 0) return processResult;
             enrichTelemetryMetadata(processResult, rawValue, processedValue, collectTime, "PUSH");
+            processResult.addMetadata(ProcessResultMetadataKeys.CONFIG_VERSION, version);
             lastProcessResults.put(point.getPointId(), processResult);
 
             if (!processResult.isSuccess()) {
@@ -987,7 +1064,7 @@ protected volatile boolean connected = false;
             }
 
             if (telemetryIngressService != null) {
-                telemetryIngressService.append(resolvedDeviceId, point, processResult, runtimeGeneration);
+                telemetryIngressService.append(resolvedDeviceId, point, processResult, generation);
             }
             // 推送入口成功不代表核心处理完成；活动事实由实时阶段提交成功后统一记录。
             lastActivityTime = System.currentTimeMillis();
@@ -1001,9 +1078,10 @@ protected volatile boolean connected = false;
                     "pushed telemetry process failed: " + e.getMessage(),
                     DataQuality.PROCESS_ERROR);
             enrichTelemetryMetadata(error, rawValue, null, collectTime, "PUSH");
+            error.addMetadata(ProcessResultMetadataKeys.CONFIG_VERSION, version);
             lastProcessResults.put(point.getPointId(), error);
             if (telemetryIngressService != null) {
-                telemetryIngressService.append(resolvedDeviceId, point, error, runtimeGeneration);
+                telemetryIngressService.append(resolvedDeviceId, point, error, generation);
             }
             return error;
         }
@@ -1017,7 +1095,15 @@ protected volatile boolean connected = false;
                                            Object processedValue,
                                            long collectTime,
                                            String source) {
+        // 已带时间的协议快照不改写来源，尤其不能把旧订阅缓存标记成本次轮询。
+        boolean supplied = result != null && result.getMetadata() != null
+                && result.getMetadata(ProcessResultMetadataKeys.COLLECT_TIME) != null;
         telemetryMetadataEnricher.enrich(result, rawValue, processedValue, collectTime, source);
+        if (!supplied && collectTime > 0L && result != null && result.getMetadata() != null) {
+            TimeSource basis = "POLLING".equals(source) ? TimeSource.COLLECTOR_READ
+                    : "PUSH".equals(source) ? TimeSource.COLLECTOR_PUSH : TimeSource.COLLECTION_METADATA;
+            result.addMetadata(ProcessResultMetadataKeys.COLLECT_TIME_SOURCE, basis.name());
+        }
         Long version = "POLLING".equals(source) ? invocationConfigVersion.get() : null;
         if (version == null) version = runtimeConfigVersion;
         if (version != null) result.addMetadata(

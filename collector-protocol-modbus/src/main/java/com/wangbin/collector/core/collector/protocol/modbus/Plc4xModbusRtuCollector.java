@@ -56,12 +56,13 @@ public class Plc4xModbusRtuCollector extends AbstractModbusCollector {
          */
         @Override
         public byte[] read(int unitId, RegisterType registerType, int startAddress, int quantity) throws Exception {
-            PlcReadResponse response = await(requireConnection().getClient()
+            var read = requireConnection().getClient()
                     .readRequestBuilder()
                     .addTagAddress(FIELD_NAME, Plc4xModbusTagBuilder.build(
                             registerType, startAddress, quantity, unitId))
-                    .build()
-                    .execute());
+                    .build();
+            recordDriverReadRequest();
+            PlcReadResponse response = await(read.execute());
             ensureResponseOk(response, FIELD_NAME, "read");
 
             return switch (registerType) {
@@ -128,6 +129,7 @@ public class Plc4xModbusRtuCollector extends AbstractModbusCollector {
      */
     @Override
     protected void doConnect() throws Exception {
+        bindDriverReadObservation();
         log.info("Starting PLC4X Modbus 串口 连接:{}", deviceInfo.getDeviceId());
         DeviceConnection connectionConfig = requireConnectionConfig();
 

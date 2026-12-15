@@ -18,7 +18,7 @@ import java.util.Map;
 /**
  * 告警确认服务。
  *
- * <p>Redis 可用时确认记录跨应用重启保留；Redis 不可用时降级到当前进程内存。</p>
+ * <p>明确关闭持久化时只在进程内保留；启用后读取或写入失败不得伪造首次确认。</p>
  */
 @Slf4j
 @Service
@@ -54,6 +54,12 @@ public class AlarmAcknowledgementService {
                                                           AlarmAcknowledgementRequest request) {
         String normalizedAlarmId = validateAlarmId(alarmId);
         AlarmAcknowledgement existing = findExisting(normalizedAlarmId);
+        if (existing == null) {
+            // 独立确认键过期或内存记录淘汰后，不得覆盖仍有快照凭据的首次确认。
+            existing = alarmStateTracker.acknowledged(normalizedAlarmId)
+                    .map(state -> new AlarmAcknowledgement(normalizedAlarmId, state.getAckedBy(), state.getAckedAt(),
+                            state.getAckNote(), state.getAckIdempotencyKey())).orElse(null);
+        }
         if (existing != null) {
             updateRuntimeState(existing);
             return existing;
@@ -106,18 +112,23 @@ public class AlarmAcknowledgementService {
             try {
                 List<String> keys = missing.stream().map(this::redisKey).toList();
                 List<String> payloads = redisTemplate.opsForValue().multiGet(keys);
-                if (payloads != null) {
+                if (payloads == null || payloads.size() != missing.size()) {
+                    throw new IllegalStateException("确认记录读取不完整");
+                } else {
                     for (int index = 0; index < Math.min(missing.size(), payloads.size()); index++) {
                         String payload = payloads.get(index);
                         if (!StringUtils.hasText(payload)) continue;
                         AlarmAcknowledgement acknowledgement = objectMapper.readValue(payload, AlarmAcknowledgement.class);
+                        if (!missing.get(index).equals(acknowledgement.alarmId())) {
+                            throw new IllegalStateException("确认记录身份不匹配");
+                        }
                         records.put(missing.get(index), acknowledgement);
                         result.put(missing.get(index), acknowledgement);
                     }
                     removeOldestIfNecessary();
                 }
             } catch (RuntimeException | JsonProcessingException exception) {
-                log.warn("批量读取告警确认记录失败，降级使用本地状态", exception);
+                throw new IllegalStateException("无法核实确认记录", exception);
             }
         }
         return Map.copyOf(result);
@@ -137,12 +148,12 @@ public class AlarmAcknowledgementService {
                 return null;
             }
             AlarmAcknowledgement acknowledgement = objectMapper.readValue(payload, AlarmAcknowledgement.class);
+            if (!alarmId.equals(acknowledgement.alarmId())) throw new IllegalStateException("确认身份不匹配");
             records.put(alarmId, acknowledgement);
             removeOldestIfNecessary();
             return acknowledgement;
         } catch (RuntimeException | JsonProcessingException exception) {
-            log.warn("读取告警确认记录失败，降级使用本地状态: alarmId={}", alarmId, exception);
-            return null;
+            throw new IllegalStateException("无法核实原确认记录", exception);
         }
     }
 
@@ -158,16 +169,16 @@ public class AlarmAcknowledgementService {
             String payload = objectMapper.writeValueAsString(acknowledgement);
             Duration ttl = Duration.ofSeconds(Math.max(1L, properties.getTtlSeconds()));
             Boolean inserted = redisTemplate.opsForValue().setIfAbsent(key, payload, ttl);
-            if (!Boolean.FALSE.equals(inserted)) {
+            if (Boolean.TRUE.equals(inserted)) {
                 return null;
             }
             String existingPayload = redisTemplate.opsForValue().get(key);
-            return StringUtils.hasText(existingPayload)
-                    ? objectMapper.readValue(existingPayload, AlarmAcknowledgement.class)
-                    : null;
+            if (!StringUtils.hasText(existingPayload)) throw new IllegalStateException("确认结果待核对");
+            AlarmAcknowledgement existing = objectMapper.readValue(existingPayload, AlarmAcknowledgement.class);
+            if (!acknowledgement.alarmId().equals(existing.alarmId())) throw new IllegalStateException("确认身份不匹配");
+            return existing;
         } catch (RuntimeException | JsonProcessingException exception) {
-            log.warn("持久化告警确认记录失败，降级保存在本地内存: alarmId={}", acknowledgement.alarmId(), exception);
-            return null;
+            throw new IllegalStateException("确认结果待核对，请回读确认记录", exception);
         }
     }
 

@@ -1,5 +1,6 @@
 package com.wangbin.collector.monitor.metrics;
 
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics;
 import com.wangbin.collector.core.collector.scheduler.PerformanceStatsSnapshot;
 import lombok.Builder;
 import lombok.Data;
@@ -17,6 +18,16 @@ import java.util.Map;
 @Data
 @Builder
 public class ConsoleRuntimeStatusSnapshot {
+    /** 按需加载的采集诊断明细；不扩大高频概览快照，不用空线程池替代采集失败。 */
+    public record AcquisitionDetail(AcquisitionDiagnostics acquisition,
+                                    Map<String, SystemResourceSnapshot.ThreadPoolSnapshot> executors,
+                                    Map<String, AcquisitionDiagnostics.QualityReport> quality) {
+        public AcquisitionDetail(AcquisitionDiagnostics acquisition,
+                                 Map<String, SystemResourceSnapshot.ThreadPoolSnapshot> executors) {
+            this(acquisition, executors, Map.of());
+        }
+    }
+
 
     /**
      * 整体健康级别。

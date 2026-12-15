@@ -24,6 +24,9 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadLocalRandom;
+import com.wangbin.collector.common.logging.RateLimitedLogReporter;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.locks.ReentrantLock;
@@ -58,6 +61,7 @@ public class ConnectionManager {
 
     private final Map<String, Registration> heartbeatInProgress = new ConcurrentHashMap<>();
     private final Set<Registration> retiredConnections = ConcurrentHashMap.newKeySet();
+    private final RateLimitedLogReporter heartbeatLogs = new RateLimitedLogReporter(log);
     private volatile boolean closed;
     private CollectionTaskGuard collectionTaskGuard;
 
@@ -69,6 +73,12 @@ public class ConnectionManager {
         private volatile boolean retired;
         private boolean resourcesClosed;
         private boolean removalNotified;
+        private volatile Future<?> heartbeat;
+        private volatile int failures;
+        private volatile long retryAt;
+        private volatile long attemptedAt;
+        private volatile long recoveredAt;
+        private volatile boolean reconnecting;
 
         private Registration(ConnectionAdapter adapter, String groupId, long generation) {
             this.adapter = adapter;
@@ -329,6 +339,7 @@ public class ConnectionManager {
         String deviceId = registration.adapter.getDeviceId();
         connections.remove(deviceId, registration);
         heartbeatInProgress.remove(deviceId, registration);
+        cancelHeartbeat(registration.heartbeat);
         if (registration.groupId != null) {
             Set<String> members = groupConnections.get(registration.groupId);
             if (members != null && members.remove(deviceId) && members.isEmpty()) {
@@ -411,7 +422,8 @@ public class ConnectionManager {
         String deviceId = connection.getDeviceId();
         Registration registration = registrationIfOwned(deviceId, connection);
         if (registration == null || !isCurrent(registration)) return;
-        if (heartbeatInProgress.putIfAbsent(deviceId, registration) != null) return;
+        if (System.currentTimeMillis() < registration.retryAt
+                || heartbeatInProgress.putIfAbsent(deviceId, registration) != null) return;
         Runnable task = () -> {
             try {
                 handleHeartbeat(registration);
@@ -424,10 +436,16 @@ public class ConnectionManager {
             return;
         }
         try {
-            heartbeatExecutor.submit(task);
+            Future<?> pending = heartbeatExecutor.submit(task);
+            registration.heartbeat = pending;
+            if (!isCurrent(registration)) {
+                cancelHeartbeat(pending);
+                heartbeatInProgress.remove(deviceId, registration);
+            }
         } catch (RejectedExecutionException e) {
             heartbeatInProgress.remove(deviceId, registration);
-            log.warn("心跳任务被拒绝:设备={}, 队列长度={}", deviceId, heartbeatQueueSize(), e);
+            deferHeartbeat(registration);
+            heartbeatLogs.warn("heartbeat-full", "心跳任务被拒绝，设备={}，队列长度={}", deviceId, heartbeatQueueSize());
         }
     }
 
@@ -444,25 +462,66 @@ public class ConnectionManager {
     /**
      * 处理当前业务流程。
      */
+    private void cancelHeartbeat(Future<?> pending) {
+        if (pending == null || pending.isDone()) return;
+        pending.cancel(true);
+        if (heartbeatExecutor instanceof ThreadPoolExecutor pool && pending instanceof Runnable queued) {
+            pool.remove(queued);
+        }
+    }
+
+    /** 心跳本身每 30 秒扫描一次，按扫描周期退避，最多跳过约四分钟；不另建等待线程。 */
+    private void deferHeartbeat(Registration registration) {
+        registration.failures = Math.min(30, registration.failures + 1);
+        long ceiling = 30_000L << Math.min(3, registration.failures - 1);
+        registration.retryAt = System.currentTimeMillis() + ThreadLocalRandom.current().nextLong(ceiling / 2, ceiling + 1);
+    }
+
+    public record HeartbeatPressure(boolean reconnecting, int failures, long nextRetryAt,
+                                    long attemptedAt, long connectedAt) { }
+
+    public HeartbeatPressure heartbeatPressure(String id, long generation) {
+        Registration current = connections.get(id);
+        if (current == null || current.generation != generation || !isCurrent(current)) return null;
+        return new HeartbeatPressure(current.reconnecting, current.failures, current.retryAt,
+                current.attemptedAt, current.recoveredAt);
+    }
+
+    private void recoverHeartbeat(Registration registration) {
+        if (!isCurrent(registration)) return;
+        registration.reconnecting = true;
+        registration.attemptedAt = System.currentTimeMillis();
+        try {
+            if (reconnectIfOwned(registration.adapter.getDeviceId(), registration.adapter)) {
+                registration.failures = 0;
+                registration.retryAt = 0;
+                registration.recoveredAt = System.currentTimeMillis();
+            }
+        } finally {
+            registration.reconnecting = false;
+        }
+    }
+
     private void handleHeartbeat(Registration registration) {
         ConnectionAdapter connection = registration.adapter;
         try {
             if (!isCurrent(registration)) return;
             DeviceConnection config = connection.getConnectionConfig();
-            if (!connection.isConnected()) {
-                if (config != null && config.isAutoReconnect()) reconnectIfOwned(connection.getDeviceId(), connection);
-                return;
-            }
-            ConnectionMetrics metrics = connection.getMetrics();
-            if (metrics != null && metrics.isTimeout(resolveHeartbeatTimeout(connection))) {
-                if (!publishIfCurrent(registration, () -> notifyHeartbeatTimeout(connection))) return;
-                if (config != null && config.isAutoReconnect()) reconnectIfOwned(connection.getDeviceId(), connection);
-            } else {
-                operateIfCurrent(registration, connection::heartbeat, null);
+            boolean connected = connection.isConnected();
+            ConnectionMetrics metrics = connected ? connection.getMetrics() : null;
+            boolean timeout = metrics != null && metrics.isTimeout(resolveHeartbeatTimeout(connection));
+            if (timeout && !publishIfCurrent(registration, () -> notifyHeartbeatTimeout(connection))) return;
+            if (!connected || timeout) {
+                if (config != null && config.isAutoReconnect()) recoverHeartbeat(registration);
+            } else if (operateIfCurrent(registration, connection::heartbeat, null)) {
+                registration.failures = 0;
+                registration.retryAt = 0;
             }
         } catch (Exception e) {
-            // I/O异常已由身份提交门处理；失效任务不能发布当前设备错误。
-            log.debug("心跳操作未完成: 设备={}", connection.getDeviceId(), e);
+            if (!isCurrent(registration)) return;
+            deferHeartbeat(registration);
+            heartbeatLogs.warn("heartbeat-failed", "心跳或连接恢复失败，设备={}，下次尝试时间={}",
+                    connection.getDeviceId(), registration.retryAt);
         }
     }
 

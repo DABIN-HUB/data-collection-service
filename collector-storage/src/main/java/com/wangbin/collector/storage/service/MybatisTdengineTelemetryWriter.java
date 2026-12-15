@@ -27,7 +27,7 @@ public class MybatisTdengineTelemetryWriter implements TdengineTelemetryWriter {
     @Override
     public TdengineWriteOutcome writeSingle(TdengineWriteTarget target, TelemetryInsertRow row) {
         long startedAt = System.nanoTime();
-        dataRepository.insertTelemetryV2(
+        int affected = dataRepository.insertTelemetryV2(
                 target.database(),
                 target.subTable(),
                 row.getEventTs(),
@@ -45,38 +45,23 @@ public class MybatisTdengineTelemetryWriter implements TdengineTelemetryWriter {
                 row.getMetadataJson()
         );
         long total = System.nanoTime() - startedAt;
-        return TdengineWriteOutcome.success(1, 1, false, 0L, 0L, total, total);
+        return TdengineWriteOutcome.success(affected, 1, false, 0L, 0L, total, total);
     }
 
     @Override
     public TdengineWriteOutcome writeBatch(TdengineWriteTarget target, List<TelemetryInsertRow> rows) {
         long startedAt = System.nanoTime();
-        int size = rows == null ? 0 : rows.size();
-        dataRepository.insertTelemetryV2Batch(target.database(), target.subTable(), rows);
+        int affected = dataRepository.insertTelemetryV2Batch(target.database(), target.subTable(), rows);
         long total = System.nanoTime() - startedAt;
-        return TdengineWriteOutcome.success(size, 1, false, 0L, 0L, total, total);
+        return TdengineWriteOutcome.success(affected, 1, false, 0L, 0L, total, total);
     }
 
     @Override
     public TdengineWriteOutcome writeMultiTableBatch(String database, List<TdengineTableRows> tables) {
         long startedAt = System.nanoTime();
-        int rows = countRows(tables);
         int tableCount = tables == null ? 0 : tables.size();
-        dataRepository.insertTelemetryV2MultiTableBatch(database, tables);
+        int affected = dataRepository.insertTelemetryV2MultiTableBatch(database, tables);
         long total = System.nanoTime() - startedAt;
-        return TdengineWriteOutcome.success(rows, tableCount, true, 0L, 0L, total, total);
-    }
-
-    private int countRows(List<TdengineTableRows> tables) {
-        if (tables == null) {
-            return 0;
-        }
-        int rows = 0;
-        for (TdengineTableRows table : tables) {
-            if (table != null && table.rows() != null) {
-                rows += table.rows().size();
-            }
-        }
-        return rows;
+        return TdengineWriteOutcome.success(affected, tableCount, true, 0L, 0L, total, total);
     }
 }

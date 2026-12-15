@@ -138,6 +138,9 @@
         </div>
       </section>
 
+      <CloudReconciliationPanel :device-id="resultDeviceId.trim()" :start-ts="parseDateTimeLocal(resultStartTime)"
+                                :end-ts="parseDateTimeLocal(resultEndTime)" />
+
       <section id="cloud-metrics" class="exact-surface cloud-metrics" tabindex="-1" aria-labelledby="cloud-metrics-title">
         <div class="exact-surface-head">
           <h2 id="cloud-metrics-title">可靠发件箱 / 云端确认指标</h2>
@@ -231,6 +234,7 @@ import { ElDrawer, ElMessage, ElMessageBox } from "element-plus";
 
 import { getCloudReportMetrics } from "@/api/monitor.api";
 import { flushCloudOutbox, getCloudOutboxDetail, listCloudOutbox, listCloudResults, replayCloudOutbox, testCloudLink } from "@/api/cloud.api";
+import CloudReconciliationPanel from "@/features/cloud/components/CloudReconciliationPanel.vue";
 import OperationSourceStatus from "@/components/ui/OperationSourceStatus.vue";
 import {
   buildCloudEnabledText,
@@ -644,7 +648,7 @@ function resetMonitoring() {
 }
 
 watch([outboxStatus, () => outboxDeviceId.value.trim()], resetOutbox, { flush: "sync" });
-watch([() => appStore.serverUrl, () => appStore.currentUser, () => appStore.hasCredential], () => {
+watch([() => appStore.serverUrl, () => appStore.currentUser, () => appStore.hasCredential, () => appStore.sessionEpoch], () => {
   resetHistory();
   resetMonitoring();
 }, { flush: "sync" });

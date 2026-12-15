@@ -40,7 +40,17 @@ public class Dlt645ProtocolDescriptorProvider implements ProtocolDescriptorProvi
                         registry.field("writeEnabled", "boolean", "允许远程写入", false, "false", List.of("true", "false"), "security"),
                         registry.field("writePasswordHex", "password", "写入密码（十六进制）", false, "", null, "security"),
                         registry.field("operatorCodeHex", "password", "操作者代码（十六进制）", false, "", null, "security")))
-                .withPointFields(pointFields(registry)));
+                .withPointFields(pointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研 DL/T 645-2007", "随服务构建",
+                        "串口与目标表地址须匹配",
+                        "按数据标识读取并按配置解码",
+                        "相同请求复用本批响应，非一次读取全表",
+                        "受表计权限、认证及支持的数据标识限制",
+                        "仅支持请求读取，未提供原生订阅",
+                        "未提供通用浏览入口",
+                        "读取电表地址",
+                        null)));
     }
 
     private List<ProtocolFieldConfig> pointFields(ProtocolDescriptorRegistry registry) {

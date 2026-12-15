@@ -19,6 +19,8 @@ public class ProtocolSchema {
     private boolean implemented;
     private boolean writable;
     private boolean subscribable;
+    private Integer defaultPort;
+    private ProtocolCapabilityMatrix capabilityMatrix;
 
     @Builder.Default
     private ProtocolCapabilityState implementationState = ProtocolCapabilityState.UNSUPPORTED;

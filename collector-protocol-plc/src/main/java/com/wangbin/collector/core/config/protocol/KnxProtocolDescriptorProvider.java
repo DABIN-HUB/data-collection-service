@@ -38,7 +38,17 @@ public class KnxProtocolDescriptorProvider implements ProtocolDescriptorProvider
                         registry.field("plc4xConnectionString", "string", "PLC4X connection string", false, "", null, "advanced"),
                         registry.field("readTimeout", "number", "Read timeout (ms)", false, "10000", null, "advanced"),
                         registry.field("timeout", "number", "Protocol timeout (ms)", false, "10000", null, "advanced")))
-                .withProtocolFieldPrimarySchema("additionalConfig.dptId", pointFields(registry)));
+                .withProtocolFieldPrimarySchema("additionalConfig.dptId", pointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "PLC4X KNXnet/IP", "0.13.0",
+                        "需可用的 KNX 接口、组地址与 DPT",
+                        "受驱动读开关和组对象应答能力限制",
+                        "按驱动分组，按 DPT 解码",
+                        "目标组对象需允许写入且驱动支持",
+                        "组地址通知依赖驱动和订阅开关",
+                        "未提供通用浏览入口",
+                        "读写、状态及诊断查询",
+                        null)));
     }
 
     private List<ProtocolFieldConfig> pointFields(ProtocolDescriptorRegistry registry) {

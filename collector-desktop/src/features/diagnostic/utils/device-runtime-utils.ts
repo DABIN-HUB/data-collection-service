@@ -50,13 +50,14 @@ export function runtimePresentation(runtime?: DeviceRuntimeSnapshot, stale = fal
   };
   const label = (value?: string) => value ? labels[value] || value : "未知";
   const count = (value?: number) => value === undefined ? "未知" : String(value);
+  const disconnected = runtime?.running && (runtime.connected === false || runtime.reconnecting || runtime.transport === "DISCONNECTED");
   return {
     lifecycle: stale ? "快照已过期" : runtimePhaseLabel(runtime),
     desired: label(runtime?.desiredState),
     transportProtocol: stale ? "传输 未知 / 协议 未知（快照过期）" : `传输 ${label(runtime?.transport)} / 协议 ${label(runtime?.protocol)}`,
     health: stale ? "已过期（当前健康未知）" : label(runtime?.deviceHealth),
     ready: stale ? "未知" : runtime?.ready === true ? "已就绪" : runtime?.ready === false ? "未就绪" : "未知",
-    points: `有效 ${count(runtime?.goodPointCount)}/${count(runtime?.participatingPointCount ?? runtime?.configuredPointCount)} · 失败 ${count(runtime?.failedPointCount)} · 过期 ${count(runtime?.stalePointCount)} · 等待 ${count(runtime?.waitingPointCount)}`,
+    points: stale ? "当前点位统计未知" : `有效 ${count(disconnected ? 0 : runtime?.goodPointCount)}/${count(runtime?.participatingPointCount)} · 失败 ${count(runtime?.failedPointCount)} · 过期 ${count(runtime?.oldValuePointCount ?? (disconnected ? undefined : runtime?.stalePointCount))} · 等待 ${count(runtime?.waitingPointCount)}`,
     lastValid: runtime?.lastValidSampleAt && runtime.lastValidSampleAt > 0 ? new Date(runtime.lastValidSampleAt).toLocaleString() : "未知",
     reason: runtime?.healthReason || runtime?.degradedReason || runtime?.lastError || ""
   };
@@ -163,6 +164,9 @@ function normalizeRuntimeRow(record: Record<string, unknown>): DeviceRuntimeSnap
     healthReason: textValue(record.healthReason),
     goodPointCount: numberValue(record.goodPointCount),
     failedPointCount: numberValue(record.failedPointCount),
+    readFailedPointCount: numberValue(record.readFailedPointCount),
+    processFailedPointCount: numberValue(record.processFailedPointCount),
+    oldValuePointCount: numberValue(record.oldValuePointCount),
     stalePointCount: numberValue(record.stalePointCount),
     waitingPointCount: numberValue(record.waitingPointCount),
     lastValidSampleAt: numberValue(record.lastValidSampleAt),

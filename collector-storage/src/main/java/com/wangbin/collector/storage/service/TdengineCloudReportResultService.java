@@ -3,26 +3,34 @@ package com.wangbin.collector.storage.service;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wangbin.collector.core.report.outbox.CloudReportEvidence;
+import com.wangbin.collector.core.report.outbox.CloudReportEvidence.Kind;
 import com.wangbin.collector.core.report.outbox.CloudReportResult;
 import com.wangbin.collector.core.report.outbox.CloudReportResultPage;
 import com.wangbin.collector.core.report.outbox.CloudReportResultQuery;
 import com.wangbin.collector.core.report.outbox.CloudReportResultRecorder;
 import com.wangbin.collector.core.report.outbox.CloudReportResultStatus;
+import com.wangbin.collector.storage.buffer.HistoryBatchFlushExecutorConfig;
 import com.wangbin.collector.storage.config.CloudResultStorageProperties;
 import com.wangbin.collector.storage.config.TdengineProperties;
 import com.wangbin.collector.storage.repository.CloudReportResultRepository;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashSet;
@@ -51,6 +59,8 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
     private static final Pattern DATABASE_NAME = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
     private static final String SAFE_FAILURE = "已达到重试上限";
     private static final Object[] MESSAGE_LOCKS = createMessageLocks();
+    /** 限制进程内终态元数据数量，包含正在写入的队首。 */
+    private static final int HANDOFF_LIMIT = 512;
 
     /** 原子有界准入并按消息 ID 覆盖待补写的最新终态；不依赖 Redis 键 TTL。 */
     private static final DefaultRedisScript<Long> ENQUEUE = new DefaultRedisScript<>(
@@ -75,6 +85,14 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
     private static final DefaultRedisScript<Long> CLEAR_MISSING = new DefaultRedisScript<>(
             "return redis.call('SREM',KEYS[1],ARGV[1])", Long.class);
 
+    private CloudReportEvidence evidence;
+
+    /** 可选旁路观察，未装配时保留原投递与查询能力。 */
+    @Autowired(required = false)
+    void observeWith(CloudReportEvidence evidence) {
+        this.evidence = evidence;
+    }
+
     private final CloudReportResultRepository repository;
     private final TdengineProperties tdengineProperties;
     private final CloudResultStorageProperties resultProperties;
@@ -82,20 +100,94 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
     private final ObjectMapper mapper;
     private final AtomicBoolean schemaReady = new AtomicBoolean();
     private final AtomicLong processMissing = new AtomicLong();
+    private final ArrayDeque<CloudReportResult> handoff = new ArrayDeque<>();
+    private long handoffVersion;
+    private ThreadPoolTaskExecutor writer;
+    private volatile boolean stopped;
 
-    /**
-     * 先将非敏感元数据准入 Redis，再写 TDengine；双写失败时仅标记缺口，绝不回抛到 ACK 状态机。
-     */
+    /** 仅复用有界且拒绝时抛出异常的历史写池；缺失时不回退到调用线程。 */
+    @Autowired(required = false)
+    void writeWith(@Qualifier(HistoryBatchFlushExecutorConfig.HISTORY_BATCH_FLUSH_EXECUTOR) ThreadPoolTaskExecutor writer) {
+        this.writer = writer;
+    }
+
+    /** 回调只移交不可变结果；同一消息隔离后重放的终态必须按移交顺序写入。 */
     @Override
     public void record(CloudReportResult result) {
-        String id = result == null ? null : result.messageId();
-        if (id == null) {
-            markMissing(null);
-            return;
+        synchronized (handoff) {
+            handoffVersion++;
+            if (stopped || writer == null || handoff.size() >= HANDOFF_LIMIT || result == null
+                    || !validMessageId(result.messageId()) || result.localDeviceIds().size() > 64
+                    || !validIdentity(result.cloudDeviceId()) || !validIdentity(result.gatewayDeviceId())
+                    || result.localDeviceIds().stream().anyMatch(id -> id.length() > 128)) {
+                processMissing.incrementAndGet();
+                if (evidence != null) evidence.result(Kind.HISTORY_MISSING, result);
+                return;
+            }
+            handoff.addLast(result);
+            if (handoff.size() > 1) return;
         }
-        // 隔离消息重放后可能获得新终态；同一进程的补写不得用旧终态覆盖新终态。
-        synchronized (messageLock(id)) {
-            recordLocked(result, id);
+        submitDrain();
+    }
+
+    private void submitDrain() {
+        try {
+            writer.execute(this::drain);
+        } catch (RuntimeException rejected) {
+            discardHandoff();
+        }
+    }
+
+    /** 队首在写完之前保持可见。每轮只用一个工作线程，按已有补写批量让出执行器。 */
+    private void drain() {
+        for (int i = 0; i < resultProperties.getReplayBatchSize(); i++) {
+            CloudReportResult result;
+            synchronized (handoff) {
+                result = handoff.peekFirst();
+                if (stopped || result == null) return;
+            }
+            try {
+                synchronized (messageLock(result.messageId())) {
+                    recordLocked(result, result.messageId());
+                }
+            } catch (RuntimeException failure) {
+                processMissing.incrementAndGet();
+                if (evidence != null) evidence.result(Kind.HISTORY_MISSING, result);
+            }
+            synchronized (handoff) {
+                if (stopped) return;
+                handoff.removeFirst();
+                if (handoff.isEmpty()) return;
+            }
+        }
+        submitDrain();
+    }
+
+    @PreDestroy
+    void stopRecording() {
+        stopped = true;
+        discardHandoff();
+    }
+
+    /** 拒绝和停机不能在调用线程补写 Redis，也不能用未确认的在途结果证明完整。 */
+    private void discardHandoff() {
+        int count;
+        boolean first;
+        synchronized (handoff) {
+            count = handoff.size();
+            if (count == 0) return;
+            first = processMissing.getAndAdd(count) == 0;
+            handoff.clear();
+        }
+        if (evidence != null) evidence.gap();
+        if (first || stopped) log.warn("云上报结果移交被拒绝或已停止，{} 条记录无法确认", count);
+    }
+
+    /** 查询跨越一次完整入队和出队也不能按两次空队列推断稳定。 */
+    private long idleVersion() {
+        synchronized (handoff) {
+            return stopped || writer == null || !handoff.isEmpty() || writer.getThreadPoolExecutor().isShutdown()
+                    ? -1L : handoffVersion;
         }
     }
 
@@ -111,8 +203,10 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
             } catch (RuntimeException exception) {
                 log.warn("云上报结果 Redis 暂存不可用；继续尝试 TDengine，消息={}", safeLogId(safe.messageId()));
             }
+            if (!queued && evidence != null) evidence.result(Kind.STAGING_FAILED, safe);
             try {
                 persist(safe);
+                if (evidence != null) evidence.result(Kind.ARCHIVED, safe);
                 if (queued) {
                     try {
                         clearPending(safe.messageId(), payload);
@@ -128,12 +222,14 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
                 }
             } catch (RuntimeException | JsonProcessingException exception) {
                 log.warn("云上报结果 TDengine 写入不可用，消息={}，暂存={}", safeLogId(safe.messageId()), queued);
+                if (evidence != null) evidence.result(queued ? Kind.HISTORY_PENDING : Kind.HISTORY_MISSING, safe);
                 if (!queued) {
                     markMissing(safe.messageId());
                 }
             }
         } catch (RuntimeException | JsonProcessingException exception) {
             log.warn("云上报结果元数据无效或不可序列化，消息={}，已标记缺口", safeLogId(id));
+            if (evidence != null) evidence.result(Kind.HISTORY_MISSING, result);
             markMissing(id);
         }
     }
@@ -153,19 +249,7 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
         }
         int safeLimit = limit <= 0 ? DEFAULT_LIMIT : Math.min(limit, MAX_LIMIT);
         String pattern = deviceId == null || deviceId.isBlank() ? null : devicePattern(deviceId);
-        Long pending = null;
-        Long missing = null;
-        try {
-            Long pendingValue = redis.opsForZSet().zCard(pendingKey());
-            Long missingValue = redis.opsForSet().size(missingKey());
-            String overflow = redis.opsForValue().get(overflowKey());
-            if (pendingValue != null && pendingValue >= 0 && missingValue != null && missingValue >= 0) {
-                pending = pendingValue;
-                missing = processMissing.get() + missingValue + (overflow == null ? 0 : 1);
-            }
-        } catch (RuntimeException exception) {
-            log.warn("云上报结果 Redis 完整性状态不可用");
-        }
+        Health health = health();
         try {
             String db = ensureSchema();
             long offset = (long) (safePage - 1) * safeLimit;
@@ -180,26 +264,29 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
             }
             // 双存储故障时没有跨进程落盘的缺口证据；重启后无法证明过去无丢失，绝不声称历史完整。
             // Redis 当前不可用或有已知待补写/缺口时，累计计数也不能代表全部终态。
-            boolean countsKnown = Long.valueOf(0).equals(pending) && Long.valueOf(0).equals(missing)
+            if (health.version() != idleVersion()) health = Health.unknown();
+            boolean countsKnown = Long.valueOf(0).equals(health.pending()) && Long.valueOf(0).equals(health.missing())
                     && ackCount <= total && total >= rows.size();
             return new CloudReportResultPage(rows, countsKnown ? total : null,
-                    countsKnown ? ackCount : null, false, pending, missing, CloudReportResultPage.ReadStatus.SUCCESS);
+                    countsKnown ? ackCount : null, false, health.pending(), health.missing(), CloudReportResultPage.ReadStatus.SUCCESS);
         } catch (RuntimeException | JsonProcessingException exception) {
             log.warn("云上报结果 TDengine 查询不可用或记录格式不兼容");
             return new CloudReportResultPage(List.of(), null, null, false,
-                    pending, missing, CloudReportResultPage.ReadStatus.UNAVAILABLE);
+                    health.pending(), health.missing(), CloudReportResultPage.ReadStatus.UNAVAILABLE);
         }
     }
 
     /** 每轮有限补写，失败项留在队首等待下轮；不会重发云消息。 */
     @Scheduled(fixedDelay = 5000L)
     public void replay() {
+        if (stopped) return;
         try {
             var ids = redis.opsForZSet().range(pendingKey(), 0, resultProperties.getReplayBatchSize() - 1L);
             if (ids == null) {
                 return;
             }
             for (String id : ids) {
+                if (stopped) return;
                 synchronized (messageLock(id)) {
                     if (!replayOne(id)) {
                         break;
@@ -208,6 +295,62 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
             }
         } catch (RuntimeException exception) {
             log.warn("云上报结果 Redis 补写暂不可用");
+        }
+    }
+
+    private record Health(Long pending, Long missing, long version) {
+        private static Health unknown() { return new Health(null, null, -1L); }
+    }
+
+    private Health health() {
+        long version = idleVersion();
+        if (version < 0) return Health.unknown();
+        Long pending = null;
+        Long missing = null;
+        try {
+            Long pendingValue = redis.opsForZSet().zCard(pendingKey());
+            Long payloadCount = redis.opsForHash().size(payloadKey());
+            Long missingValue = redis.opsForSet().size(missingKey());
+            String overflow = redis.opsForValue().get(overflowKey());
+            if (pendingValue != null && pendingValue.equals(payloadCount) && pendingValue >= 0
+                    && missingValue != null && missingValue >= 0) {
+                pending = pendingValue;
+                missing = processMissing.get() + missingValue + (overflow == null ? 0 : 1);
+            }
+        } catch (RuntimeException exception) {
+            log.warn("云上报结果 Redis 完整性状态不可用");
+        }
+        return version == idleVersion() ? new Health(pending, missing, version) : Health.unknown();
+    }
+
+    @Override
+    public CloudReportResultPage reconciliation(String deviceId, String gateway, String cloud,
+                                                 long startTs, long endTs) {
+        if (startTs <= 0 || endTs <= startTs || endTs - startTs > MAX_WINDOW_MS) {
+            throw new IllegalArgumentException("对账时间范围无效");
+        }
+        Health before = health();
+        try {
+            String pattern = deviceId == null ? null : devicePattern(deviceId);
+            List<CloudReportResult> rows = new ArrayList<>();
+            for (var row : repository.reconcile(ensureSchema(), pattern, gateway, cloud, startTs, endTs,
+                    CloudReportEvidence.WINDOW_LIMIT + 1)) {
+                CloudReportResult result = validateAndSanitize(fromRow(row));
+                if ((deviceId != null && !result.localDeviceIds().contains(deviceId))
+                        || (gateway != null && !gateway.equals(result.gatewayDeviceId()))
+                        || (cloud != null && !cloud.equals(result.cloudDeviceId()))
+                        || result.completedAt() < startTs || result.completedAt() >= endTs) {
+                    throw new IllegalStateException("结果归属不符");
+                }
+                rows.add(result);
+            }
+            Health after = health();
+            Health stable = before.equals(after) ? after : Health.unknown();
+            return new CloudReportResultPage(rows, null, null, false, stable.pending(), stable.missing(),
+                    CloudReportResultPage.ReadStatus.SUCCESS);
+        } catch (RuntimeException | JsonProcessingException failure) {
+            return new CloudReportResultPage(List.of(), null, null, false, before.pending(), before.missing(),
+                    CloudReportResultPage.ReadStatus.UNAVAILABLE);
         }
     }
 
@@ -223,7 +366,12 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
             if (!id.equals(item.messageId())) {
                 throw new IllegalArgumentException("补写消息身份不一致");
             }
-            persist(item);
+            // Redis 暂存失败而新终态已写入时，不能让旧的隔离补写覆盖后续 ACK。
+            Long previous = repository.latestCompletion(ensureSchema(), new Timestamp(item.createdAt()), id);
+            if (previous == null || previous < item.completedAt()) {
+                persist(item);
+                if (evidence != null) evidence.result(Kind.BACKFILLED, item);
+            }
             clearPending(id, payload);
             return true;
         } catch (RuntimeException | JsonProcessingException exception) {
@@ -317,7 +465,7 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
     }
 
     private boolean validMessageId(String value) {
-        return value != null && !value.isBlank()
+        return value != null && value.length() <= 128 && !value.isBlank()
                 && value.getBytes(StandardCharsets.UTF_8).length <= 128
                 && value.chars().noneMatch(Character::isISOControl);
     }
@@ -390,7 +538,7 @@ public class TdengineCloudReportResultService implements CloudReportResultRecord
         } catch (RuntimeException exception) {
             // 双存储均不可用时仅保留本进程缺口；重启后无法证明完整性，运维须另行核对。
             processMissing.incrementAndGet();
-            log.warn("云上报结果双存储不可用，缺口仅在本进程可见，消息={}", safeLogId(id));
+            log.warn("云上报结果双存储不可用，缺口已计入本进程，独立证据以持久检查点为准，消息={}", safeLogId(id));
         }
     }
 

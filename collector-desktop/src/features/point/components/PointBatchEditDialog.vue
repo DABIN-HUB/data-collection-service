@@ -15,21 +15,15 @@
           <el-switch v-model="alarmEnabled" active-text="启用" inactive-text="禁用" />
         </el-form-item>
         <el-form-item v-if="fields.includes('dataType')" label="数据类型">
-          <el-select v-model="values.dataType">
-            <el-option label="BOOL" value="BOOL" />
-            <el-option label="INT" value="INT" />
-            <el-option label="UINT" value="UINT" />
-            <el-option label="DINT" value="DINT" />
-            <el-option label="FLOAT" value="FLOAT" />
-            <el-option label="DOUBLE" value="DOUBLE" />
-            <el-option label="STRING" value="STRING" />
+          <el-select v-model="values.dataType" filterable :allow-create="!schema?.dataTypes?.length">
+            <el-option v-for="type in schema?.dataTypes" :key="type" :label="type" :value="type" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="fields.includes('readWrite')" label="读写类型">
           <el-select v-model="values.readWrite">
             <el-option label="R" value="R" />
-            <el-option label="W" value="W" />
-            <el-option label="RW" value="RW" />
+            <el-option v-if="schema?.writable" label="W" value="W" />
+            <el-option v-if="schema?.writable" label="RW" value="RW" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="fields.includes('unit')" label="单位">
@@ -42,7 +36,7 @@
     </div>
     <template #footer>
       <el-button @click="$emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :disabled="selectedCount === 0 || fields.length === 0" @click="apply">应用</el-button>
+      <el-button type="primary" :disabled="!ready" @click="apply">应用到草稿</el-button>
     </template>
   </el-dialog>
 </template>
@@ -51,10 +45,12 @@
 import { computed, reactive, ref } from "vue";
 
 import type { PointBatchEditPayload } from "../utils/point-editor-utils";
+import type { ProtocolSchema } from "@/types/protocol";
 
 const props = defineProps<{
   modelValue: boolean;
   selectedCount: number;
+  schema?: ProtocolSchema | null;
 }>();
 
 const emit = defineEmits<{
@@ -62,10 +58,10 @@ const emit = defineEmits<{
   apply: [payload: PointBatchEditPayload];
 }>();
 
-const fields = ref<string[]>(["alarmEnabled"]);
+const fields = ref<string[]>([]);
 const alarmEnabled = ref(true);
 const values = reactive({
-  dataType: "FLOAT",
+  dataType: "",
   readWrite: "R",
   unit: "-",
   baseCollectionInterval: 1000
@@ -79,7 +75,12 @@ const payloadValues = computed(() => ({
   baseCollectionInterval: values.baseCollectionInterval
 }));
 
+const ready = computed(() => props.modelValue && props.selectedCount > 0 && fields.value.length > 0
+  && (!fields.value.includes("dataType") || (!!values.dataType.trim() && (!props.schema?.dataTypes?.length || props.schema.dataTypes.includes(values.dataType))))
+  && (!fields.value.includes("readWrite") || values.readWrite === "R" || props.schema?.writable === true)
+  && (!fields.value.includes("baseCollectionInterval") || (Number.isSafeInteger(values.baseCollectionInterval) && values.baseCollectionInterval >= 100)));
 function apply() {
+  if (!ready.value) return;
   emit("apply", {
     fields: fields.value,
     values: payloadValues.value
@@ -87,7 +88,7 @@ function apply() {
   emit("update:modelValue", false);
 }
 
-void props;
+
 </script>
 
 <style scoped>

@@ -9,8 +9,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Repository;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -26,6 +25,7 @@ public class RedisAlarmStateRepository implements AlarmStateRepository {
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
     private final AlarmStateProperties properties;
+    private final ConcurrentLinkedQueue<String> dirty = new ConcurrentLinkedQueue<>();
     private final ConcurrentMap<String, AlarmStateSnapshot> pendingSnapshots = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> pendingAlarmKeys = new ConcurrentHashMap<>();
 
@@ -56,8 +56,7 @@ public class RedisAlarmStateRepository implements AlarmStateRepository {
             String json = redisTemplate.opsForValue().get(redisKey(stateKey));
             return json == null ? Optional.empty() : Optional.of(deserialize(json));
         } catch (RuntimeException exception) {
-            log.warn("读取告警状态失败，当前规则使用本地状态: 状态键={}", stateKey, exception);
-            return Optional.empty();
+            throw new IllegalStateException("无法核实已有告警状态，拒绝覆盖", exception);
         }
     }
 
@@ -83,8 +82,7 @@ public class RedisAlarmStateRepository implements AlarmStateRepository {
             return stateKey == null ? Optional.empty()
                     : find(stateKey).filter(snapshot -> alarmId.equals(snapshot.getAlarmId()));
         } catch (RuntimeException exception) {
-            log.warn("读取告警标识索引失败: alarmId={}", alarmId, exception);
-            return Optional.empty();
+            throw new IllegalStateException("无法核实告警索引", exception);
         }
     }
 
@@ -96,7 +94,14 @@ public class RedisAlarmStateRepository implements AlarmStateRepository {
         if (snapshot == null || snapshot.getStateKey() == null) {
             return;
         }
-        AlarmStateSnapshot previous = pendingSnapshots.put(snapshot.getStateKey(), snapshot);
+        pendingSnapshots.compute(snapshot.getStateKey(), (key, previous) -> {
+            if (previous == null && properties.isEnabled()) dirty.offer(key);
+            index(snapshot, previous);
+            return snapshot;
+        });
+    }
+
+    private void index(AlarmStateSnapshot snapshot, AlarmStateSnapshot previous) {
         if (previous != null && previous.getAlarmId() != null
                 && !previous.getAlarmId().equals(snapshot.getAlarmId())) {
             pendingAlarmKeys.remove(previous.getAlarmId(), snapshot.getStateKey());
@@ -111,36 +116,65 @@ public class RedisAlarmStateRepository implements AlarmStateRepository {
      */
     @Scheduled(fixedDelayString = "${collector.alarm.state.retry-interval-ms:5000}")
     public void flushPendingSnapshots() {
-        if (!properties.isEnabled() || pendingSnapshots.isEmpty()) {
-            return;
-        }
-        int batchSize = Math.max(1, properties.getRetryBatchSize());
-        for (Map.Entry<String, AlarmStateSnapshot> entry
-                : new ArrayList<>(pendingSnapshots.entrySet()).stream().limit(batchSize).toList()) {
+        flushPendingSnapshots(0L);
+    }
+
+    /** 关停预算在批内逐条检查；已经开始的网络操作仍受客户端超时约束。 */
+    private synchronized void flushPendingSnapshots(long deadlineNanos) {
+        if (!properties.isEnabled()) return;
+        // 热键只保留一个队列位置，写入期间发生的更新排到队尾，避免持续挤占冷键。
+        int batch = Math.min(pendingSnapshots.size(), Math.max(1, properties.getRetryBatchSize()));
+        Duration ttl = Duration.ofSeconds(Math.max(1L, properties.getTtlSeconds()));
+        for (int index = 0; index < batch; index++) {
+            if (deadlineNanos != 0L && System.nanoTime() - deadlineNanos >= 0L) break;
+            String key = dirty.poll();
+            if (key == null) break;
+            AlarmStateSnapshot snapshot = pendingSnapshots.computeIfPresent(key, (ignored, value) -> value);
+            if (snapshot == null) continue;
             try {
-                AlarmStateSnapshot snapshot = entry.getValue();
-                redisTemplate.opsForValue().set(
-                        redisKey(entry.getKey()),
-                        serialize(snapshot),
-                        Duration.ofSeconds(Math.max(1L, properties.getTtlSeconds())));
+                redisTemplate.opsForValue().set(redisKey(key), serialize(snapshot), ttl);
                 if (snapshot.getAlarmId() != null) {
-                    redisTemplate.opsForValue().set(
-                            alarmIndexKey(snapshot.getAlarmId()), entry.getKey(),
-                            Duration.ofSeconds(Math.max(1L, properties.getTtlSeconds())));
+                    redisTemplate.opsForValue().set(alarmIndexKey(snapshot.getAlarmId()), key, ttl);
                 }
-                pendingSnapshots.remove(entry.getKey(), snapshot);
-                if (snapshot.getAlarmId() != null) {
-                    pendingAlarmKeys.remove(snapshot.getAlarmId(), entry.getKey());
-                }
-            } catch (RuntimeException exception) {
-                log.warn("持久化告警状态失败，保留本地快照等待重试: 状态键={}", entry.getKey(), exception);
+                pendingSnapshots.computeIfPresent(key, (ignored, current) -> {
+                    if (current != snapshot) {
+                        dirty.offer(key);
+                        return current;
+                    }
+                    if (current.getAlarmId() != null) pendingAlarmKeys.remove(current.getAlarmId(), key);
+                    return null;
+                });
+            } catch (RuntimeException failure) {
+                dirty.offer(key);
+                log.warn("告警状态写入失败，保留待写快照：设备={}，点位={}，类型={}",
+                        snapshot.getDeviceId(), snapshot.getPointId(), failure.getClass().getSimpleName());
                 return;
             }
         }
     }
 
+    /** 关停只在预算内尽量排空；失败或超时保留明确缺口，不能承诺崩溃零损失。 */
+    @jakarta.annotation.PreDestroy
+    public void drainOnShutdown() {
+        if (!properties.isEnabled()) return;
+        long started = System.nanoTime();
+        while (!pendingSnapshots.isEmpty() && System.nanoTime() - started < Duration.ofSeconds(5).toNanos()) {
+            int count = pendingSnapshots.size();
+            flushPendingSnapshots(started + Duration.ofSeconds(5).toNanos());
+            if (pendingSnapshots.size() >= count) break;
+        }
+        if (!pendingSnapshots.isEmpty()) log.warn("关停时仍有 {} 条告警状态未持久化", pendingSnapshots.size());
+    }
+
+    @Override
+    public Optional<WriteRisk> writeRisk(String alarmId) {
+        if (!properties.isEnabled()) return Optional.of(WriteRisk.MEMORY_ONLY);
+        if (alarmId == null || alarmId.isBlank()) return Optional.of(WriteRisk.UNKNOWN);
+        return pendingAlarmKeys.containsKey(alarmId) ? Optional.of(WriteRisk.PENDING) : Optional.empty();
+    }
+
     public int getPendingWriteCount() {
-        return pendingSnapshots.size();
+        return properties.isEnabled() ? pendingSnapshots.size() : 0;
     }
 
     /**

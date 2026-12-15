@@ -35,6 +35,17 @@ public interface CloudReportResultRepository {
                                     @Param("limit") int limit,
                                     @Param("offset") long offset);
 
+    List<Map<String, Object>> reconcile(@Param("database") String database,
+                                        @Param("devicePattern") String devicePattern,
+                                        @Param("gateway") String gateway,
+                                        @Param("cloud") String cloud,
+                                        @Param("startTs") long startTs,
+                                        @Param("endTs") long endTs,
+                                        @Param("limit") int limit);
+
+    Long latestCompletion(@Param("database") String database, @Param("ts") java.sql.Timestamp ts,
+                          @Param("messageId") String messageId);
+
     Long count(@Param("database") String database,
                @Param("devicePattern") String devicePattern,
                @Param("startTs") long startTs,

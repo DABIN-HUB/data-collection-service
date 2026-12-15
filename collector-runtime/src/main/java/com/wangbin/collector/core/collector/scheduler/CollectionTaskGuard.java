@@ -1,8 +1,9 @@
 package com.wangbin.collector.core.collector.scheduler;
 
+import com.wangbin.collector.core.config.persistence.DeviceVersionHistory.Source;
 import org.springframework.stereotype.Component;
 
-import java.util.Objects;
+
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -18,12 +19,14 @@ public class CollectionTaskGuard {
 
     private final String runtimeId = java.util.UUID.randomUUID().toString();
     private final AtomicLong generationSequence = new AtomicLong(0);
-    private final ConcurrentMap<String, Long> activeGenerations = new ConcurrentHashMap<>();
+    /** 归属与代次同生共灭；只有实际切换成功的代次才有可冻结的来源。 */
+    private record ActiveGeneration(long generation, long configVersion, Source source) { }
+    private final ConcurrentMap<String, ActiveGeneration> activeGenerations = new ConcurrentHashMap<>();
     private final ThreadLocal<CollectionTaskContext> currentContext = new ThreadLocal<>();
 
     public long activateNextGeneration(String deviceId) {
         long generation = generationSequence.incrementAndGet();
-        activeGenerations.compute(deviceId, (ignored, previous) -> generation);
+        activeGenerations.compute(deviceId, (ignored, previous) -> new ActiveGeneration(generation, 0, null));
         return generation;
     }
 
@@ -46,7 +49,7 @@ public class CollectionTaskGuard {
         }
         AtomicBoolean cleared = new AtomicBoolean();
         activeGenerations.computeIfPresent(deviceId, (ignored, previous) -> {
-            if (previous == generation) {
+            if (previous.generation() == generation) {
                 cleared.set(true);
                 return null;
             }
@@ -59,7 +62,22 @@ public class CollectionTaskGuard {
         if (deviceId == null || deviceId.isBlank()) {
             return false;
         }
-        return Objects.equals(activeGenerations.get(deviceId), generation);
+        ActiveGeneration active = activeGenerations.get(deviceId);
+        return active != null && active.generation() == generation;
+    }
+
+    boolean bindRunningSource(long generation, long configVersion, Source source) {
+        if (source == null || configVersion <= 0) return false;
+        ActiveGeneration bound = new ActiveGeneration(generation, configVersion, source);
+        return activeGenerations.computeIfPresent(source.deviceId(), (id, active) ->
+                active.generation() == generation && active.source() == null ? bound : active) == bound;
+    }
+
+    /** 在异步入口核对原始运行代次与配置版本，禁止按设备 ID 查当前持久修订补填。 */
+    public Source runningSource(String deviceId, long generation, long configVersion) {
+        ActiveGeneration active = activeGenerations.get(deviceId);
+        return active != null && active.generation() == generation && active.configVersion() == configVersion
+                ? active.source() : null;
     }
 
     public String runtimeId() {
@@ -80,7 +98,7 @@ public class CollectionTaskGuard {
         if (deviceId == null || generation == null || commit == null) return false;
         AtomicBoolean committed = new AtomicBoolean();
         activeGenerations.computeIfPresent(deviceId, (ignored, current) -> {
-            if (Objects.equals(current, generation)) {
+            if (current.generation() == generation) {
                 commit.run();
                 committed.set(true);
             }

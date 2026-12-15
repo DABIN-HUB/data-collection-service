@@ -67,7 +67,17 @@ public class OmronProtocolDescriptorProvider implements ProtocolDescriptorProvid
                                 "Maximum UDP datagram bytes (14..65507)."),
                         registry.field("maxFrameSize", "number", "TCP maximum frame bytes", false, "8192", null, "advanced",
                                 "Maximum complete FINS/TCP frame, including magic and length (34..1048576).")))
-                .withPointFields(finsPointFields(registry)));
+                .withPointFields(finsPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "自研 FINS", "随服务构建",
+                        "UDP 或 TCP，需匹配网络号、节点与路由",
+                        "字地址与位地址分开处理，位要求 BOOLEAN",
+                        "按存储区、位或字单位及长度拆分",
+                        "按存储区和结束码判定，不能凭发送成功确认",
+                        "仅支持请求读取，未提供原生订阅",
+                        "未提供通用浏览入口",
+                        "控制器数据、CPU 状态和时钟读取",
+                        null)));
     }
 
     private List<ProtocolFieldConfig> finsPointFields(ProtocolDescriptorRegistry registry) {

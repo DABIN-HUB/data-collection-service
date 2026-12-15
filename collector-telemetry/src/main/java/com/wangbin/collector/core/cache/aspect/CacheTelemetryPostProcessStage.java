@@ -102,7 +102,8 @@ class CacheTelemetryPostProcessStage implements TelemetryPostProcessStage {
         ProcessResult result = context.processResult();
         if (acquisitionRuntimeTracker != null && result != null) {
             acquisitionRuntimeTracker.recordCoreProcessedPoint(context.deviceId(), point, context.generation(),
-                    context.validValue(), result.getQuality(), context.sampleAt(), context.source());
+                    context.validValue(), result.getQuality(), context.sampleAt(), context.source(),
+                    context.timeSource(), context.pipelineReceivedAt());
         }
         if (!point.needCache()) return;
         try {

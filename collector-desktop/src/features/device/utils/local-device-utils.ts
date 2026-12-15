@@ -279,7 +279,9 @@ function normalizeCloudTarget(value?: CloudTargetConfig): CloudTargetConfig {
   };
 }
 
-function defaultCollectionMode(protocol: string): string {
+/** 仅在新增点位或构造缺省值时使用；既有点的显式采集模式优先。 */
+export function defaultCollectionMode(protocolType?: string): string {
+  const protocol = String(protocolType ?? "").trim().toUpperCase();
   return protocol === "MQTT" || protocol === "WEBSOCKET" ? "SUBSCRIPTION" : "POLLING";
 }
 

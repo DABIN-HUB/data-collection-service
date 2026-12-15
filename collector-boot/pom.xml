@@ -172,6 +172,18 @@
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>collector-diagnostic-build</id>
+            <goals>
+              <goal>build-info</goal>
+            </goals>
+            <configuration>
+              <outputFile>${project.build.outputDirectory}/META-INF/collector-boot-build.properties</outputFile>
+              <time>off</time>
+            </configuration>
+          </execution>
+        </executions>
         <configuration>
           <mainClass>com.wangbin.collector.Application</mainClass>
         </configuration>

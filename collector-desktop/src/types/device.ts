@@ -32,6 +32,34 @@ export interface DeviceInfo {
 }
 
 export type DeviceRuntimePhase = "STOPPED" | "STARTING" | "CONNECTING" | "WAITING_FIRST_SAMPLE" | "ONLINE" | "DEGRADED" | "RECONNECTING" | "FAILED";
+export interface StartOperation {
+  operationId: string;
+  deviceId: string;
+  acceptedAt: number;
+}
+
+export interface AcquisitionSample {
+  pointId: string;
+  sampleAt: number;
+  pipelineReceivedAt?: number | null;
+  committedAt: number;
+  origin: "POLLING" | "PUSH" | "OTHER";
+  timeSource?: "COLLECTION_METADATA" | "COLLECTOR_READ" | "COLLECTOR_PUSH" | "UPSTREAM" | "INGRESS_FALLBACK";
+  timeNote?: string;
+}
+
+export interface AcquisitionEvidence {
+  runtimeId: string;
+  generation: number;
+  openedAt: number;
+  start?: { operation: StartOperation; configVersion: number; persistedRevision: number; incarnation: string } | null;
+  first?: AcquisitionSample | null;
+  latest?: AcquisitionSample | null;
+  clockIssue?: "MISSING_TIME" | "FUTURE_TIME" | "BEFORE_WINDOW" | "OUT_OF_ORDER" | null;
+  rejectedSampleAt?: number | null;
+  clockIssueAt?: number | null;
+}
+
 export interface DeviceRuntimeSnapshot {
   deviceId: string;
   phase?: string;
@@ -51,6 +79,7 @@ export interface DeviceRuntimeSnapshot {
   generatedAt?: number;
   ready?: boolean;
   firstSampleAt?: number;
+  acquisitionEvidence?: AcquisitionEvidence | null;
   configuredPointCount?: number;
   lastError?: string;
   configVersion?: number;
@@ -61,6 +90,10 @@ export interface DeviceRuntimeSnapshot {
   healthReason?: string;
   goodPointCount?: number;
   failedPointCount?: number;
+  readFailedPointCount?: number | null;
+  processFailedPointCount?: number | null;
+  /** 包含保留旧值的失败点；与互斥的 stalePointCount 不同。 */
+  oldValuePointCount?: number | null;
   stalePointCount?: number;
   waitingPointCount?: number;
   lastValidSampleAt?: number;

@@ -128,6 +128,10 @@ class DeviceBatchTask {
         return points == null ? 0 : points.size();
     }
 
+    long readIntervalMs(DataPoint point) {
+        return collectionIntervalResolver.applyAsLong(point);
+    }
+
     long minimumCollectionIntervalMs() {
         if (points == null || points.isEmpty()) {
             return Long.MAX_VALUE;

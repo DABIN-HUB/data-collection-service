@@ -11,6 +11,11 @@ import lombok.Data;
 @Builder
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class BatchPointWriteFieldResponse {
+    private ControlOutcome outcome;
+    /** 已进入只读回核调用；未尝试不等于读回失败。 */
+    private Boolean readbackAttempted;
+    private Object readbackValue;
+
 
     /**
      * 提交字段是否映射到本地点位。

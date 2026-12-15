@@ -35,6 +35,9 @@ public class SchedulerRuntimeState {
     private final AtomicLong intentSequence = new AtomicLong();
     private volatile boolean closed;
     private final ConcurrentHashMap<String, DeviceScheduleInfo> deviceScheduleInfo = new ConcurrentHashMap<>();
+    /** 单次扫描最多访问的批次数；大桶下次从断点继续，不复制整个超大点表。 */
+    private static final int SCAN_BATCH_LIMIT = 256;
+    private final Map<Integer, Integer> scanOffsets = new LinkedHashMap<>();
     private final ConcurrentHashMap<Integer, List<DeviceBatchTask>> timeSliceTasks = new ConcurrentHashMap<>();
     private final Set<String> startingDevices = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String, Long> startingGenerations = new ConcurrentHashMap<>();
@@ -82,10 +85,15 @@ public class SchedulerRuntimeState {
     }
 
     long requestStopped(String deviceId) {
+        return requestStopped(deviceId, false);
+    }
+
+    /** 即使已停止，新停采命令也要使正在保存的旧启动请求失效；删除清理及关停保留原修订。 */
+    long requestStopped(String deviceId, boolean newCommand) {
         stateLock.lock();
         try {
             DeviceIntent old = deviceIntents.get(deviceId);
-            if (old != null && old.state() == DesiredState.STOPPED) return old.revision();
+            if ((!newCommand || closed) && old != null && old.state() == DesiredState.STOPPED) return old.revision();
             long revision = intentSequence.incrementAndGet();
             deviceIntents.put(deviceId, new DeviceIntent(DesiredState.STOPPED, revision));
             return revision;
@@ -111,6 +119,12 @@ public class SchedulerRuntimeState {
     boolean isRunningIntent(String deviceId, long revision) {
         DeviceIntent intent = deviceIntents.get(deviceId);
         return !closed && intent != null && intent.state() == DesiredState.RUNNING && intent.revision() == revision;
+    }
+
+    /** 停止命令先于逐个撤销代次生效，已排队的读取在这段窗口也不能再进入协议层。 */
+    boolean hasStopIntent(String deviceId) {
+        DeviceIntent intent = deviceIntents.get(deviceId);
+        return closed || (intent != null && intent.state() == DesiredState.STOPPED);
     }
 
     boolean isClosed() {
@@ -341,8 +355,28 @@ public class SchedulerRuntimeState {
 
     private void resetTimeSliceBucketsLocked(int sliceCount) {
         timeSliceTasks.clear();
+        scanOffsets.clear();
         for (int i = 0; i < Math.max(1, sliceCount); i++) {
             timeSliceTasks.put(i, new CopyOnWriteArrayList<>());
+        }
+    }
+
+    List<DeviceBatchTask> nextSliceWindow(int sliceIndex, long revision) {
+        stateLock.lock();
+        try {
+            if (closed || revision != timeSliceRevision.get()) return List.of();
+            List<DeviceBatchTask> tasks = timeSliceTasks.get(sliceIndex);
+            if (tasks == null || tasks.isEmpty()) return List.of();
+            int size = tasks.size();
+            int offset = scanOffsets.getOrDefault(sliceIndex, 0) % size;
+            int count = Math.min(size, SCAN_BATCH_LIMIT);
+            List<DeviceBatchTask> window = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) window.add(tasks.get((offset + i) % size));
+            // 小桶也轮换首项，公共池接近满载时不能总由相同设备抢先。
+            scanOffsets.put(sliceIndex, (offset + (count == size ? 1 : count)) % size);
+            return window;
+        } finally {
+            stateLock.unlock();
         }
     }
 
@@ -565,7 +599,9 @@ public class SchedulerRuntimeState {
             startingDevices.remove(deviceId);
             startingGenerations.remove(deviceId);
             clearCadenceStateLocked(deviceId);
-            return deviceScheduleInfo.remove(deviceId);
+            DeviceScheduleInfo removed = deviceScheduleInfo.remove(deviceId);
+            if (removed != null) removed.dispatch.retire();
+            return removed;
         } finally {
             stateLock.unlock();
         }
@@ -583,6 +619,7 @@ public class SchedulerRuntimeState {
             DeviceScheduleInfo info = deviceScheduleInfo.get(deviceId);
             if (info != null && info.getGeneration() == generation) {
                 deviceScheduleInfo.remove(deviceId);
+                info.dispatch.retire();
                 clearCadenceStateLocked(deviceId, generation);
                 removed = true;
             }
@@ -749,8 +786,10 @@ public class SchedulerRuntimeState {
             for (List<DeviceBatchTask> tasks : timeSliceTasks.values()) {
                 tasksToCancel.addAll(tasks);
             }
+            deviceScheduleInfo.values().forEach(info -> info.dispatch.retire());
             deviceScheduleInfo.clear();
             timeSliceTasks.clear();
+            scanOffsets.clear();
             startingDevices.clear();
             startingGenerations.clear();
             pointScheduleNanos.clear();

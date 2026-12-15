@@ -7,7 +7,11 @@ import com.wangbin.collector.core.collector.runtime.PointRuntimeStateService;
 import com.wangbin.collector.core.config.CollectorProperties;
 import com.wangbin.collector.core.config.manager.ConfigManager;
 import com.wangbin.collector.core.config.model.DeviceContext;
+import com.wangbin.collector.core.config.persistence.DeviceVersionHistory.Source;
+import com.wangbin.collector.core.config.persistence.SqliteConfigService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -26,6 +30,7 @@ public class DeviceStartPreparer {
     private final PointRuntimeStateService pointRuntimeStateService;
     private final SchedulerRuntimeState runtimeState;
     private final ReconnectCoordinator reconnectCoordinator;
+    private final ObjectProvider<SqliteConfigService> storage;
 
     public DeviceStartPreparer(ConfigManager configManager,
                                CollectorProperties collectorProperties,
@@ -33,6 +38,16 @@ public class DeviceStartPreparer {
                                PointRuntimeStateService pointRuntimeStateService,
                                SchedulerRuntimeState runtimeState,
                                ReconnectCoordinator reconnectCoordinator) {
+        this(configManager, collectorProperties, collectionTaskGuard, pointRuntimeStateService, runtimeState,
+                reconnectCoordinator, null);
+    }
+
+    @Autowired
+    public DeviceStartPreparer(ConfigManager configManager, CollectorProperties collectorProperties,
+                               CollectionTaskGuard collectionTaskGuard, PointRuntimeStateService pointRuntimeStateService,
+                               SchedulerRuntimeState runtimeState, ReconnectCoordinator reconnectCoordinator,
+                               ObjectProvider<SqliteConfigService> storage) {
+        this.storage = storage;
         this.configManager = configManager;
         this.collectorProperties = collectorProperties;
         this.collectionTaskGuard = collectionTaskGuard;
@@ -134,6 +149,52 @@ public class DeviceStartPreparer {
 
     ConfigManager.LocalStartConfiguration loadLocalStartConfiguration(String deviceId) {
         return configManager.loadLocalStartConfiguration(deviceId);
+    }
+
+    /** 仅接受预留启动所读的同一修订和真实版本实例。旧库的恢复占位标识不是历史证据。 */
+    Source captureSource(String id, ConfigManager.LocalStartConfiguration loaded) {
+        if (loaded == null || loaded.sourceRevision() != 0 || loaded.persistedRevision() <= 0 || storage == null) return null;
+        try {
+            DeviceInfo device = loaded.context().getDeviceInfo();
+            if (!id.equals(device.getDeviceId()) || !ConfigManager.CONFIG_SOURCE_LOCAL.equals(device.getConfigSource())
+                    || !Boolean.TRUE.equals(device.getTemporaryConfig()) || device.getProtocolType() == null
+                    || device.getProtocolType().isBlank()) return null;
+            var service = storage.getIfAvailable();
+            if (service == null) return null;
+            var current = service.recoveryDevice(id).orElse(null);
+            if (current == null || !id.equals(current.deviceId()) || current.revision() != loaded.persistedRevision()
+                    || !ConfigManager.CONFIG_SOURCE_LOCAL.equals(current.source())
+                    || current.scope() != null && !ConfigManager.LOCAL_SOURCE_SCOPE.equals(current.scope())
+                    || current.incarnation() == null || current.incarnation().isBlank()
+                    || current.incarnation().startsWith("revision:")) return null;
+            return new Source(id, current.incarnation(), loaded.persistedRevision(), device.getProtocolType());
+        } catch (RuntimeException unavailable) {
+            log.warn("无法冻结点位历史来源，设备={}，类型={}", id, unavailable.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** 证据获取失败只降级历史，不得将已经成功的运行切换送入失败清理。 */
+    boolean bindSource(Source source, long generation, long applied) {
+        try {
+            return applied > 0 && applied == getConfigVersion(source.deviceId())
+                    && collectionTaskGuard.bindRunningSource(generation, applied, source);
+        } catch (RuntimeException unavailable) {
+            log.warn("无法核实点位运行版本，设备={}，代次={}，类型={}", source.deviceId(), generation,
+                    unavailable.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** 不持有生命周期锁或采集提交门做数据库操作，失败不回滚运行事实，也不重试不明提交。 */
+    void recordActivation(Source source, long generation, long startedMs) {
+        try {
+            storage.getObject().recordPointActivation(source, startedMs,
+                    () -> collectionTaskGuard.isCurrent(source.deviceId(), generation));
+        } catch (RuntimeException unavailable) {
+            log.warn("点位生效证据未确认，设备={}，代次={}，修订={}，类型={}", source.deviceId(), generation,
+                    source.revision(), unavailable.getClass().getSimpleName());
+        }
     }
 
     boolean installLocalStartConfiguration(String deviceId, long generation,

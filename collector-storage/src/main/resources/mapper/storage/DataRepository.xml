@@ -33,7 +33,7 @@
     <update id="createStableV2" statementType="STATEMENT">
         CREATE STABLE IF NOT EXISTS ${database}.${superTable} (
             ts TIMESTAMP,
-            point_key VARCHAR(128) PRIMARY KEY,
+            point_key VARCHAR(128) COMPOSITE KEY,
             event_ts BIGINT,
             point_id NCHAR(128),
             point_code NCHAR(128),
@@ -110,39 +110,37 @@
         </foreach>
     </insert>
 
-    <select id="queryPointHistory" resultType="java.util.Map">
-        SELECT
-            ts,event_ts,point_id,point_code,point_name,value_text,unit,quality,success,message,raw_json,processed_json,metadata_json
-        FROM ${database}.${subTable}
-        WHERE 1 = 1
-        <if test="pointId != null and pointId != ''">
-            AND point_id = #{pointId}
-        </if>
-        <if test="startTs != null and startTs &gt; 0">
-            AND event_ts &gt;= #{startTs}
-        </if>
-        <if test="endTs != null and endTs &gt; 0">
-            AND event_ts &lt;= #{endTs}
-        </if>
-        ORDER BY event_ts DESC, ts DESC
-        LIMIT #{limit}
+    <select id="historyOwner" resultType="java.lang.String">
+        SELECT tag_value FROM information_schema.ins_tags
+        WHERE db_name = #{database} AND stable_name = #{stable} AND table_name = #{child}
+          AND tag_name = 'device_id'
     </select>
 
-    <select id="queryPointHistoryV2" resultType="java.util.Map">
-        SELECT
-            ts,event_ts,point_id,point_code,point_name,value_text,unit,quality,success,message,raw_json,processed_json,metadata_json
-        FROM ${database}.${subTable}
-        WHERE 1 = 1
-        <if test="pointId != null and pointId != ''">
-            AND point_id = #{pointId}
-        </if>
-        <if test="startTs != null and startTs &gt; 0">
-            AND event_ts &gt;= #{startTs}
-        </if>
-        <if test="endTs != null and endTs &gt; 0">
-            AND event_ts &lt;= #{endTs}
-        </if>
-        ORDER BY event_ts DESC, ts DESC, point_key ASC
+    <!-- 表名只限定现有配置的表族范围，不作为设备身份。所有游标字段使用绑定参数。 -->
+    <select id="readHistory" resultType="java.util.Map">
+        SELECT ts, CAST(ts AS BIGINT) AS storage_tick, device_id,
+            <if test="v2">point_key,</if>
+            event_ts,point_id,point_code,point_name,value_text,unit,quality,success,message,raw_json,processed_json,metadata_json
+        FROM ${database}.${stable}
+        WHERE device_id = #{deviceId}
+        <choose>
+            <when test="v2">AND TBNAME IN (#{child}, #{alternate})</when>
+            <otherwise>AND TBNAME = #{child}</otherwise>
+        </choose>
+        <if test="pointId != null and pointId != ''">AND point_id = #{pointId}</if>
+        <if test="startTs != null and startTs &gt; 0">AND event_ts &gt;= #{startTs}</if>
+        <choose>
+            <when test="beforeTick != null">
+                AND (event_ts &lt; #{endTs} OR (event_ts = #{endTs} AND
+                    (ts &lt; #{beforeTick}
+                    <choose>
+                        <when test="v2">OR (ts = #{beforeTick} AND point_key &gt; #{afterKey})</when>
+                        <when test="includeLegacy">OR ts = #{beforeTick}</when>
+                    </choose>)))
+            </when>
+            <when test="endTs != null and endTs &gt; 0">AND event_ts &lt;= #{endTs}</when>
+        </choose>
+        ORDER BY event_ts DESC, ts DESC<if test="v2">, point_key ASC</if>
         LIMIT #{limit}
     </select>
 </mapper>

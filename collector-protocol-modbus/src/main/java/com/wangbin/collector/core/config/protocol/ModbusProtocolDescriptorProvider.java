@@ -50,7 +50,18 @@ public class ModbusProtocolDescriptorProvider implements ProtocolDescriptorProvi
                                 List.of("RAW_OFFSET", "REFERENCE", "AUTO_COMPAT"), "advanced")))
                 .withSchema(modbusDataTypes(), ProtocolTypeMode.PLATFORM_ONLY, "dataType",
                         PlatformDataTypeMode.REQUIRED, false, null, null, Collections.emptyList(),
-                        modbusPointFields(registry)));
+                        modbusPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "PLC4X Modbus", "0.13.0",
+                        "TCP 主机、端口和从站号",
+                        "位区按位读取，寄存器按平台类型确定宽度",
+                        "按站号和区域建立连续读计划；调度点数不等于寄存器数",
+                        "仅线圈与保持寄存器可写；批量按区域和连续性拆分",
+                        "仅支持请求读取，未提供原生订阅",
+                        "未提供通用浏览入口",
+                        "读寄存器、读线圈及诊断命令；写命令需单独授权",
+                        new ModbusPointAddressPlanner(),
+                        "仅试读数值与布尔标量，传输可达不代表寄存器读取成功。", false)));
         registry.registerPrimary(new ProtocolBatchPolicy(125, 125, 125, 50), registry.descriptor("MODBUS_RTU", "Modbus RTU",
                 "Modbus serial line collection.",
                 List.of("MODBUS_ASCII"), Plc4xModbusRtuCollector.class, "MODBUS_RTU", null,
@@ -85,7 +96,17 @@ public class ModbusProtocolDescriptorProvider implements ProtocolDescriptorProvi
                                 List.of("RAW_OFFSET", "REFERENCE", "AUTO_COMPAT"), "advanced")))
                 .withSchema(modbusDataTypes(), ProtocolTypeMode.PLATFORM_ONLY, "dataType",
                         PlatformDataTypeMode.REQUIRED, false, null, null, Collections.emptyList(),
-                        modbusPointFields(registry)));
+                        modbusPointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "PLC4X Modbus", "0.13.0",
+                        "串口、波特率、校验位及从站号；别名不代表新增帧格式",
+                        "位区按位读取，寄存器按平台类型确定宽度",
+                        "按站号和区域建立连续读计划；调度点数不等于寄存器数",
+                        "仅线圈与保持寄存器可写；批量按区域和连续性拆分",
+                        "仅支持请求读取，未提供原生订阅",
+                        "未提供通用浏览入口",
+                        "读寄存器、读线圈及诊断命令；写命令需单独授权",
+                        new ModbusPointAddressPlanner())));
     }
 
     private List<String> modbusDataTypes() {

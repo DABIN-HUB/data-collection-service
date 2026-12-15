@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -48,6 +49,22 @@ public class ReportData {
     @Setter(AccessLevel.NONE)
     @ToString.Exclude
     private transient boolean singleAttempt;
+
+    /** 只沿本进程的实际样本传递，不进入业务元数据、云报文或持久快照。 */
+    public record AcquisitionSource(String localDeviceId, String runtimeId, long generation) {}
+
+    @Getter(AccessLevel.NONE)
+    @Setter(AccessLevel.NONE)
+    @ToString.Exclude
+    private transient List<AcquisitionSource> acquisitionSources = List.of();
+
+    public List<AcquisitionSource> acquisitionSources() {
+        return acquisitionSources;
+    }
+
+    public void attachSources(List<AcquisitionSource> sources) {
+        acquisitionSources = List.copyOf(sources);
+    }
 
     /** 领取发布尝试后禁止处理器内部重试，不能再切回普通直发。 */
     public void requireSingleAttempt() {
@@ -186,6 +203,7 @@ public class ReportData {
         copy.setTimestamp(timestamp);
         copy.setMethod(method);
         copy.setQuality(quality);
+        copy.acquisitionSources = acquisitionSources;
         copy.getMetadata().putAll(metadata);
         propertyMetadata.forEach((field, value) -> copy.propertyMetadata.put(field, new LinkedHashMap<>(value)));
         copy.events.putAll(events);

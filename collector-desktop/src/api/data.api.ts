@@ -81,6 +81,26 @@ export function getPointHistory(deviceId: string, pointId: string, params: DataQ
   return requestRaw<HistoryDataResponse>({ url: `/api/data/history/device/${encodeURIComponent(deviceId)}/point/${encodeURIComponent(pointId)}`, method: "GET", params });
 }
 
+export interface HistoryPageResponse extends HistoryDataResponse {
+  beforeTs?: number | null;
+  beforePosition?: string | null;
+  nextBeforePosition?: string | null;
+  pagination?: string;
+  effectiveLimit?: number;
+  firstTs?: number | null;
+  lastTs?: number | null;
+  coverage?: "UNKNOWN" | "TRUNCATED" | "EMPTY" | "EXHAUSTED";
+  hasMore?: boolean | null;
+  nextBeforeTs?: number | null;
+}
+
+/** 沿用原路径。旧服务忽略分页参数时只能展示已加载记录，不能推断已读完。 */
+export function getPointHistoryPage(deviceId: string, pointId: string, params: {
+  startTs: number; endTs: number; limit: number; beforeTs?: number; beforePosition?: string;
+}): Promise<HistoryPageResponse> {
+  return getPointHistory(deviceId, pointId, { ...params, coverage: 1 });
+}
+
 export function getRecentAlarms(params: DataQueryParams = {}): Promise<AlarmHistoryDataResponse> {
   return requestRaw<AlarmHistoryDataResponse>({ url: "/api/data/history/alarms", method: "GET", params });
 }

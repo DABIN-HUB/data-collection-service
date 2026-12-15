@@ -16,6 +16,10 @@ import com.wangbin.collector.core.cloud.protocol.CloudProtocolAdapter;
 import com.wangbin.collector.core.cloud.protocol.CloudProtocolAdapterRegistry;
 import com.wangbin.collector.core.cloud.protocol.alink.AlinkCloudProtocolAdapter;
 import com.wangbin.collector.core.cloud.service.CloudReportTargetContext;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.Outcome;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.Stage;
+import com.wangbin.collector.core.collector.runtime.AcquisitionRuntimeTracker;
+import com.wangbin.collector.core.collector.scheduler.CollectionTaskGuard;
 import com.wangbin.collector.core.report.downlink.MqttDownlinkService;
 import com.wangbin.collector.core.report.config.ReportProperties;
 import com.wangbin.collector.core.report.inbound.MqttAckReplyHandler;
@@ -32,6 +36,7 @@ import lombok.Data;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
@@ -75,6 +80,16 @@ public class MqttReportHandler extends AbstractReportHandler {
     private final MqttCloudDeviceLifecyclePublisher lifecyclePublisher;
     @Nullable
     private final MqttAckReplyObserver ackReplyObserver;
+
+    private AcquisitionRuntimeTracker runtimeTracker;
+    private CollectionTaskGuard taskGuard;
+
+    /** 缺少采集观测组件时仍按原配置发布、接收业务确认。 */
+    @Autowired(required = false)
+    void observeAcquisition(AcquisitionRuntimeTracker tracker, CollectionTaskGuard guard) {
+        this.runtimeTracker = tracker;
+        this.taskGuard = guard;
+    }
 
     /**
      * 创建 MQTT 上报处理器。
@@ -138,6 +153,7 @@ public class MqttReportHandler extends AbstractReportHandler {
         long startTime = System.currentTimeMillis();
 
         AckManager.AckRegistration ackRegistration = null;
+        CloudStageTiming ackTiming = null;
         try {
             // 1. 获取连接配置
             MqttConnectionConfig connConfig = getConnectionConfig(config);
@@ -158,13 +174,15 @@ public class MqttReportHandler extends AbstractReportHandler {
 
             // 4.1 注册 ACK 监听
             ackRegistration = prepareAckRegistration(connConfig, data);
+            ackTiming = observeAck(data, ackRegistration);
 
             // 5. 发布消息 - v5 API
             PublishResult publishResult = messagePublisher.publish(
                     mqttClient,
                     publishOptions.getTopic(),
                     messagePayload,
-                    publishOptions
+                    publishOptions,
+                    CloudStageTiming.begin(runtimeTracker, taskGuard, data, Stage.SEND)
             );
 
             // 6. 创建上报结果
@@ -184,16 +202,20 @@ public class MqttReportHandler extends AbstractReportHandler {
                         data.getPointCode(), config.getHost(), config.getPort(),
                         publishResult.getErrorMessage());
                 ackManager.cancel(ackRegistration);
+                if (ackTiming != null) ackTiming.finish(Outcome.CANCELLED);
             }
 
             if (result.isSuccess()) {
                 applyAckResult(connConfig, ackRegistration, result);
+                // 同步等待自行超时或中断时，原票据会被移除但其 Future 不一定完成。
+                if (ackTiming != null && !result.isSuccess()) ackTiming.finish(Outcome.FAILED);
             }
 
             return result;
 
         } catch (Exception e) {
             ackManager.cancel(ackRegistration);
+            if (ackTiming != null) ackTiming.finish(Outcome.CANCELLED);
             log.error("MQTT v5上报异常：{} -> {}:{}",
                     data.getPointCode(), config.getHost(), config.getPort(), e);
             throw e;
@@ -717,6 +739,20 @@ public class MqttReportHandler extends AbstractReportHandler {
     /**
      * 执行当前业务逻辑。
      */
+    private CloudStageTiming observeAck(ReportData data, AckManager.AckRegistration registration) {
+        if (!registration.isEnabled()) return null;
+        CloudStageTiming timing = CloudStageTiming.begin(runtimeTracker, taskGuard, data, Stage.ACK);
+        if (timing != null) {
+            // 同步、异步共用原票据。只观察业务回执，不以发布、待确认或影子提交代替。
+            registration.ticket.future.whenComplete((ack, failure) -> {
+                if (failure instanceof CancellationException) timing.finish(Outcome.CANCELLED);
+                else timing.finish(failure == null && ack != null && !ack.timeout && ack.code == 0
+                        ? Outcome.COMPLETED : Outcome.FAILED);
+            });
+        }
+        return timing;
+    }
+
     private AckManager.AckRegistration prepareAckRegistration(MqttConnectionConfig connConfig, ReportData data) {
         if (connConfig == null || data == null) {
             return AckManager.AckRegistration.disabled();
@@ -1887,6 +1923,11 @@ public class MqttReportHandler extends AbstractReportHandler {
          */
         public PublishResult publish(MqttAsyncClient client, String topic,
                                      byte[] payload, MqttPublishOptions options) {
+            return publish(client, topic, payload, options, null);
+        }
+
+        private PublishResult publish(MqttAsyncClient client, String topic, byte[] payload,
+                                      MqttPublishOptions options, CloudStageTiming timing) {
             totalPublishCount.incrementAndGet();
             long startTime = System.currentTimeMillis();
 
@@ -1902,7 +1943,9 @@ public class MqttReportHandler extends AbstractReportHandler {
                 // 异步发布消息，按 QoS 等待确认
                 if (client != null) {
                     // 异步发布消息
-                    token = client.publish(topic, message);
+                    token = timing != null && options.getQos() == 0
+                            ? client.publish(topic, message, null, timing)
+                            : client.publish(topic, message);
 
                     // QoS 大于 0 时等待发布完成
                     if (options.getQos() > 0) {
@@ -1919,11 +1962,16 @@ public class MqttReportHandler extends AbstractReportHandler {
                         messageId = (int)(System.currentTimeMillis() % 1000);
                     }
                 } else {
+                    if (timing != null) timing.finish(Outcome.FAILED);
                     return new PublishResult(false, "MQTT client is null", 0, null, null);
                 }
 
                 // 检查发布结果
                 MqttException exception = (token != null) ? token.getException() : null;
+                if (timing != null) {
+                    if (token == null || exception != null) timing.finish(Outcome.FAILED);
+                    else if (options.getQos() > 0) timing.finish(Outcome.COMPLETED);
+                }
                 if (exception == null) {
                     successPublishCount.incrementAndGet();
                     long costTime = System.currentTimeMillis() - startTime;
@@ -1939,6 +1987,7 @@ public class MqttReportHandler extends AbstractReportHandler {
                 }
 
             } catch (Exception e) {
+                if (timing != null) timing.finish(Outcome.FAILED);
                 failurePublishCount.incrementAndGet();
                 log.error("MQTT v5消息发布异常：{}", topic, e);
                 return new PublishResult(false, e.getMessage(), 0, null, null);

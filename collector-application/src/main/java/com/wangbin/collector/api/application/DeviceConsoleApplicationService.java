@@ -6,15 +6,16 @@ import com.wangbin.collector.api.controller.dto.DeviceStatusResponse;
 import com.wangbin.collector.common.web.result.ApiResult;
 import com.wangbin.collector.core.collector.CollectionService;
 import com.wangbin.collector.core.collector.runtime.DeviceRuntimeSnapshot;
-import lombok.RequiredArgsConstructor;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics.StartOperation;
+import com.wangbin.collector.core.config.persistence.DeviceRecovery.Intent;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.UUID;
-import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 
 /**
  * 设备控制台应用服务。
@@ -23,10 +24,21 @@ import java.util.function.BooleanSupplier;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class DeviceConsoleApplicationService {
 
     private final CollectionService collectionService;
+    private final DeviceIntentRecorder intentRecorder;
+
+    @Autowired
+    public DeviceConsoleApplicationService(CollectionService collectionService, DeviceIntentRecorder intentRecorder) {
+        this.collectionService = collectionService;
+        this.intentRecorder = intentRecorder;
+    }
+
+    /** 保留同包非容器调用；生产构造器必须接入显式意图记录。 */
+    DeviceConsoleApplicationService(CollectionService collectionService) {
+        this(collectionService, null);
+    }
 
     /**
      * 启动指定设备采集。
@@ -35,7 +47,7 @@ public class DeviceConsoleApplicationService {
      * @return 设备启动结果
      */
     public ApiResult<DeviceOperationResponse> startDevice(String deviceId) {
-        return operate(deviceId, "START", () -> collectionService.startDevice(deviceId), "启动操作已完成，等待有效采集数据", "启动未完成，请检查设备配置、连接及运行资源");
+        return operate(deviceId, "START", request -> collectionService.startDevice(deviceId, request), "启动操作已完成，等待有效采集数据", "启动未完成，请检查设备配置、连接及运行资源");
     }
 
     /**
@@ -45,7 +57,7 @@ public class DeviceConsoleApplicationService {
      * @return 设备启动结果
      */
     public ApiResult<DeviceOperationResponse> startLocalDevice(String deviceId) {
-        return operate(deviceId, "START_LOCAL", () -> collectionService.startLocalDevice(deviceId), "本地设备启动操作已完成，等待有效采集数据", "设备不是本地临时设备，或启动失败");
+        return operate(deviceId, "START_LOCAL", request -> collectionService.startLocalDevice(deviceId, request), "本地设备启动操作已完成，等待有效采集数据", "设备不是本地临时设备，或启动失败");
     }
 
     /**
@@ -55,18 +67,25 @@ public class DeviceConsoleApplicationService {
      * @return 设备停止结果
      */
     public ApiResult<DeviceOperationResponse> stopDevice(String deviceId) {
-        return operate(deviceId, "STOP", () -> collectionService.stopDevice(deviceId), "设备已停止", "设备停止失败或已经停止");
+        return operate(deviceId, "STOP", ignored -> collectionService.stopDevice(deviceId), "设备已停止", "设备停止失败或已经停止");
     }
 
-    private ApiResult<DeviceOperationResponse> operate(String deviceId, String action, BooleanSupplier operation,
+    private ApiResult<DeviceOperationResponse> operate(String deviceId, String action, Predicate<StartOperation> operation,
                                                         String successMessage, String failureMessage) {
-        long acceptedAt = System.currentTimeMillis();
-        String operationId = UUID.randomUUID().toString();
+        StartOperation request = StartOperation.create(deviceId);
+        long acceptedAt = request.acceptedAt();
+        String operationId = request.operationId();
         log.info("设备操作开始 operationId={} deviceId={} action={} source=USER", operationId, deviceId, action);
         try {
-            boolean accepted = operation.getAsBoolean();
-            // 命令结果与查询结果分开；快照暂时不可用不能把已执行的启停改报为失败。
-            DeviceRuntimeSnapshot runtime = safeRuntimeSnapshot(deviceId);
+            Intent intent = "STOP".equals(action) ? Intent.STOP : Intent.START;
+            var receipt = intentRecorder == null
+                    ? new DeviceIntentRecorder.Result(operation.test(request), safeRuntimeSnapshot(deviceId), true)
+                    : intentRecorder.execute(deviceId, intent, null, 0, request, () -> operation.test(request));
+            boolean accepted = receipt.accepted();
+            DeviceRuntimeSnapshot runtime = receipt.runtime();
+            if (!receipt.recorded()) {
+                successMessage = "操作已受理，但意图或回执未确认。请核对运行状态，不要自动重试或恢复。";
+            }
             log.info("设备操作完成 operationId={} deviceId={} action={} source=USER accepted={} generation={} desiredState={} actualState={} configVersion={} deviceHealth={}",
                     operationId, deviceId, action, accepted, runtime == null ? null : runtime.generation(),
                     runtime == null ? null : runtime.desiredState(), runtime == null ? null : runtime.phase(),
@@ -83,8 +102,8 @@ public class DeviceConsoleApplicationService {
             DeviceOperationResponse response = DeviceOperationResponse.builder().operationId(operationId)
                     .deviceId(deviceId).action(action).accepted(false).acceptedAt(acceptedAt)
                     .completedAt(System.currentTimeMillis()).runtime(safeRuntimeSnapshot(deviceId)).build();
-            String operationErrorPrefix = "STOP".equals(action) ? "停止异常: " : "启动异常: ";
-            return ApiResult.<DeviceOperationResponse>statusError(operationErrorPrefix + exception.getMessage(), response)
+            String message = "STOP".equals(action) ? "停止异常，请核对运行状态" : "启动异常，请核对运行状态";
+            return ApiResult.statusError("DEVICE_OPERATION_UNKNOWN", message, response)
                     .withDeviceId(deviceId);
         }
     }

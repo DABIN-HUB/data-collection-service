@@ -31,7 +31,7 @@ public record AlarmTransition(AlarmTransitionType type,
      */
     public static AlarmTransition activated(String alarmId, long startedAt, long occurredAt) {
         return new AlarmTransition(AlarmTransitionType.ACTIVATED, AlarmLifecycleState.ACTIVE,
-                alarmId, startedAt, occurredAt, 0L, occurredAt);
+                alarmId, startedAt, occurredAt, Math.max(0L, occurredAt - startedAt), occurredAt);
     }
 
     /**

@@ -16,6 +16,8 @@ interface AppState {
   credentialStorageAvailable: boolean;
   credentialRememberUnavailable: boolean;
   currentUser: string;
+  sessionEpoch: number;
+  sessionChanges: number;
   platform: string;
   configPath: string;
   backendManaged: boolean;
@@ -46,7 +48,9 @@ export const useAppStore = defineStore("app", {
     credentialRemembered: false,
     credentialStorageAvailable: false,
     credentialRememberUnavailable: false,
-    currentUser: "admin",
+    currentUser: "",
+    sessionEpoch: 0,
+    sessionChanges: 0,
     platform: "browser",
     configPath: "",
     backendManaged: false,
@@ -56,6 +60,8 @@ export const useAppStore = defineStore("app", {
   }),
   actions: {
     invalidateCapabilities() {
+      this.sessionEpoch += 1;
+      this.currentUser = "";
       nextCapabilitiesEpoch();
       this.capabilities = null;
       this.capabilitiesError = "";
@@ -139,16 +145,25 @@ export const useAppStore = defineStore("app", {
     },
     async updateServerUrl(serverUrl: string) {
       const candidate = normalizeServerUrl(serverUrl);
-      if (isDesktopRuntime() && window.collectorDesktop) {
-        const persisted = await window.collectorDesktop.setServerConfig({ serverUrl: candidate });
-        this.invalidateCapabilities();
-        this.serverUrl = normalizeServerUrl(persisted.serverUrl || this.serverUrl);
-      } else {
-        this.invalidateCapabilities();
-        this.serverUrl = candidate;
+      const target = new URL(candidate);
+      if (!["http:", "https:"].includes(target.protocol) || target.username || target.password || target.search || target.hash) {
+        throw new Error("服务地址只允许不含凭据、查询参数和片段的 HTTP 或 HTTPS 地址");
       }
-      localStorage.setItem(SERVER_KEY, this.serverUrl);
-      configureHttp({ serverUrl: this.serverUrl });
+      this.sessionChanges += 1;
+      try {
+        this.invalidateCapabilities();
+        const previous = this.serverUrl;
+        const persisted = isDesktopRuntime() && window.collectorDesktop
+          ? await window.collectorDesktop.setServerConfig({ serverUrl: candidate })
+          : { serverUrl: candidate };
+        const next = normalizeServerUrl(persisted.serverUrl || previous);
+        if (next !== previous && this.hasCredential) await this.logout();
+        this.serverUrl = next;
+        localStorage.setItem(SERVER_KEY, next);
+        configureHttp({ serverUrl: next });
+      } finally {
+        this.sessionChanges -= 1;
+      }
       if (this.hasCredential) {
         await this.refreshCapabilities();
       }
@@ -156,23 +171,26 @@ export const useAppStore = defineStore("app", {
     async setToken(token: string, remember: boolean) {
       const normalizedToken = token.trim();
       if (isDesktopRuntime() && window.collectorDesktop) {
-        this.invalidateCapabilities();
-        const status = await window.collectorDesktop.setCredential({ token: normalizedToken, remember });
-        this.applyCredentialStatus(status);
-        this.token = "";
-        this.rememberToken = status.remembered;
-        configureHttp({ token: "" });
-        if (status.hasCredential) {
-          localStorage.removeItem(TOKEN_KEY);
+        this.sessionChanges += 1;
+        try {
+          this.invalidateCapabilities();
+          const status = await window.collectorDesktop.setCredential({ token: normalizedToken, remember });
+          this.applyCredentialStatus(status);
+          this.token = "";
+          this.rememberToken = status.remembered;
+          configureHttp({ token: "" });
+          if (status.hasCredential) localStorage.removeItem(TOKEN_KEY);
+        } finally {
+          this.sessionChanges -= 1;
         }
         return;
       }
-      if (this.token !== normalizedToken) this.invalidateCapabilities();
+      this.invalidateCapabilities();
+      configureHttp({ token: normalizedToken });
       this.token = normalizedToken;
       this.rememberToken = remember;
       this.hasCredential = Boolean(this.token);
       this.credentialRemembered = Boolean(remember && this.token);
-      configureHttp({ token: this.token });
       if (remember && this.token) {
         localStorage.setItem(TOKEN_KEY, this.token);
       } else {
@@ -181,18 +199,22 @@ export const useAppStore = defineStore("app", {
     },
     async login(token: string, remember: boolean) {
       await this.setToken(token, remember);
-      this.currentUser = "admin";
       await this.refreshCapabilities();
     },
     async logout() {
-      this.invalidateCapabilities();
       if (isDesktopRuntime() && window.collectorDesktop) {
-        const status = await window.collectorDesktop.clearCredential();
-        this.applyCredentialStatus(status);
-        this.token = "";
-        this.rememberToken = false;
-        configureHttp({ token: "" });
-        localStorage.removeItem(TOKEN_KEY);
+        this.sessionChanges += 1;
+        try {
+          this.invalidateCapabilities();
+          const status = await window.collectorDesktop.clearCredential();
+          this.applyCredentialStatus(status);
+          this.token = "";
+          this.rememberToken = false;
+          configureHttp({ token: "" });
+          localStorage.removeItem(TOKEN_KEY);
+        } finally {
+          this.sessionChanges -= 1;
+        }
         return;
       }
       await this.setToken("", false);

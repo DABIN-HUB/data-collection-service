@@ -9,6 +9,7 @@ class DeviceScheduleInfo {
     private final long startTime;
     private final long generation;
     private volatile boolean running;
+    final DeviceDispatchWindow dispatch = new DeviceDispatchWindow();
 
     /**
      * 创建当前组件实例。

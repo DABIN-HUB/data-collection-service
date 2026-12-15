@@ -14,6 +14,7 @@ import com.wangbin.collector.core.config.persistence.StoredDeviceConfiguration;
 import com.wangbin.collector.core.config.persistence.ConfigurationConflictException;
 import com.wangbin.collector.core.config.persistence.ConfigurationCommitUncertainException;
 import com.wangbin.collector.core.config.persistence.DeviceConfiguration;
+import com.wangbin.collector.core.config.persistence.ProjectCatalog;
 import com.wangbin.collector.core.config.persistence.WangbinConfigurationPersistenceException;
 import com.wangbin.collector.core.config.persistence.WangbinConfigurationPersistenceException.Outcome;
 import java.util.function.Supplier;
@@ -133,7 +134,11 @@ public class ConfigManager {
         }
         String id = input.getDeviceId();
         requireConfigurationReadable(id);
-        DeviceContext previous = localCurrentContext(id);
+        return prepareLocalCandidate(input, localCurrentContext(id));
+    }
+
+    private DeviceContext prepareLocalCandidate(DeviceContext input, DeviceContext previous) {
+        String id = input.getDeviceId();
         if (!isLocalTemporaryDeviceInfo(input.getDeviceInfo())
                 || previous != null && !isLocalTemporaryDeviceInfo(previous.getDeviceInfo())) {
             throw new IllegalArgumentException("SQLite用户写入仅支持本地临时设备: " + id);
@@ -182,8 +187,9 @@ public class ConfigManager {
 
     /** 所有写入口在锁内恢复掩码，禁止旧页面锁外读取秘密后覆盖并发赢家。 */
     private void restoreMaskedConfiguration(DeviceContext incoming, DeviceContext existing) {
-        sensitiveConfigSanitizer.restoreMaskedValues(incoming.getDeviceInfo(), existing == null ? null : existing.getDeviceInfo());
-        sensitiveConfigSanitizer.restoreMaskedValues(incoming.getConnectionConfig(), existing == null ? null : existing.getConnectionConfig());
+        sensitiveConfigSanitizer.restoreForTarget(incoming.getDeviceInfo(), incoming.getConnectionConfig(),
+                existing == null ? null : existing.getDeviceInfo(),
+                existing == null ? null : existing.getConnectionConfig());
     }
 
     /** 编码与恢复必须对称；无效配置在任何数据库写入之前拒绝。 */
@@ -217,6 +223,12 @@ public class ConfigManager {
     private Map<String, DeviceConfigCommitResult> commitLocalAggregates(
             Supplier<Map<String, DeviceContext>> candidateFactory, ConfigUpdateType type, String source,
             Map<String, Long> submittedRevisions) {
+        return commitLocalAggregates(candidateFactory, type, source, submittedRevisions, null, null);
+    }
+
+    private Map<String, DeviceConfigCommitResult> commitLocalAggregates(
+            Supplier<Map<String, DeviceContext>> candidateFactory, ConfigUpdateType type, String source,
+            Map<String, Long> submittedRevisions, LocalChange reviewed, java.util.function.BooleanSupplier stillValid) {
         List<ConfigUpdateEvent> events = new ArrayList<>();
         RuntimeException operationFailure = null;
         lock.writeLock().lock();
@@ -244,6 +256,10 @@ public class ConfigManager {
                         localConfigurationRevisions.getOrDefault(id, 0L), false));
                 expectedRevisions.put(id, submittedRevisions.getOrDefault(id,
                         localConfigurationRevisions.getOrDefault(id, 0L)));
+                if (reviewed != null && !localConfigurationPersistence.equivalent(candidate,
+                        localConfigurationPersistence.toRuntime(reviewed.candidate()))) {
+                    throw new ConfigurationConflictException();
+                }
                 if (sameDeviceConfiguration(before, candidate)) continue;
                 changes.put(id, candidate);
                 if (candidate != null) encoded.put(id, localConfigurationPersistence.fromRuntime(candidate));
@@ -258,6 +274,11 @@ public class ConfigManager {
                         long actual = writer.findDeviceSummary(id).map(item -> item.revision()).orElse(0L);
                         long expected = expectedRevisions.get(id);
                         if (actual != expected) throw new ConfigVersionConflictException(id, expected, actual, true);
+                    }
+                    if (reviewed != null && !stillValid.getAsBoolean()) throw new ReviewExpiredException();
+                    if (reviewed != null && reviewed.templateTarget() != null) {
+                        // 以同一写事务中的真实目录修订和目标占用为准；页面的预检不构成预留。
+                        writer.requireFreeTemplateTarget(reviewed.catalogRevision(), reviewed.templateTarget());
                     }
                     if (changes.isEmpty()) return Map.of();
                     // 在同一写事务内只查询候选点位的持久归属；删除后也不能暗中转移身份。
@@ -289,6 +310,8 @@ public class ConfigManager {
                         if (entry.getValue() == null) writer.deleteDevice(id, expectedRevisions.get(id));
                         else revisions.put(id, writer.saveDevice(encoded.get(id), expectedRevisions.get(id)).revision());
                     }
+                    // 大点表写入期间仍可能发生停止或确认失效，提交前再核对一次。
+                    if (reviewed != null && !stillValid.getAsBoolean()) throw new ReviewExpiredException();
                     return revisions;
                 });
             } catch (ConfigurationConflictException | ConfigVersionConflictException conflict) {
@@ -494,21 +517,92 @@ public class ConfigManager {
         String id = input.getDeviceId();
         return commitLocalAggregates(() -> {
             if (baseRevision == null) requireBaseVersion(id, baseVersion);
-            validateLocalDevice(input, id);
-            validateDeviceIdentity(id, connection.getDeviceId());
-            validatePointIdentities(id, points, true);
-            validateLocalPoints(id, points == null ? List.of() : points);
             DeviceContext existing = localCurrentContext(id);
             if (existing != null && !overwrite) throw new IllegalArgumentException("本地设备已存在: " + id);
-            DeviceContext snapshot = DeviceContext.of(input, connection, points);
-            DeviceInfo device = snapshot.getDeviceInfo();
-            DeviceConnection candidateConnection = snapshot.copyConnectionConfig();
-            List<DataPoint> candidatePoints = new ArrayList<>(snapshot.copyDataPoints());
-            normalizeLocalDevice(device, existing == null ? null : existing.getDeviceInfo());
-            normalizeLocalConnection(device, candidateConnection);
-            normalizeLocalPoints(device, candidatePoints);
-            return oneLocalAggregate(id, DeviceContext.of(device, candidateConnection, candidatePoints));
+            return oneLocalAggregate(id, localForm(input, connection, points, existing));
         }, ConfigUpdateType.LOCAL, "local-save", revisionFor(id, baseRevision)).get(id);
+    }
+
+    private DeviceContext localForm(DeviceInfo input, DeviceConnection connection, List<DataPoint> points,
+                                    DeviceContext existing) {
+        String id = input.getDeviceId();
+        validateLocalDevice(input, id);
+        validateDeviceIdentity(id, connection.getDeviceId());
+        validatePointIdentities(id, points, true);
+        validateLocalPoints(id, points == null ? List.of() : points);
+        DeviceContext snapshot = DeviceContext.of(input, connection, points);
+        DeviceInfo device = snapshot.getDeviceInfo();
+        DeviceConnection candidateConnection = snapshot.copyConnectionConfig();
+        List<DataPoint> candidatePoints = new ArrayList<>(snapshot.copyDataPoints());
+        normalizeLocalDevice(device, existing == null ? null : existing.getDeviceInfo());
+        normalizeLocalConnection(device, candidateConnection);
+        normalizeLocalPoints(device, candidatePoints);
+        return DeviceContext.of(device, candidateConnection, candidatePoints);
+    }
+
+    /** 过期确认不是数据库冲突，不触发缓存对账或事件发布。 */
+    public static final class ReviewExpiredException extends IllegalArgumentException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    /** 只在单次预览或提交调用栈中持有白名单配置，不暴露给控制器。 */
+    public record LocalChange(DeviceConfiguration before, DeviceConfiguration candidate, long baseRevision,
+                              long configVersion, boolean localForm, boolean changed,
+                              String catalogRevision, ProjectCatalog.Target templateTarget) {
+        public LocalChange(DeviceConfiguration before, DeviceConfiguration candidate, long baseRevision,
+                           long configVersion, boolean localForm, boolean changed) {
+            this(before, candidate, baseRevision, configVersion, localForm, changed, null, null);
+        }
+
+        public LocalChange forTemplate(String revision, ProjectCatalog.Target target) {
+            if (before != null || !localForm || baseRevision != 0 || !changed || revision == null
+                    || target == null || !candidate.deviceId().equals(target.deviceId())) {
+                throw new IllegalArgumentException("模板实例必须是独立新增设备");
+            }
+            return new LocalChange(null, candidate, baseRevision, configVersion, true, true, revision, target);
+        }
+
+        @Override public String toString() { return "LocalChange[已隐藏配置]"; }
+    }
+
+    /** 与保存共用来源、掩码和协议校验，不安装运行上下文或推进修订。 */
+    public LocalChange reviewLocalChange(String id, long baseRevision, DeviceContext input, boolean localForm) {
+        if (!isSqlitePersistenceEnabled() || baseRevision < 0 || !id.equals(input.getDeviceId())) {
+            throw new IllegalArgumentException("本地配置目标无效");
+        }
+        lock.readLock().lock();
+        try {
+            requireConfigurationReadable(id);
+            var row = localConfigurationPersistence.findDevice(id);
+            long revision = row.map(StoredDeviceConfiguration::revision).orElse(0L);
+            if (revision != baseRevision) throw new ConfigVersionConflictException(id, baseRevision, revision, true);
+            DeviceContext before = row.map(item -> localConfigurationPersistence.toRuntime(item.configuration())).orElse(null);
+            if ((before == null && !localForm) || (before != null && !isLocalTemporaryDeviceInfo(before.getDeviceInfo()))
+                    || (input.getDeviceInfo().getSourceScope() != null
+                    && !LOCAL_SOURCE_SCOPE.equals(input.getDeviceInfo().getSourceScope()))) {
+                throw new IllegalArgumentException("仅允许操作本地设备");
+            }
+            DeviceContext draft = localForm ? localForm(input.getDeviceInfo(), input.copyConnectionConfig(),
+                    input.copyDataPoints(), before) : input;
+            DeviceContext candidate = prepareLocalCandidate(draft, before);
+            return new LocalChange(before == null ? null : localConfigurationPersistence.fromRuntime(before),
+                    localConfigurationPersistence.fromRuntime(candidate), revision,
+                    deviceConfigVersions.getOrDefault(id, 0L), localForm, !sameDeviceConfiguration(before, candidate));
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** 审阅后的配置仍逐项重验，并在原写事务内同时核对持久修订和确认有效性。 */
+    public DeviceConfigCommitResult commitReviewedLocalChange(LocalChange change,
+                                                               java.util.function.BooleanSupplier stillValid) {
+        String id = change.candidate().deviceId();
+        Objects.requireNonNull(stillValid);
+        return commitLocalAggregates(() -> {
+            requireBaseVersion(id, change.configVersion());
+            return oneLocalAggregate(id, localConfigurationPersistence.toRuntime(change.candidate()));
+        }, change.localForm() ? ConfigUpdateType.LOCAL : ConfigUpdateType.ALL, "config-reviewed",
+                revisionFor(id, change.baseRevision()), change, stillValid).get(id);
     }
 
     /** 保留旧的四参数构造方式，供嵌入式调用方兼容。 */
@@ -1577,7 +1671,10 @@ public class ConfigManager {
             if (remoteReload && isLocalTemporaryDevice(deviceId)) return false;
             DeviceInfo oldDevice = deviceCache.get(deviceId);
             device = DeviceContext.of(device, null, List.of()).getDeviceInfo();
-            if (!remoteReload) sensitiveConfigSanitizer.restoreMaskedValues(device, oldDevice);
+            if (!remoteReload) {
+                DeviceConnection retained = connectionCache.get(deviceId);
+                sensitiveConfigSanitizer.restoreForTarget(device, retained, oldDevice, retained);
+            }
             validateConfigSource(oldDevice, device);
             DeviceContext previousContext = deviceContextCache.get(deviceId);
             DeviceContext candidate = DeviceContext.of(device, connectionCache.get(deviceId), pointCache.get(deviceId));
@@ -1783,7 +1880,10 @@ public class ConfigManager {
                 validateDeviceIdentity(deviceId, connection.getDeviceId());
                 connection = DeviceContext.of(null, connection, List.of()).copyConnectionConfig();
                 connection.setDeviceId(deviceId);
-                if (!remoteReload) sensitiveConfigSanitizer.restoreMaskedValues(connection, connectionCache.get(deviceId));
+                if (!remoteReload) {
+                    DeviceInfo retained = deviceCache.get(deviceId);
+                    sensitiveConfigSanitizer.restoreForTarget(retained, connection, retained, connectionCache.get(deviceId));
+                }
                 protocolConnectionValidator.validate(deviceCache.get(deviceId), connection);
             }
             if (sameConnectionConfiguration(connectionCache.get(deviceId), connection)) return true;
@@ -2189,8 +2289,8 @@ public class ConfigManager {
             DeviceInfo existing = deviceCache.get(deviceId);
             DeviceContext previousContext = deviceContextCache.get(deviceId);
             Long previousVersion = deviceConfigVersions.get(deviceId);
-            sensitiveConfigSanitizer.restoreMaskedValues(device, existing);
-            sensitiveConfigSanitizer.restoreMaskedValues(connection, previousContext == null ? null : previousContext.getConnectionConfig());
+            sensitiveConfigSanitizer.restoreForTarget(device, connection, existing,
+                    previousContext == null ? null : previousContext.getConnectionConfig());
             if (existing != null && !isLocalTemporaryDeviceInfo(existing)) {
                 throw new IllegalArgumentException("device already exists from non-local config source: " + deviceId);
             }

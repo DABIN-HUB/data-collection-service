@@ -2,6 +2,7 @@ package com.wangbin.collector.core.collector.scheduler;
 
 import com.wangbin.collector.common.constant.CommonMapKeys;
 import com.wangbin.collector.core.collector.manager.CollectionManager;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics;
 import com.wangbin.collector.core.collector.runtime.DeviceRuntimePhase;
 import com.wangbin.collector.core.collector.runtime.DeviceRuntimeSnapshot;
 import com.wangbin.collector.core.collector.runtime.AcquisitionRuntimeTracker;
@@ -90,14 +91,61 @@ public class CollectionScheduler {
         schedulerMaintenanceCoordinator.cancel();
         timeSliceSchedulingCoordinator.cancelTimeSliceScheduling();
         stopAllDevices();
-        reconnectCoordinator.clearAll();
         runtimeState.clear();
     }
 
     /** 在上下文关闭监听器逐台停机之前，拒绝尚未执行的启动请求。 */
     public void beginGracefulShutdown() {
         deviceLifecycleCoordinator.beginShutdown();
+        // 逐台停机可能耗时，关门后立即撤销尚未移交和排队中的重连。
+        reconnectCoordinator.clearAll();
         configRestartCoordinator.cancelAll();
+    }
+
+    /** 只读遍历实际运行任务；停采、代次或应用版本变化期间不混用两个窗口。 */
+    public AcquisitionDiagnostics getAcquisitionDiagnostics() {
+        List<AcquisitionDiagnostics.Device> observations = new java.util.ArrayList<>();
+        if (acquisitionRuntimeTracker.monitoringEnabled() && configManager != null) {
+            for (String id : getRunningDevices()) {
+                DeviceScheduleInfo current = runtimeState.getScheduleInfo(id);
+                if (current == null || !current.isRunning()) continue;
+                long applied = getAppliedConfigVersion(id);
+                if (applied != configManager.getDeviceConfigVersion(id)) continue;
+                AcquisitionDiagnostics.Device metrics = acquisitionRuntimeTracker.diagnostics(
+                        id, current.getGeneration(), applied);
+                if (metrics != null && current == runtimeState.getScheduleInfo(id) && current.isRunning()
+                        && applied == getAppliedConfigVersion(id) && applied == configManager.getDeviceConfigVersion(id)) {
+                    observations.add(metrics);
+                }
+            }
+        }
+        return acquisitionRuntimeTracker.diagnostics(observations);
+    }
+
+    public record DevicePressure(String deviceId, long generation, boolean busy, long elapsedMs, int waiting,
+                                 long yields, long timeouts, long lastDurationMs, long lastLimitAt, String reason,
+                                 long lastValidAt, ReconnectCoordinator.Progress reconnect,
+                                 AcquisitionRuntimeTracker.Recovery recovery) { }
+
+    /** 仅读取当前调度窗口，不触发建连、配置加载或协议探测。 */
+    public List<DevicePressure> getDevicePressure() {
+        List<DevicePressure> rows = new java.util.ArrayList<>();
+        for (DeviceScheduleInfo owner : runtimeState.getRunningScheduleSnapshot()) {
+            String id = owner.getDeviceId();
+            long generation = owner.getGeneration();
+            long applied = getAppliedConfigVersion(id);
+            var window = owner.dispatch.snapshot();
+            var reconnect = reconnectCoordinator.progress(id, generation);
+            var commits = acquisitionRuntimeTracker.commitSummary(id, generation);
+            if (runtimeState.isClosed() || runtimeState.getScheduleInfo(id) != owner || !owner.isRunning()
+                    || runtimeState.getDesiredState(id) != SchedulerRuntimeState.DesiredState.RUNNING
+                    || applied != getAppliedConfigVersion(id) || configManager == null
+                    || applied != configManager.getDeviceConfigVersion(id)) continue;
+            rows.add(new DevicePressure(id, generation, window.busy(), window.elapsedMs(), window.waiting(),
+                    window.yields(), window.timeouts(), window.lastDurationMs(), window.lastLimitAt(), window.reason(),
+                    commits.lastValidAt(), reconnect, commits.recovery()));
+        }
+        return List.copyOf(rows);
     }
 
     public PerformanceStatsSnapshot getPerformanceSnapshot() {
@@ -268,7 +316,12 @@ public class CollectionScheduler {
         return buildRuntimeSnapshot(deviceId);
     }
     public boolean startDevice(String deviceId) {
-        boolean started = deviceLifecycleCoordinator.startDevice(deviceId);
+        return startDevice(deviceId, null);
+    }
+
+    public boolean startDevice(String deviceId, AcquisitionDiagnostics.StartOperation operation) {
+        boolean started = operation == null ? deviceLifecycleCoordinator.startDevice(deviceId)
+                : deviceLifecycleCoordinator.startDevice(deviceId, operation);
         if (started) {
             schedulerMaintenanceCoordinator.adjustTimeSlicesAfterWorkloadChange();
         }

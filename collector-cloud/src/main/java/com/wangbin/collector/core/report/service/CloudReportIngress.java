@@ -12,6 +12,7 @@ import com.wangbin.collector.core.processor.ProcessResult;
 import com.wangbin.collector.core.report.config.ReportProperties;
 import com.wangbin.collector.core.report.model.ReportConfig;
 import com.wangbin.collector.core.report.model.ReportData;
+import com.wangbin.collector.core.report.model.ReportData.AcquisitionSource;
 import com.wangbin.collector.core.report.service.support.ReportConfigProvider;
 import com.wangbin.collector.core.report.shadow.ShadowManager;
 import com.wangbin.collector.core.report.shadow.ShadowManager.EventInfo;
@@ -54,6 +55,11 @@ class CloudReportIngress {
 
     void reportPoint(String localDeviceId, DataPoint point, Object cacheValue,
                      java.util.function.Consumer<String> immediateFlush) {
+        reportPoint(localDeviceId, point, cacheValue, immediateFlush, null);
+    }
+
+    void reportPoint(String localDeviceId, DataPoint point, Object cacheValue,
+                     java.util.function.Consumer<String> immediateFlush, AcquisitionSource source) {
         if (localDeviceId == null || point == null || cacheValue == null) {
             return;
         }
@@ -61,13 +67,34 @@ class CloudReportIngress {
         if (processResult == null) {
             return;
         }
-        ShadowUpdateResult updateResult = shadowManager.apply(localDeviceId, point, processResult);
-        if (!isMqttEnabled()) {
-            return;
+        ShadowUpdateResult updateResult = source == null ? shadowManager.apply(localDeviceId, point, processResult)
+                : shadowManager.apply(localDeviceId, point, processResult, source);
+        if (!isMqttEnabled()) return;
+        afterSample(localDeviceId, point, processResult, immediateFlush, source, updateResult,
+                cloudDeviceIdentityService.resolveTarget(localDeviceId), false);
+    }
+
+    /** 仅处理尚未进入上报决策的原始采样。按原配置版本冻结云目标，不能用当前别名替代。 */
+    boolean resumeSample(String localDeviceId, DataPoint point, Object cacheValue,
+                         java.util.function.Consumer<String> immediateFlush, AcquisitionSource source,
+                         long version, long sampleAt, java.util.function.BooleanSupplier current) {
+        if (!current.getAsBoolean() || !(cacheValue instanceof ProcessResult result)) return false;
+        CloudTargetConfig target = cloudDeviceIdentityService.targetForVersion(localDeviceId, version);
+        if (target == null || !current.getAsBoolean()) return false;
+        var update = shadowManager.applyDelayed(localDeviceId, point, result, source, sampleAt, current);
+        if (update.isEmpty() || !current.getAsBoolean()) return false;
+        if (isMqttEnabled()) {
+            afterSample(localDeviceId, point, result, immediateFlush, source, update.get(), target, true);
         }
-        CloudTargetConfig cloudTarget = cloudDeviceIdentityService.resolveTarget(localDeviceId);
+        return true;
+    }
+
+    private void afterSample(String localDeviceId, DataPoint point, ProcessResult processResult,
+                             java.util.function.Consumer<String> immediateFlush, AcquisitionSource source,
+                             ShadowUpdateResult updateResult, CloudTargetConfig cloudTarget, boolean delayed) {
         if (cloudTarget == null || !cloudTarget.valid()) {
-            if (point.isReportEnabled()) {
+            if (point.isReportEnabled() || updateResult.eventInfo() != null) {
+                delivery.observeDecision(localDeviceId, gatewayDeviceId(), false);
                 log.warn("跳过云端上报，设备未配置有效 cloudTarget，设备={}, 点位编码={}",
                         localDeviceId, point.getPointCode());
             }
@@ -80,7 +107,7 @@ class CloudReportIngress {
         }
         EventInfo eventInfo = updateResult.eventInfo();
         if (eventInfo != null) {
-            dispatchEvent(gatewayDeviceId, cloudTarget, localDeviceId, point, processResult, eventInfo);
+            dispatchEvent(gatewayDeviceId, cloudTarget, localDeviceId, point, processResult, eventInfo, source, delayed);
         }
     }
 
@@ -137,17 +164,21 @@ class CloudReportIngress {
                                String localDeviceId,
                                DataPoint point,
                                ProcessResult result,
-                               EventInfo eventInfo) {
+                               EventInfo eventInfo, AcquisitionSource source, boolean delayed) {
         if (cloudTarget == null || !cloudTarget.valid()) {
             return;
         }
         String cloudDeviceName = cloudTarget.getDeviceName();
-        ReportConfig reportConfig = resolveReportConfig(localDeviceId);
+        // 补偿与正常入口共用事件派发，但不能在补偿中再次按当前设备解析目标。
+        ReportConfig reportConfig = delayed ? reportConfigProvider.getConfig(gatewayDeviceId)
+                : resolveReportConfig(localDeviceId);
         if (reportConfig == null || !reportConfig.validate()) {
+            delivery.observeDecision(localDeviceId, gatewayDeviceId, false);
             log.warn("跳过 event 上报 because 配置 is 无效, 设备={}", cloudDeviceName);
             return;
         }
         ReportData eventData = new ReportData();
+        if (source != null) eventData.attachSources(List.of(source));
         eventData.setDeviceId(cloudDeviceName);
         ReportData.applyPointInfo(eventData, point);
         eventData.setTimestamp(System.currentTimeMillis());
@@ -189,11 +220,22 @@ class CloudReportIngress {
         }
         String localDeviceId = notification.getDeviceId();
         if (localDeviceId == null || localDeviceId.isEmpty()) {
+            delivery.preparationUnknown(null, null);
             log.warn("跳过告警上传，原因=设备缺失");
             return;
         }
+        try {
+            prepareAlert(notification, localDeviceId);
+        } catch (RuntimeException failure) {
+            delivery.preparationUnknown(localDeviceId, null);
+            throw failure;
+        }
+    }
+
+    private void prepareAlert(AlertNotification notification, String localDeviceId) {
         CloudTargetConfig cloudTarget = cloudDeviceIdentityService.resolveTarget(localDeviceId);
         if (cloudTarget == null || !cloudTarget.valid()) {
+            delivery.observeDecision(localDeviceId, gatewayDeviceId(), false);
             log.warn("跳过告警上传，原因=云平台目标缺失，设备={}", localDeviceId);
             return;
         }
@@ -201,6 +243,7 @@ class CloudReportIngress {
         rememberCloudContext(localDeviceId, gatewayDeviceId, cloudTarget);
         ReportConfig reportConfig = resolveReportConfig(localDeviceId);
         if (reportConfig == null) {
+            delivery.observeDecision(localDeviceId, gatewayDeviceId, false);
             log.warn("跳过告警上传，原因=上报配置缺失，设备={}", localDeviceId);
             return;
         }

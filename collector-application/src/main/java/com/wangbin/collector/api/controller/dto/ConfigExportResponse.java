@@ -13,6 +13,10 @@ import java.util.List;
 @Builder
 public class ConfigExportResponse {
 
+    /** 仅说明配置交换范围，不是用于恢复整个项目或证明设备状态的备份。 */
+    private String transferScope;
+    private String recoveryNotice;
+
     @Builder.Default
     private List<ConfigBundle> bundles = Collections.emptyList();
 }

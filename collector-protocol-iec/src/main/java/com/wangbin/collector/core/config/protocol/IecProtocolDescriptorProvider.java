@@ -48,7 +48,17 @@ public class IecProtocolDescriptorProvider implements ProtocolDescriptorProvider
                         registry.field("ioaFieldLength", "select", "IOA 字段长度", false, "3", List.of("1", "2", "3"), "advanced"),
                         registry.field("ioaEncodingMode", "select", "IOA 编码模式", false, "STANDARD",
                                 List.of("STANDARD", "SHIFT8_COMPAT"), "advanced", "标准设备使用 STANDARD；仅兼容特定模拟器或厂家设备时使用 SHIFT8_COMPAT。")))
-                .withPointFields(iec104PointFields(registry)));
+                .withPointFields(iec104PointFields(registry))
+                .withCapabilities(new ProtocolCapabilities(
+                        "j60870", "1.7.2",
+                        "TCP 数据传输启动，公共地址和信息体地址长度需匹配",
+                        "按类型、公共地址和 IOA 取样；缓存过期后按读取策略处理",
+                        "关联待响应点位或按配置总召唤，不等于整批同帧",
+                        "限已实现的遥控和设点，发送不代表远方动作确认",
+                        "本地绑定并接收对端自发上送，不是远端逐点订阅",
+                        "未提供通用浏览入口",
+                        "总召唤、读命令和常用控制命令，不含完整标准命令集",
+                        null)));
 
     }
 

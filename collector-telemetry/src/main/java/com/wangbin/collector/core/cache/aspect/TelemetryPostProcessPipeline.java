@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CancellationException;
+import com.wangbin.collector.core.collector.runtime.AcquisitionDiagnostics;
 import com.wangbin.collector.core.collector.runtime.AcquisitionRuntimeTracker;
 import com.wangbin.collector.core.port.DeviceDataActivityReporter;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,6 +44,8 @@ public class TelemetryPostProcessPipeline {
     }
 
     private ConfigManager configManager;
+    private TelemetryPressure pressure;
+    private volatile boolean stopping;
     private AcquisitionRuntimeTracker acquisitionRuntimeTracker;
     private DeviceDataActivityReporter activityReporter;
     private final List<TelemetryPostProcessStage> stageCandidates;
@@ -66,6 +69,18 @@ public class TelemetryPostProcessPipeline {
             @Qualifier(TelemetryExecutorNames.STREAM_STAGE) Executor streamExecutor,
             @Qualifier(TelemetryExecutorNames.HISTORY_STAGE) Executor historyExecutor,
             @Qualifier(TelemetryExecutorNames.REPORT_STAGE) Executor reportExecutor,
+            AcquisitionRuntimeTracker tracker, DeviceDataActivityReporter reporter, ConfigManager configManager,
+            @Qualifier("ioIntensiveExecutor") ExecutorService io) {
+        this(stages, cacheExecutor, streamExecutor, historyExecutor, reportExecutor, tracker, reporter, configManager);
+        pressure = new TelemetryPressure(io);
+    }
+
+    /** 保留非容器调用的显式执行器契约。 */
+    public TelemetryPostProcessPipeline(List<TelemetryPostProcessStage> stages,
+            @Qualifier(TelemetryExecutorNames.CACHE_STAGE) Executor cacheExecutor,
+            @Qualifier(TelemetryExecutorNames.STREAM_STAGE) Executor streamExecutor,
+            @Qualifier(TelemetryExecutorNames.HISTORY_STAGE) Executor historyExecutor,
+            @Qualifier(TelemetryExecutorNames.REPORT_STAGE) Executor reportExecutor,
             AcquisitionRuntimeTracker tracker, DeviceDataActivityReporter reporter,
             ConfigManager configManager) {
         this(stages, cacheExecutor, streamExecutor, historyExecutor, reportExecutor);
@@ -81,6 +96,7 @@ public class TelemetryPostProcessPipeline {
             @Qualifier(TelemetryExecutorNames.STREAM_STAGE) Executor streamExecutor,
             @Qualifier(TelemetryExecutorNames.HISTORY_STAGE) Executor historyExecutor,
             @Qualifier(TelemetryExecutorNames.REPORT_STAGE) Executor reportExecutor) {
+        pressure = new TelemetryPressure(cacheExecutor);
         this.stageCandidates = stageCandidates == null ? List.of() : stageCandidates;
         EnumMap<TelemetryStageType, Executor> executors = new EnumMap<>(TelemetryStageType.class);
         executors.put(TelemetryStageType.CACHE, cacheExecutor);
@@ -104,6 +120,7 @@ public class TelemetryPostProcessPipeline {
             return CompletableFuture.completedFuture(false);
         }
         CompletableFuture<Boolean> core = null;
+        long receivedAt = System.currentTimeMillis();
         long startedAt = System.nanoTime();
         try {
             processedItems.increment();
@@ -111,7 +128,8 @@ public class TelemetryPostProcessPipeline {
                 if (stage == null || !stage.enabled(context)) continue;
                 if (context.historicalOnly() && (stage.type() == TelemetryStageType.CACHE
                         || stage.type() == TelemetryStageType.STREAM)) continue;
-                CompletableFuture<Boolean> completion = executeStage(stage, context);
+                CompletableFuture<Boolean> completion = executeStage(stage,
+                        stage.type() == TelemetryStageType.CACHE ? context.received(receivedAt) : context, receivedAt);
                 if (stage.type() == TelemetryStageType.CACHE) core = completion;
             }
         } finally {
@@ -120,14 +138,62 @@ public class TelemetryPostProcessPipeline {
         return core != null ? core : CompletableFuture.completedFuture(false);
     }
 
-    public CompletableFuture<Void> processRecovery(TelemetryPostProcessContext context) {
-        if (!context.historicalOnly()) throw new IllegalArgumentException("补偿只能使用历史上下文");
-        List<CompletableFuture<Boolean>> completions = new ArrayList<>();
-        for (TelemetryPostProcessStage stage : orderedStageSnapshot) {
-            if (stage != null && (stage.type() == TelemetryStageType.HISTORY || stage.type() == TelemetryStageType.REPORT)
-                    && stage.enabled(context)) completions.add(executeStage(stage, context));
+    public TelemetryPressure pressure() {
+        return pressure;
+    }
+
+    public List<TelemetryPressure.Snapshot> pressureSnapshot(Executor entry) {
+        List<TelemetryPressure.Snapshot> result = new ArrayList<>();
+        result.add(snapshot(TelemetryPressure.Lane.ENTRY, entry));
+        stageExecutors.forEach((type, executor) -> result.add(snapshot(TelemetryPressure.Lane.valueOf(type.name()), executor)));
+        result.add(pressure.snapshot(TelemetryPressure.Lane.REPLAY, -1, -1, -1));
+        return List.copyOf(result);
+    }
+
+    private TelemetryPressure.Snapshot snapshot(TelemetryPressure.Lane lane, Executor executor) {
+        ThreadPoolExecutor pool = threadPool(executor);
+        if (pool == null) return pressure.snapshot(lane, -1, -1, -1);
+        int queued = pool.getQueue().size();
+        return pressure.snapshot(lane, queued, pool.getActiveCount(), queued + pool.getQueue().remainingCapacity());
+    }
+
+    @jakarta.annotation.PreDestroy
+    void stopRecovery() {
+        stopping = true;
+        for (var row : pressure.counters()) {
+            if (row.compensating() > 0) log.warn("停机时仍有未确认的补偿任务，阶段={}，在途={}", row.stage(), row.compensating());
         }
-        return CompletableFuture.allOf(completions.toArray(CompletableFuture[]::new));
+    }
+
+    public CompletableFuture<Void> processRecovery(TelemetryPostProcessContext context) {
+        return recoverEntry(context).thenAccept(accepted -> {
+            if (!accepted) throw new IllegalStateException("无法确认原目标，须隔离入口载荷");
+        });
+    }
+
+    /** 所有下游结束后才能处置原件；不可认领的上报与执行失败分开处理。 */
+    public CompletableFuture<Boolean> recoverEntry(TelemetryPostProcessContext context) {
+        if (!context.historicalOnly()) throw new IllegalArgumentException("补偿只能使用历史上下文");
+        List<TelemetryPostProcessStage> enabled = orderedStageSnapshot.stream()
+                .filter(stage -> stage.type() == TelemetryStageType.HISTORY || stage.type() == TelemetryStageType.REPORT)
+                .filter(stage -> stage.enabled(context)).toList();
+        // 全部需要的队列均有余量才启动一条回放；不要在另一阶段已满时反复发送半条。
+        for (var stage : enabled) {
+            ThreadPoolExecutor pool = threadPool(stageExecutors.get(stage.type()));
+            if (stopping || (pool != null && (pool.isShutdown()
+                    || pool.getQueue().size() > 0 && pool.getQueue().size() >= pool.getQueue().remainingCapacity()))) {
+                pressure.replayIssue(context, "下游关闭或队列过半，暂停回放", true);
+                return CompletableFuture.failedFuture(new RejectedExecutionException("等待下游恢复"));
+            }
+        }
+        if (enabled.isEmpty()) {
+            pressure.replayIssue(context, "没有可确认的历史或上报阶段", true);
+            return CompletableFuture.failedFuture(new IllegalStateException("缺少可用补偿阶段"));
+        }
+        List<CompletableFuture<Boolean>> results = enabled.stream()
+                .map(stage -> executeStage(stage, context, 0L)).toList();
+        return CompletableFuture.allOf(results.toArray(CompletableFuture[]::new))
+                .thenApply(ignored -> results.stream().allMatch(result -> Boolean.TRUE.equals(result.getNow(false))));
     }
 
     private boolean commitStage(TelemetryPostProcessStage stage, TelemetryPostProcessContext context,
@@ -191,9 +257,9 @@ public class TelemetryPostProcessPipeline {
             }
         }
         if (stage.type() == TelemetryStageType.CACHE && acquisitionRuntimeTracker != null
-                && context.sampleAt() > 0L && !acquisitionRuntimeTracker.acceptsSample(
+                && !acquisitionRuntimeTracker.acceptsSample(
                 context.deviceId(), context.generation(), context.point(), context.sampleAt())) {
-            throw new StaleSampleException("样本时间早于已提交的点位事实");
+            throw new StaleSampleException("样本时间缺失、越界或早于已提交的点位事实");
         }
         // 已在 guard/config/receipt/point 门内；源许可必须覆盖 CACHE 的最终写入而非仅入口预检。
         if (!context.processResult().commitIfSourceCurrent(action)) {
@@ -201,17 +267,45 @@ public class TelemetryPostProcessPipeline {
         }
     }
 
-    private CompletableFuture<Boolean> executeStage(TelemetryPostProcessStage stage, TelemetryPostProcessContext context) {
+    private AcquisitionRuntimeTracker.StageObservation observeStage(TelemetryStageType type,
+                                                                    TelemetryPostProcessContext context) {
+        if (acquisitionRuntimeTracker == null || context.historicalOnly()) return null;
+        return acquisitionRuntimeTracker.beginStage(context.deviceId(), context.generation(), switch (type) {
+            case CACHE -> AcquisitionDiagnostics.Stage.CACHE;
+            case STREAM -> AcquisitionDiagnostics.Stage.STREAM;
+            case HISTORY -> AcquisitionDiagnostics.Stage.HISTORY;
+            case REPORT -> AcquisitionDiagnostics.Stage.REPORT;
+        });
+    }
+
+    private CompletableFuture<Boolean> executeStage(TelemetryPostProcessStage stage, TelemetryPostProcessContext context,
+                                                    long receivedAt) {
         CompletableFuture<Boolean> completion = new CompletableFuture<>();
         Executor executor = stageExecutors.get(stage.type());
         if (executor == null) {
             completion.completeExceptionally(new IllegalStateException("遥测阶段缺少执行器：" + stage.name()));
             return completion;
         }
+        var observation = observeStage(stage.type(), context);
+        var lane = TelemetryPressure.Lane.valueOf(stage.type().name());
+        var count = pressure.counter(lane);
         long startedAt = System.nanoTime();
         try {
             executor.execute(() -> {
+                long executingAt = System.nanoTime();
                 try {
+                    if (receivedAt == 0L) {
+                        // 回放不是采集，不评价采样质量；历史和上报各自决定能否接收该原件。
+                        if (stopping) throw new CancellationException("停机保留入口原件");
+                        boolean accepted = stage.recover(context);
+                        if (!accepted) {
+                            observeUnconfirmed(stage, context, false);
+                            count.failed.increment();
+                            count.impact(context, "无法核实原目标，等待隔离原件");
+                        }
+                        completion.complete(accepted);
+                        return;
+                    }
                     boolean committed = commitStage(stage, context, () -> {
                         stage.process(context);
                         if (stage.type() == TelemetryStageType.CACHE && context.validValue()
@@ -219,15 +313,31 @@ public class TelemetryPostProcessPipeline {
                             activityReporter.recordSuccessfulData(context.deviceId(), context.generation(), context.sampleAt());
                         }
                     });
-                    completion.complete(committed && context.validValue());
+                    boolean valid = committed && context.validValue();
+                    if (observation != null) {
+                        // 在触发后续回调之前结算阶段，不能把异步提交当作完成或把入口当作入库和确认。
+                        observation.finish(committed ? AcquisitionDiagnostics.Outcome.COMPLETED
+                                        : AcquisitionDiagnostics.Outcome.CANCELLED,
+                                System.nanoTime() - executingAt, executingAt - startedAt);
+                    }
+                    completion.complete(valid);
                 } catch (Exception exception) {
+                    if (observation != null) {
+                        observation.finish(exception instanceof CancellationException ? AcquisitionDiagnostics.Outcome.CANCELLED
+                                        : AcquisitionDiagnostics.Outcome.FAILED,
+                                System.nanoTime() - executingAt, executingAt - startedAt);
+                    }
                     if (exception instanceof CancellationException) {
                         log.debug("跳过失效遥测阶段，阶段={}，设备={}，点位={}，原因={}",
                                 stage.name(), context.deviceId(), context.point().getPointId(), exception.getMessage());
                     } else {
+                        observeUnconfirmed(stage, context, false);
                         recordCoreFailure(stage, context);
-                        log.error("遥测后处理阶段执行失败，阶段={}，设备={}，点位={}",
-                                stage.name(), context.deviceId(), context.point().getPointId(), exception);
+                        count.failed.increment();
+                        count.impact(context, "阶段处理异常，未确认完成");
+                        rejectedLogReporter.warn("stage-failure-" + lane,
+                                "遥测阶段处理异常，阶段={}，设备={}，点位={}，类型={}", stage.name(), context.deviceId(),
+                                context.point().getPointId(), exception.getClass().getSimpleName());
                     }
                     completion.completeExceptionally(exception);
                 }
@@ -235,22 +345,44 @@ public class TelemetryPostProcessPipeline {
             stageSubmissions.increment();
             stageSubmissionLatencyNanos.add(System.nanoTime() - startedAt);
         } catch (RejectedExecutionException exception) {
+            if (observation != null) observation.finish(AcquisitionDiagnostics.Outcome.REJECTED, 0L, -1L);
             stageSubmissionLatencyNanos.add(System.nanoTime() - startedAt);
+            observeUnconfirmed(stage, context, true);
             recordCoreFailure(stage, context);
             completion.completeExceptionally(exception);
             // 补偿只保留可靠数据，不把任务提交或后续重放当作本轮核心成功。
-            if (stage.type() != TelemetryStageType.CACHE) {
-                try {
-                    commitStage(stage, context, () -> handleRejectedStage(stage, context, executor, exception));
-                } catch (CancellationException cancelled) {
-                    log.debug("跳过已失效遥测的阶段补偿，设备={}，阶段={}", context.deviceId(), stage.name());
-                }
+            stageRejectedEvents.increment();
+            count.rejected.increment();
+            if (stopping || isShuttingDown(executor)) {
+                stageRejectedShutdownEvents.increment();
+                count.shutdown.increment();
+                count.impact(context, "执行器关闭，未确认处理");
+            } else if (receivedAt == 0L) {
+                // 入口回放由原队首重试，不能再制造一份独立的拒绝补偿。
+                count.paused.increment();
+                count.impact(context, "回放被拒，保留原消息");
+            } else if (lane == TelemetryPressure.Lane.CACHE) {
+                uncompensated(count, context, lane, "核心队列拒绝，本轮不记有效采样");
+            } else if (lane == TelemetryPressure.Lane.REPORT && !context.live()) {
+                uncompensated(count, context, lane, "上报拒绝，原采集归属已失效或缺失");
             } else {
-                stageRejectedEvents.increment();
-                stageRejectedUncompensatedEvents.increment();
+                count.impact(context, "队列拒绝，尝试异步补偿");
+                if (!pressure.offload(lane, () -> compensate(stage, context, exception, lane, count))) {
+                    uncompensated(count, context, lane, "补偿额度或 I/O 队列已满");
+                }
             }
         }
         return completion;
+    }
+
+    private void observeUnconfirmed(TelemetryPostProcessStage stage, TelemetryPostProcessContext context,
+                                    boolean rejected) {
+        try {
+            stage.onUnconfirmed(context, rejected);
+        } catch (RuntimeException failure) {
+            rejectedLogReporter.warn("stage-evidence-" + stage.type(),
+                    "阶段缺口记录失败，阶段={}，类型={}", stage.name(), failure.getClass().getSimpleName());
+        }
     }
 
     private void recordCoreFailure(TelemetryPostProcessStage stage, TelemetryPostProcessContext context) {
@@ -269,38 +401,44 @@ public class TelemetryPostProcessPipeline {
         }
     }
 
-    private void handleRejectedStage(TelemetryPostProcessStage stage,
-                                     TelemetryPostProcessContext context,
-                                     Executor executor,
-                                     RejectedExecutionException exception) {
-        stageRejectedEvents.increment();
-        if (isShuttingDown(executor)) {
-            stageRejectedShutdownEvents.increment();
-            rejectedLogReporter.warn("stage-shutdown-" + stage.name(),
-                    "遥测后处理阶段任务被拒绝，执行器正在关闭，阶段={}，设备={}，点位={}，queue={}，active={}/{}，原因={}",
-                    stage.name(), context.deviceId(), context.point().getPointId(),
-                    queueSize(executor), activeCount(executor), maxPoolSize(executor), exception.getMessage());
-            return;
-        }
+    private void compensate(TelemetryPostProcessStage stage, TelemetryPostProcessContext context,
+                            RejectedExecutionException rejection, TelemetryPressure.Lane lane,
+                            TelemetryPressure.Counter count) {
         try {
-            if (stage.onRejected(context, exception)) {
-                stageRejectedCompensatedEvents.increment();
-                rejectedLogReporter.warn("stage-compensated-" + stage.name(),
-                        "遥测后处理阶段任务被拒绝，已进入阶段补偿路径，阶段={}，设备={}，点位={}，queue={}，active={}/{}，原因={}",
-                        stage.name(), context.deviceId(), context.point().getPointId(),
-                        queueSize(executor), activeCount(executor), maxPoolSize(executor), exception.getMessage());
+            // 延迟执行时再次核对设备、配置、点位和物理源；实际存储 I/O 在提交门外。
+            if (stopping) {
+                count.shutdown.increment();
+                uncompensated(count, context, lane, "停机时补偿尚未进入下游");
                 return;
             }
-        } catch (Exception fallbackException) {
-            log.error("遥测后处理阶段拒绝补偿失败，阶段={}，设备={}，点位={}",
-                    stage.name(), context.deviceId(), context.point().getPointId(), fallbackException);
-            return;
+            boolean entered = commitStage(stage, context, () -> {
+                if (stage.onRejected(context, rejection)) {
+                    stageRejectedCompensatedEvents.increment();
+                    count.compensated.increment();
+                    count.impact(context, "已交补偿路径，最终结果待核对");
+                } else {
+                    uncompensated(count, context, lane, lane == TelemetryPressure.Lane.REPORT
+                            ? "无法确认原采集归属或上报入口不可用，未重投" : "补偿入口未接收");
+                }
+            });
+            if (!entered) uncompensated(count, context, lane, "设备或采样身份失效");
+        } catch (CancellationException cancelled) {
+            uncompensated(count, context, lane, "设备或采样身份失效");
+        } catch (RuntimeException failed) {
+            observeUnconfirmed(stage, context, false);
+            count.failed.increment();
+            uncompensated(count, context, lane, "补偿结果不明，核对下游回执，勿直接重投");
         }
+    }
+
+    private void uncompensated(TelemetryPressure.Counter count, TelemetryPostProcessContext context,
+                               TelemetryPressure.Lane lane, String reason) {
         stageRejectedUncompensatedEvents.increment();
-        rejectedLogReporter.warn("stage-uncompensated-" + stage.name(),
-                "遥测后处理阶段任务被拒绝，阶段无补偿路径，阶段={}，设备={}，点位={}，queue={}，active={}/{}，原因={}",
-                stage.name(), context.deviceId(), context.point().getPointId(),
-                queueSize(executor), activeCount(executor), maxPoolSize(executor), exception.getMessage());
+        count.uncompensated.increment();
+        count.impact(context, reason);
+        rejectedLogReporter.warn("stage-uncompensated-" + lane,
+                "阶段拒绝且未完成补偿，阶段={}，设备={}，点位={}，原因={}", lane, context.deviceId(),
+                context.point().getPointId(), reason);
     }
 
     private boolean isShuttingDown(Executor executor) {
@@ -376,21 +514,6 @@ public class TelemetryPostProcessPipeline {
         processLatencyNanos.reset();
         stageSubmissionLatencyNanos.reset();
         rejectedLogReporter.reset();
-    }
-
-    private int queueSize(Executor executor) {
-        ThreadPoolExecutor pool = threadPool(executor);
-        return pool == null ? -1 : pool.getQueue().size();
-    }
-
-    private int activeCount(Executor executor) {
-        ThreadPoolExecutor pool = threadPool(executor);
-        return pool == null ? -1 : pool.getActiveCount();
-    }
-
-    private int maxPoolSize(Executor executor) {
-        ThreadPoolExecutor pool = threadPool(executor);
-        return pool == null ? -1 : pool.getMaximumPoolSize();
     }
 
     private ThreadPoolExecutor threadPool(Executor executor) {

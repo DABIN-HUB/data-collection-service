@@ -6,6 +6,14 @@ export const DEFAULT_SERVER_URL = "http://127.0.0.1:9090/collector";
 
 let currentServerUrl = DEFAULT_SERVER_URL;
 let currentToken = "";
+let transportEpoch = 0;
+const denialListeners = new Set<(status: number) => void>();
+
+/** Web 和桌面代理共用失权通知；不向订阅方传递请求、令牌或响应正文。 */
+export function onAccessDenied(listener: (status: number) => void): () => void {
+  denialListeners.add(listener);
+  return () => { denialListeners.delete(listener); };
+}
 
 export function isDesktopRuntime(): boolean {
   return typeof window !== "undefined" && typeof window.collectorDesktop?.request === "function";
@@ -87,6 +95,8 @@ export function resolveBrowserServerUrl(locationValue?: string | Pick<Location, 
 }
 
 export function configureHttp(config: { serverUrl?: string; token?: string }): void {
+  // 桌面凭据只在主进程保存，即使传入的 token 始终为空也必须换代。
+  transportEpoch += 1;
   if (config.serverUrl !== undefined) {
     currentServerUrl = normalizeServerUrl(config.serverUrl);
   }
@@ -106,23 +116,29 @@ const client = axios.create({
   timeout: 8000
 });
 
-client.interceptors.request.use((config) => {
-  config.baseURL = currentServerUrl;
-  config.headers = AxiosHeaders.from(config.headers);
-  if (currentToken) {
-    config.headers.set("x-collector-token", currentToken);
-  }
-  return config;
-});
-
 export async function request<T>(config: AxiosRequestConfig, options: RequestOptions = {}): Promise<T> {
   const responseMode = options.responseMode ?? "apiData";
+  const epoch = transportEpoch;
   const desktopProxy = resolveDesktopProxy();
-  if (desktopProxy) {
-    return requestThroughDesktopProxy<T>(desktopProxy, config, responseMode);
-  }
   try {
-    const response = await client.request<unknown>(config);
+    return desktopProxy
+      ? await requestThroughDesktopProxy<T>(desktopProxy, config, responseMode)
+      : await requestThroughBrowser<T>(config, responseMode);
+  } catch (error) {
+    if (epoch === transportEpoch && error instanceof ApiRequestError) {
+      const status = error.httpStatus === 401 || error.httpStatus === 403 ? error.httpStatus : error.code;
+      if (status === 401 || status === 403) denialListeners.forEach(listener => listener(status));
+    }
+    throw error;
+  }
+}
+
+async function requestThroughBrowser<T>(config: AxiosRequestConfig, responseMode: ResponseMode): Promise<T> {
+  // 在调用栈内同时捕获服务和凭据，避免异步拦截器把旧操作交给新会话。
+  const headers = new AxiosHeaders(config.headers as Record<string, string> | undefined);
+  if (currentToken) headers.set("x-collector-token", currentToken);
+  try {
+    const response = await client.request<unknown>({ ...config, baseURL: currentServerUrl, headers });
     return unwrapApiResponse<T>(response.data, responseMode);
   } catch (error) {
     if (axios.isAxiosError(error)) {

@@ -76,6 +76,17 @@ public class AlertManager implements AlertPublisher {
         if (notification == null) {
             return;
         }
+        // 历史必须保留每个原始事件，不能把摘要写成触发或恢复。
+        saveAlarmHistory(notification);
+        if (notification.getDelivery() == AlertNotification.Delivery.SUPPRESSED
+                || notification.getDelivery() == AlertNotification.Delivery.AGGREGATED) return;
+        if (notification.getDelivery() == AlertNotification.Delivery.SUMMARY) {
+            notification = AlertNotification.builder().deviceId(notification.getDeviceId())
+                    .deviceName(notification.getDeviceName()).timestamp(notification.getTimestamp())
+                    .eventType("ALARM_STORM").level("WARNING").windowCount(notification.getWindowCount())
+                    .delivery(AlertNotification.Delivery.SUMMARY)
+                    .message("告警风暴：本分钟累计 " + notification.getWindowCount() + " 条原始事件").build();
+        }
         recentAlerts.add(notification);
         while (recentAlerts.size() > maxHistorySize) {
             recentAlerts.poll();
@@ -85,7 +96,6 @@ public class AlertManager implements AlertPublisher {
                 notification.getPointCode() != null ? notification.getPointCode() : notification.getPointId(),
                 notification.getLevel(),
                 notification.getMessage());
-        saveAlarmHistory(notification);
         if (uploadToCloud) {
             cacheReportService.reportAlert(notification);
         }

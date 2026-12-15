@@ -160,12 +160,31 @@ public class CollectorDataPostProcessor {
                     task.run();
                 } catch (Exception exception) {
                     if (receipt != null) receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
-                    log.error("异步遥测核心处理失败，设备={}", deviceId, exception);
+                    var counter = pipeline.pressure().counter(TelemetryPressure.Lane.ENTRY);
+                    counter.failed.increment();
+                    counter.impact(first(rejectedContextsSupplier.get()), "入口处理异常");
+                    entryRejectionLogReporter.warn("entry-failed", "异步遥测入口处理失败，设备={}，类型={}",
+                            deviceId, exception.getClass().getSimpleName());
                 }
             });
         } catch (RejectedExecutionException exception) {
             if (receipt != null) receipt.cancelWithReason(CollectionProcessingReason.PROCESS_ERROR);
-            handleEntryRejection(deviceId, point, rejectedContextsSupplier, exception);
+            List<TelemetryPostProcessContext> contexts = rejectedContextsSupplier.get();
+            var pressure = pipeline.pressure();
+            var count = pressure.counter(TelemetryPressure.Lane.ENTRY);
+            count.rejected.increment();
+            count.impact(first(contexts), "入口队列拒绝，转入异步补偿");
+            if (!pressure.offload(TelemetryPressure.Lane.ENTRY, () -> {
+                // 核心回执已经失败，只能保留源时间和原身份供历史及上报恢复。
+                if (!shouldProcess(deviceId, generation)) {
+                    dropEntry(contexts, count, "补偿前设备代次失效");
+                    return;
+                }
+                handleEntryRejection(deviceId, point, contexts, count, exception, false);
+            })) {
+                handleEntryRejection(deviceId, point, contexts, count,
+                        new RejectedExecutionException("入口补偿额度或 I/O 队列已满"), true);
+            }
         }
     }
 
@@ -240,28 +259,42 @@ public class CollectorDataPostProcessor {
         return newContext(deviceId, point, processResult, generation);
     }
 
-    private void handleEntryRejection(String deviceId,
-                                      DataPoint point,
-                                      Supplier<List<TelemetryPostProcessContext>> rejectedContextsSupplier,
-                                      RejectedExecutionException exception) {
-        List<TelemetryPostProcessContext> contexts = rejectedContextsSupplier == null
-                ? Collections.emptyList() : rejectedContextsSupplier.get();
+    private TelemetryPostProcessContext first(List<TelemetryPostProcessContext> contexts) {
+        return contexts.isEmpty() ? null : contexts.get(0);
+    }
+
+    private void dropEntry(List<TelemetryPostProcessContext> contexts, TelemetryPressure.Counter counter, String detail) {
+        counter.uncompensated.increment();
+        counter.impact(first(contexts), detail);
+        recordExplicitDropped(contexts.size(), new RejectedExecutionException(detail));
+    }
+
+    private void handleEntryRejection(String deviceId, DataPoint point,
+                                      List<TelemetryPostProcessContext> contexts, TelemetryPressure.Counter count,
+                                      RejectedExecutionException exception, boolean localOnly) {
         TelemetryIngressBufferResult result;
         try {
-            result = telemetryIngressBuffer.defer(contexts, exception);
+            result = localOnly ? telemetryIngressBuffer.offerLocal(contexts, exception)
+                    : telemetryIngressBuffer.defer(contexts, exception);
         } catch (Exception fallbackException) {
             recordExplicitDropped(contexts.size(), fallbackException);
-            log.error("遥测入口过载补偿失败，数据被明确丢弃，设备={}，点位={}，条数={}",
-                    deviceId,
-                    point != null ? point.getPointId() : "batch",
-                    contexts.size(),
-                    fallbackException);
+            count.uncompensated.increment();
+            count.impact(first(contexts), "入口补偿异常，已记录丢弃");
+            entryRejectionLogReporter.warn("entry-fallback-failed", "入口过载补偿失败，设备={}，条数={}", deviceId, contexts.size());
             return;
+        }
+        if (result.droppedItems() > 0) {
+            count.uncompensated.increment();
+            count.impact(first(contexts), "入口缓冲不可用或已满，存在明确丢弃");
+        } else if (result.bufferedItems() > 0) {
+            count.compensated.increment();
+            count.impact(first(contexts), result.localBufferedItems() > 0
+                    ? "异步入口暂存不可用，转入本地内存，异常退出可能丢失" : "入口已暂存 Redis，等待限速回放");
         }
         if (result.inputItems() == 0) {
             entryRejectionLogReporter.warn("entry-rejected-empty",
                     "遥测后处理入口任务被拒绝，设备={}，点位={}，无可缓冲数据，原因={}",
-                    deviceId, point != null ? point.getPointId() : "batch", exception.getMessage());
+                    deviceId, point != null ? point.getPointId() : "batch", exception.getClass().getSimpleName());
             return;
         }
         entryRejectionLogReporter.warn("entry-rejected-deferred",

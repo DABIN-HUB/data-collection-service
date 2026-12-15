@@ -1,0 +1,193 @@
+name: Windows x64 未签名候选
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: '确认要构建的 master 完整提交 SHA（不签名、不发布）'
+        required: true
+        type: string
+      variant:
+        description: '仅桌面，或含可选离线后端材料（均不激活服务）'
+        required: true
+        type: choice
+        default: desktop-only
+        options: [desktop-only, with-backend]
+      service_policy_sha256:
+        description: '仅含后端：可选的已审核运行策略 SHA-256，留空禁止服务操作；不在 CI 安装或启动服务'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    if: github.ref == 'refs/heads/master' && github.repository == 'DABIN-HUB/data-collection-service'
+    runs-on: windows-2022
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      ci_run: ${{ steps.verify.outputs.result }}
+      verified_attempt: ${{ steps.verify.outputs.attempt }}
+    steps:
+      - name: 核验同一提交的 master 普通 CI，独立于候选构建权限
+        id: verify
+        uses: actions/github-script@v7
+        env:
+          APPROVED_REVISION: ${{ inputs.revision }}
+        with:
+          result-encoding: string
+          script: |
+            if (context.sha !== process.env.APPROVED_REVISION) throw new Error('未确认当前 master 提交');
+            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
+              ...context.repo, head_sha: context.sha, event: 'push', branch: 'master', per_page: 100
+            });
+            const ci = runs.filter(run => run.name === 'CI' && run.path === '.github/workflows/ci.yml'
+              && run.head_sha === context.sha && run.event === 'push' && run.head_branch === 'master'
+              && run.head_repository?.full_name === process.env.GITHUB_REPOSITORY)
+              .sort((a, b) => b.id - a.id)[0];
+            if (ci?.status !== 'completed' || ci.conclusion !== 'success') throw new Error('同提交的普通 CI 尚未通过');
+            core.setOutput('attempt', process.env.GITHUB_RUN_ATTEMPT);
+            return `${ci.id}:${ci.run_attempt}`;
+
+  candidate:
+    needs: source
+    if: github.ref == 'refs/heads/master' && github.repository == 'DABIN-HUB/data-collection-service'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    env:
+      VERIFIED_CI_RUN: ${{ needs.source.outputs.ci_run }}
+      VERIFIED_ATTEMPT: ${{ needs.source.outputs.verified_attempt }}
+      CANDIDATE_VARIANT: ${{ inputs.variant }}
+      SERVICE_POLICY_SHA256: ${{ inputs.service_policy_sha256 }}
+      TRUSTED_POLICY_SHA256: ${{ vars.WINDOWS_BACKEND_POLICY_SHA256 }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: 确认原生架构、干净源码和全新生成目录
+        shell: pwsh
+        env:
+          APPROVED_REVISION: ${{ inputs.revision }}
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:APPROVED_REVISION -or $head -cne $env:GITHUB_SHA) { throw '提交不匹配' }
+          if ($env:VERIFIED_ATTEMPT -cne $env:GITHUB_RUN_ATTEMPT -or $env:VERIFIED_CI_RUN -cnotmatch '\A[1-9]\d*:[1-9]\d*\z') { throw '请重跑整个工作流以重新核对普通 CI' }
+          if ($env:CANDIDATE_VARIANT -cnotin @('desktop-only','with-backend')) { throw '候选类型无效' }
+          if ($env:SERVICE_POLICY_SHA256 -and ($env:CANDIDATE_VARIANT -cne 'with-backend' -or
+              $env:SERVICE_POLICY_SHA256 -cnotmatch '\A[a-f0-9]{64}\z' -or
+              $env:SERVICE_POLICY_SHA256 -cne $env:TRUSTED_POLICY_SHA256)) { throw '没有匹配的独立策略审核，禁止降级构建' }
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw '只允许原生 Windows x64' }
+          $changes = git status --porcelain -uall
+          if ($LASTEXITCODE -ne 0 -or $changes) { throw '候选必须来自干净检出' }
+          foreach ($path in @('collector-desktop/dist', 'collector-desktop/release', 'collector-boot/src/main/resources/static/desktop')) {
+            if (Test-Path -LiteralPath $path -ErrorAction Stop) { throw '拒绝覆盖已有生成目录' }
+          }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - uses: actions/setup-java@v4
+        if: inputs.variant == 'with-backend'
+        with:
+          distribution: temurin
+          java-version: '17'
+          architecture: x64
+      - uses: actions/setup-python@v5
+        if: inputs.variant == 'with-backend'
+        with:
+          python-version: '3.12'
+      - name: 核对安装脚本编码与 Windows PowerShell 5.1 语法（不运行脚本）
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $utf8 = [Text.UTF8Encoding]::new($false, $true)
+          foreach ($name in 'Manage-Candidate.ps1', 'Install-Backend.ps1', 'Backend-Service.ps1') {
+            $path = Join-Path $PWD.Path "collector-desktop/windows/$name"
+            $source = $utf8.GetString([IO.File]::ReadAllBytes($path))
+            if ($source[0] -ne [char]0xfeff -or $source.Substring(1).Contains([char]0xfeff)) { throw 'PowerShell BOM 无效' }
+            $issues = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($path, [ref]$null, [ref]$issues)
+            if ($issues.Count) { throw "PowerShell 语法错误：$name" }
+          }
+      - run: node --check collector-desktop/windows/candidate.mjs
+      - run: node scripts/scan-config-secrets.mjs
+      - run: npm ci --prefix collector-desktop
+      - run: npm --prefix collector-desktop run typecheck
+      - name: 仅桌面：只构建共享 renderer，不同步后端
+        if: inputs.variant == 'desktop-only'
+        run: npm --prefix collector-desktop run build:renderer
+      - name: 含后端：只构建一次共享 renderer，并同步到空白目标
+        if: inputs.variant == 'with-backend'
+        run: npm --prefix collector-desktop run build:web
+      - run: npm --prefix collector-desktop run build:electron
+      - name: 构建 Java 17 生产 JAR（不编译或执行测试）
+        if: inputs.variant == 'with-backend'
+        shell: pwsh
+        run: mvn -B -ntp -pl collector-boot -am '-Dmaven.test.skip=true' clean package
+      - name: 校验来源、目录包与 NSIS，生成 P45 外置清单
+        id: package_candidate
+        run: npm --prefix collector-desktop run candidate:windows
+      - name: 上传前核对所有交付文件并记录外置摘要
+        shell: pwsh
+        env:
+          REPORT_SHA256: ${{ steps.package_candidate.outputs.report_sha256 }}
+        run: |
+          $folder = 'collector-desktop/release/windows-candidate/delivery'
+          $report = Join-Path $folder 'candidate.json'
+          if ($env:REPORT_SHA256 -cnotmatch '\A[a-f0-9]{64}\z' -or (Get-FileHash -LiteralPath $report).Hash -ne $env:REPORT_SHA256) { throw '外置清单发生变化' }
+          $evidence = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
+          $payload = Get-Content -LiteralPath (Join-Path $folder 'payload.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($payload.variant -cne $env:CANDIDATE_VARIANT -or $payload.origin.revision -cne $env:GITHUB_SHA -or
+              $evidence.origin.revision -cne $env:GITHUB_SHA -or $payload.run.id -cne $env:GITHUB_RUN_ID -or
+              $payload.run.ci -cne $env:VERIFIED_CI_RUN -or $payload.run.repository -cne $env:GITHUB_REPOSITORY -or
+              $payload.run.attempt -cne $env:GITHUB_RUN_ATTEMPT) { throw '交付来源不符' }
+          $root = (Resolve-Path $folder).Path
+          $hasJar = $null -ne $evidence.artifacts.'collector.jar'
+          $hasInstaller = $null -ne $evidence.artifacts.'Install-Backend.ps1'
+          $serviceScript = $evidence.artifacts.'Backend-Service.ps1'
+          if ($env:SERVICE_POLICY_SHA256) {
+            if ($env:CANDIDATE_VARIANT -cne 'with-backend' -or $env:SERVICE_POLICY_SHA256 -cne $env:TRUSTED_POLICY_SHA256 -or
+                $payload.serviceActivation -cne 'APPROVAL_REQUIRED' -or $payload.servicePolicySha256 -cne $env:SERVICE_POLICY_SHA256 -or
+                $serviceScript -cnotmatch '\A[a-f0-9]{64}\z' -or
+                $payload.buildInputs.'collector-desktop/windows/Backend-Service.ps1' -cne $serviceScript) { throw '服务申请材料不一致' }
+          } elseif ($payload.serviceActivation -cne 'BLOCKED' -or $null -ne $payload.servicePolicySha256 -or
+                    $null -ne $serviceScript) { throw '未申请服务的候选必须关闭服务入口' }
+          if ($env:CANDIDATE_VARIANT -ceq 'desktop-only') {
+            if ($hasJar -or $hasInstaller -or $null -ne $payload.server -or $null -ne $evidence.jarSha256 -or
+                $null -ne $evidence.schema -or $evidence.variant -cne 'desktop-only') { throw '纯桌面候选包含后端材料' }
+          } elseif (-not $hasJar -or -not $hasInstaller -or $evidence.schema -ne 3 -or
+              $payload.server.sha256 -cne $evidence.jarSha256 -or $evidence.jarSha256 -cne $evidence.artifacts.'collector.jar') { throw '后端候选材料不一致' }
+          $expected = @{ 'candidate.json' = $env:REPORT_SHA256 }
+          foreach ($entry in $payload.files) { $expected.Add($entry.path, $entry.sha256) }
+          foreach ($item in $evidence.artifacts.PSObject.Properties) {
+            $path = switch ($item.Name) {
+              'app.asar' { 'client/resources/app.asar' }
+              '数据采集工作台.exe' { 'client/数据采集工作台.exe' }
+              default { $item.Name }
+            }
+            if ($expected.ContainsKey($path) -and $expected[$path] -ne $item.Value) { throw '清单间摘要不一致' }
+            $expected[$path] = $item.Value
+          }
+          foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -Force) {
+            if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '交付树包含链接' }
+            if ($file.PSIsContainer) { continue }
+            $key = [IO.Path]::GetRelativePath($root, $file.FullName).Replace('\','/')
+            if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne $expected[$key]) { throw '交付文件异常' }
+            $expected.Remove($key)
+          }
+          if ($expected.Count) { throw '交付文件缺失' }
+          Write-Host "candidate.json SHA-256: $env:REPORT_SHA256"
+      - name: 仅保存本次未签名候选，不创建 Release
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-candidate-${{ inputs.variant }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: collector-desktop/release/windows-candidate/delivery/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

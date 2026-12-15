@@ -1,13 +1,18 @@
 package com.wangbin.collector.api.controller;
 
+import com.wangbin.collector.api.filter.RequireScope;
+import com.wangbin.collector.api.filter.config.AuthScope;
 import com.wangbin.collector.common.web.result.ApiResult;
 import com.wangbin.collector.common.web.result.ResultCode;
+import com.wangbin.collector.core.config.protocol.ProtocolAddressPlanning;
 import com.wangbin.collector.core.config.protocol.ProtocolFieldConfig;
 import com.wangbin.collector.core.config.protocol.ProtocolSchema;
 import com.wangbin.collector.core.config.protocol.ProtocolSchemaService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -37,6 +42,18 @@ public class ProtocolController {
                 .map(ApiResult::success)
                 .orElseGet(() -> ApiResult.error(ResultCode.DATA_NOT_FOUND.getCode(),
                         "不支持的协议: " + protocol));
+    }
+
+    /** 仅校验并返回预览，不读取设备、不写入配置、不启动采集。 */
+    @RequireScope(AuthScope.CONFIG_MANAGE)
+    @PostMapping("/{protocol}/address-plan")
+    public ApiResult<ProtocolAddressPlanning.Result> planPointAddresses(
+            @PathVariable String protocol, @RequestBody ProtocolAddressPlanning.Request input) {
+        try {
+            return ApiResult.success(protocolSchemaService.planPointAddresses(protocol, input));
+        } catch (IllegalArgumentException failure) {
+            return ApiResult.error(ResultCode.PARAM_ERROR.getCode(), failure.getMessage());
+        }
     }
 
     @GetMapping("/{protocol}/fields")

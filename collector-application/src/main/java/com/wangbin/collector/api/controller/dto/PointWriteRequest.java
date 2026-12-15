@@ -11,6 +11,9 @@ import java.util.Map;
  */
 @Data
 public class PointWriteRequest {
+    /** 仅执行请求携带，禁止进入日志或审计。 */
+    @lombok.ToString.Exclude
+    private String confirmation;
     private Object value;
     private Map<String, Object> values = new LinkedHashMap<>();
 

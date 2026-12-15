@@ -1,5 +1,11 @@
 package com.wangbin.collector.core.report.outbox;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.wangbin.collector.core.report.model.ReportData.AcquisitionSource;
+import com.wangbin.collector.core.report.outbox.CloudReportEvidence.Kind;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.wangbin.collector.common.constant.MessageConstant;
 import com.wangbin.collector.core.cloud.config.CloudAckCommitMode;
 import com.wangbin.collector.core.cloud.config.CloudAckOptions;
@@ -25,6 +31,26 @@ import java.util.UUID;
 @Slf4j
 @Service
 public class CloudOutboxService {
+
+    /** 仅保留本进程近期已入队消息的设备归属。按成员而非按批计费，不缓存载荷或运行窗口。 */
+    private static final int SOURCE_LIMIT = 4096;
+    private record SourceKey(String messageId, long createdAt, String localDeviceId, long snapshotAt) {
+        private static SourceKey of(CloudOutboxMessage message) {
+            return new SourceKey(message.getMessageId(), message.getCreatedAt(), message.getLocalDeviceId(),
+                    message.getReportData().getTimestamp());
+        }
+    }
+    private final Cache<SourceKey, List<AcquisitionSource>> sources = Caffeine.newBuilder()
+            .executor(Runnable::run).maximumWeight(SOURCE_LIMIT)
+            .weigher((SourceKey key, List<AcquisitionSource> owners) -> owners.size()).build();
+
+    private CloudReportEvidence evidence;
+
+    /** 可选旁路观察，未装配时保留原投递与查询能力。 */
+    @Autowired(required = false)
+    void observeWith(CloudReportEvidence evidence) {
+        this.evidence = evidence;
+    }
 
     private final CloudOutboxRepository repository;
     private final CloudOutboxCoordinator coordinator;
@@ -83,7 +109,7 @@ public class CloudOutboxService {
                 null);
         message.setShadowCreatedAt(shadowCreatedAt);
         message.setShadowLifecycleId(shadowLifecycleId);
-        return repository.saveIfAbsent(message, now + leaseMs()).getMessageId();
+        return stageObserved(message, now + leaseMs(), data);
     }
 
     /**
@@ -130,7 +156,7 @@ public class CloudOutboxService {
                 null,
                 CloudOutboxMessage.ReportDataSnapshot.from(data),
                 List.copyOf(commits));
-        return repository.saveIfAbsent(message, now + leaseMs()).getMessageId();
+        return stageObserved(message, now + leaseMs(), data);
     }
 
     /** 返回本次持久发布尝试的令牌，零表示不允许发布。 */
@@ -144,7 +170,7 @@ public class CloudOutboxService {
         if (!enabled() || messageId == null) return Optional.empty();
         CloudOutboxMessage message = repository.find(messageId).orElse(null);
         if (message == null || message.getReportData() == null) return Optional.empty();
-        ReportData data = message.toReportData();
+        ReportData data = restoreReport(message);
         long attempt = coordinator.beginPublishing(message, System.currentTimeMillis() + leaseMs(), commitMode(config));
         return attempt > 0 ? Optional.of(new PublishingAttempt(attempt, data)) : Optional.empty();
     }
@@ -171,6 +197,44 @@ public class CloudOutboxService {
 
     public boolean isReliableCommitAvailable() {
         return enabled() && coordinator.isReliableCommitAvailable();
+    }
+
+    private String stageObserved(CloudOutboxMessage message, long leaseUntil, ReportData data) {
+        if (evidence != null) evidence.message(message.getCommits() == null ? Kind.EXPECTED : Kind.AGGREGATED, message);
+        try {
+            CloudOutboxMessage stored = repository.saveIfAbsent(message, leaseUntil);
+            if (evidence != null) evidence.message(Kind.QUEUED, stored);
+            rememberSources(message, stored, data);
+            return stored.getMessageId();
+        } catch (RuntimeException failure) {
+            // 超时不能证明 Redis 未执行。保留原身份和未确认状态，不另起投递。
+            if (evidence != null) evidence.message(Kind.STAGE_UNKNOWN, message);
+            throw failure;
+        }
+    }
+
+    private void rememberSources(CloudOutboxMessage proposed, CloudOutboxMessage stored, ReportData data) {
+        try {
+            List<AcquisitionSource> owners = data.acquisitionSources();
+            if (owners.isEmpty() || !SourceKey.of(proposed).equals(SourceKey.of(stored)) || stored.getRevision() != 0
+                    || stored.getStatus() != CloudOutboxStatus.PENDING || stored.getPublishAttempt() != 0) return;
+            sources.asMap().putIfAbsent(SourceKey.of(stored), owners);
+        } catch (RuntimeException unavailable) {
+            // 入队已完成，观测失败不能向调用方返回持久化失败。
+        }
+    }
+
+    /** 首发和恢复使用同一份原始归属；进程重启、淘汰或历史消息一律不反查当前设备。 */
+    private ReportData restoreReport(CloudOutboxMessage message) {
+        ReportData data = message.toReportData();
+        if (data == null) return null;
+        try {
+            List<AcquisitionSource> owners = sources.getIfPresent(SourceKey.of(message));
+            if (owners != null) data.attachSources(owners);
+        } catch (RuntimeException unavailable) {
+            // 只缺少本次诊断，不改变原始快照或领取行为。
+        }
+        return data;
     }
 
     private void requireReliableCommit() {
@@ -253,7 +317,9 @@ public class CloudOutboxService {
         pending.setStatus(CloudOutboxStatus.PENDING);
         pending.setNextAttemptAt(System.currentTimeMillis());
         pending.setLastError(null);
-        return repository.compareAndSet(current, pending);
+        boolean changed = repository.compareAndSet(current, pending);
+        if (changed && evidence != null) evidence.message(Kind.REPLAY, pending);
+        return changed;
     }
 
     public void flush() {
@@ -307,7 +373,7 @@ public class CloudOutboxService {
             coordinator.markWaitingConfig(message);
             return;
         }
-        ReportData data = message.toReportData();
+        ReportData data = restoreReport(message);
         if (data == null) {
             coordinator.failClaimed(message, "发件箱消息缺少上报快照");
             return;

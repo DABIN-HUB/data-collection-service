@@ -41,6 +41,11 @@ public class DeviceLifecycleCleanup {
         this.collectionTaskGuard = collectionTaskGuard;
     }
 
+    /** 配置替换的防抖期不再保留旧代次的重连定时器和工作项。 */
+    void cancelInvalidatedReconnect(String deviceId, long generation) {
+        cleanupStep(deviceId, "撤销失效代次重连", () -> reconnectCoordinator.clearIfGeneration(deviceId, generation));
+    }
+
     DeviceCleanupResult cleanupStoppedDevice(String deviceId, boolean wasRunning, boolean wasStarting) {
         DeviceCleanupResult result = DeviceCleanupResult.success();
         result = result.merge(cleanupStep(deviceId, "移除设备调度任务", true,

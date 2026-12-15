@@ -63,7 +63,8 @@ public interface DataRepository {
                          @Param("processedJson") String processedJson,
                          @Param("metadataJson") String metadataJson);
 
-    void insertTelemetryV2(@Param("database") String database,
+    /** 返回数据库实际影响行数，不用输入行数代替写入回执。 */
+    int insertTelemetryV2(@Param("database") String database,
                            @Param("subTable") String subTable,
                            @Param("eventTs") long eventTs,
                            @Param("pointKey") String pointKey,
@@ -82,30 +83,26 @@ public interface DataRepository {
     /**
      * 批量写入同一 V2 子表的历史遥测行，调用方必须先按设备子表分组。
      */
-    void insertTelemetryV2Batch(@Param("database") String database,
+    int insertTelemetryV2Batch(@Param("database") String database,
                                 @Param("subTable") String subTable,
                                 @Param("rows") List<TelemetryInsertRow> rows);
 
     /**
      * 批量写入多个 V2 子表，调用方必须保证每个 table 片段仍然对应原设备子表。
      */
-    void insertTelemetryV2MultiTableBatch(@Param("database") String database,
+    int insertTelemetryV2MultiTableBatch(@Param("database") String database,
                                           @Param("tables") List<TdengineTableRows> tables);
 
-    /**
-     * 查询并返回业务数据。
-     */
-    List<Map<String, Object>> queryPointHistory(@Param("database") String database,
-                                                @Param("subTable") String subTable,
-                                                @Param("pointId") String pointId,
-                                                @Param("startTs") Long startTs,
-                                                @Param("endTs") Long endTs,
-                                                @Param("limit") int limit);
+    /** 只允许写入本库、本表族且设备标签严格匹配的子表（包括尚无记录的空表）。 */
+    String historyOwner(@Param("database") String database, @Param("stable") String stable,
+                        @Param("child") String child);
 
-    List<Map<String, Object>> queryPointHistoryV2(@Param("database") String database,
-                                                  @Param("subTable") String subTable,
-                                                  @Param("pointId") String pointId,
-                                                  @Param("startTs") Long startTs,
-                                                  @Param("endTs") Long endTs,
-                                                  @Param("limit") int limit);
+    /** 只读已核定的本地设备历史，按事件、存储时刻、复合键依次续读。 */
+    List<Map<String, Object>> readHistory(@Param("database") String database, @Param("stable") String stable,
+                                          @Param("deviceId") String deviceId, @Param("pointId") String pointId,
+                                          @Param("startTs") Long startTs, @Param("endTs") Long endTs,
+                                          @Param("limit") int limit, @Param("v2") boolean v2,
+                                          @Param("beforeTick") Long beforeTick, @Param("afterKey") String afterKey,
+                                          @Param("includeLegacy") boolean includeLegacy,
+                                          @Param("child") String child, @Param("alternate") String alternate);
 }
