@@ -27,6 +27,6 @@ docker compose -p $project -f docker-compose-soak.yml config --quiet
 
 ## 故障和退出
 
-仅在另获故障操作授权后，令 `SOAK_FAULT_RUN` 等于本轮号并显式指定 `-AllowServiceControl`（Bash：`ALLOW_SERVICE_CONTROL=1`）。`Scenario`（`SCENARIO`）默认 `normal`，其他取 `redis-outage`、`tdengine-outage`、`cloud-outage`、`redis-tdengine-outage`、`tdengine-cloud-outage`、`triple-outage`。`OutageStartSeconds` 和 `OutageDurationSeconds` 默认 60、120，须留恢复窗口。计时起点是运行信息出现，不是 Maven 启动或精确稳态起点；以原始序列判定实际覆盖。
+仅在另获故障操作授权后，令 `SOAK_FAULT_RUN` 等于本轮号并显式指定 `-AllowServiceControl`（Bash：`ALLOW_SERVICE_CONTROL=1`）。`Scenario`（`SCENARIO`）默认 `normal`，其他取 `redis-outage`、`tdengine-outage`、`cloud-outage`、`redis-tdengine-outage`、`tdengine-cloud-outage`、`triple-outage`。`OutageStartSeconds` 和 `OutageDurationSeconds` 默认 60、120，须留恢复窗口。由 `metrics.csv` 首个测量样本起算，达到偏移且已提交负载、末样本不超过 10 秒才允许注入。`run-info.json` 可能早于预热，不代表测量开始。核对 `launcher.jsonl`、`outage.json` 与实际测量、排空时窗，容器恢复运行不等于业务恢复。
 
 只对重新核实的本轮容器 ID 停止并反序恢复，异常、中断或归属不明时先核对保留的 ID 和上下文，禁止按名称补停或清理。结束后清除本次进程授权及凭据，单独授权复核时仅释放本次已证明归属的资源。脚本不自动删除容器、卷、数据或日志。中途换代、重启或证据不全必须另起一轮，不能拼接时长。

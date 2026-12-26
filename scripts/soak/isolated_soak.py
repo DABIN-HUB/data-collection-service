@@ -1,5 +1,6 @@
 """只对本机专用 Compose 项目运行模拟负载，不接受外部服务地址。"""
 
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -106,27 +107,77 @@ def discover(run):
     return ids, ports
 
 
-def inject(process, run, ids, ports, targets, start, seconds, directory, revision, inputs):
-    # 从用例实际写出运行信息算起，编译失败、提前退出都不能触发延迟停服。
-    while not (directory / 'run-info.json').is_file():
-        require(process.poll() is None, '用例启动前退出，未执行故障注入')
+def samples(stream, live=False):
+    # 只消费完整行的固定列；最后一列是带逗号的线程池 JSON，不按逗号拆解。
+    header = stream.readline()
+    if live and not header.endswith('\n'):
+        return
+    require(header.startswith('timestamp,elapsedMs,finalSample,submitted,succeeded,failed,rejected,'), '指标表头不匹配')
+    previous = None
+    for line in stream:
+        if live and not line.endswith('\n'):
+            return
+        parts = line.split(',', 7)
+        require(len(parts) == 8 and parts[2] in ('true', 'false') and line.endswith('\n'), '指标行不完整')
+        stamp, elapsed, submitted = int(parts[0]), int(parts[1]), int(parts[3])
+        require(stamp > 0 and elapsed >= 0 and submitted >= 0, '指标值无效')
+        if previous:
+            require(not previous[2] and stamp >= previous[0] and submitted >= previous[1]
+                    and stamp - elapsed == previous[3], '指标时间、计数回退或终点重复')
+        previous = stamp, submitted, parts[2] == 'true', stamp - elapsed
+        yield previous
+
+
+def wait_for_load(process, directory, start, duration, seconds, run, started):
+    # run-info 在预热前已生成，只有 metrics 首样本属于测量窗口，elapsedMs 还包括预热。
+    path = directory / 'metrics.csv'
+    heartbeat = time.monotonic() + 60
+    while process.poll() is None and not (directory / 'summary.json').exists():
+        if time.monotonic() >= heartbeat:
+            record_liveness(process, directory, run, started)
+            heartbeat = time.monotonic() + 60
+        if path.is_file():
+            with path.open(encoding='utf-8') as stream:
+                rows = samples(stream, live=True)
+                first = next(rows, None)
+                last = first
+                for last in rows:
+                    pass
+            if first:
+                now = time.time()
+                end = first[0] / 1000 + duration
+                require(not last[2] and now + seconds < end, '测量已结束或恢复窗口不足')
+                if last[1] > 0 and last[0] - first[0] >= start * 1000:
+                    require(0 <= now - last[0] / 1000 <= 10, '负载进度已过期')
+                    return end
         time.sleep(1)
-    require(wait_running(process, start), '负载已结束，取消故障注入')
+    raise RuntimeError('未取得本轮有效负载进度，取消故障注入')
+
+
+def inject(process, run, ids, ports, targets, start, seconds, directory, revision, inputs, started):
+    end = wait_for_load(process, directory, start, inputs['durationSeconds'], seconds, run, started)
     info = json.loads((directory / 'run-info.json').read_text('utf-8'))
     require(info.get('commit') == revision == source_revision() and info.get('runId')
             and all(info.get(k) == v for k, v in inputs.items())
             and not info.get('invalidReason') and not (directory / 'summary.json').exists(),
             '运行版本、参数或观测状态不符，拒绝故障注入')
-    stopped = []
+    stopped, events = [], []
     try:
         for name in targets:
             require(inspect_service(run, name, ids[name]) == ports[name] and process.poll() is None
-                    and not (directory / 'summary.json').exists(),
+                    and time.time() + seconds < end and not (directory / 'summary.json').exists(),
                     '目标已变化或负载结束')
             stopped.append(name)
+            events.append((name, 'stop-request', time.time()))
             docker('stop', '--time', '10', ids[name])
             inspect_service(run, name, ids[name], running=False)
-        require(wait_running(process, seconds), '负载提前退出，故障时长不足')
+            events.append((name, 'stopped', time.time()))
+        require(time.time() + seconds < end, '停止耗时超过测量窗口')
+        until = time.monotonic() + seconds
+        while (remaining := until - time.monotonic()) > 0:
+            require(wait_running(process, min(60, remaining)) and not (directory / 'summary.json').exists(),
+                    '负载提前退出，故障时长不足')
+            record_liveness(process, directory, run, started)
     finally:
         failed = []
         for name in reversed(stopped):
@@ -134,8 +185,11 @@ def inject(process, run, ids, ports, targets, start, seconds, directory, revisio
                 inspect_service(run, name, ids[name], running=False)
                 docker('start', ids[name])
                 require(inspect_service(run, name, ids[name]) == ports[name], '恢复端口已变化')
+                events.append((name, 'running', time.time()))
             except (RuntimeError, OSError, ValueError, subprocess.SubprocessError, KeyError, TypeError, AttributeError):
                 failed.append(name)
+        with (directory / 'outage.json').open('x', encoding='utf-8') as stream:
+            json.dump(dict(launchId=run, runId=info['runId'], events=events, unconfirmed=failed), stream)
         require(not failed, '需人工核对恢复状态：' + ','.join(failed))
 
 
@@ -181,10 +235,30 @@ def verify(directory, run, inputs, revision):
     require(info.get('commit') == revision == source_revision()
             and info.get('runId') and info['runId'] == summary.get('runId')
             and all(info.get(k) == v == summary.get(k) for k, v in inputs.items())
+            and info.get('measurementValid') is True and not info.get('invalidReason')
             and summary.get('measurementValid') is True and summary.get('loadProfileValid') is True
-            and not summary.get('invalidReason'), '负载参数不符或观测无效')
+            and not summary.get('invalidReason') and not summary.get('loadProfileInvalidReason')
+            and summary['activeLoadElapsedMs'] >= inputs['durationSeconds'] * 1000,
+            '负载参数不符、时长不足或观测无效')
+    lifecycle = summary['lifecycle']
+    require(all(info['lifecycle'][key] == lifecycle[key] for key in ('measurementStartedAt', 'measurementCompletedAt',
+            'drainCompletedAt')), '生命周期记录冲突')
+    begin, end, drained = (round(datetime.fromisoformat(lifecycle[k].replace('Z', '+00:00')).timestamp() * 1000)
+                           for k in ('measurementStartedAt', 'measurementCompletedAt', 'drainCompletedAt'))
     with (directory / 'metrics.csv').open(encoding='utf-8') as stream:
-        require(stream.readline().strip() and stream.readline().strip(), '缺少指标样本')
+        rows = samples(stream)
+        first = next(rows, None)
+        last = None
+        for last in rows:
+            pass
+        require(first and last and begin <= first[0] <= end <= drained <= last[0] and last[2]
+                and last[1] == summary['submitted'] > 0 and last[0] - last[3] == summary['actualElapsedMs'],
+                '指标窗口、末次计数或排空记录不符')
+    if OUTAGES[inputs['scenario']]:
+        record = json.loads((directory / 'outage.json').read_text('utf-8'))
+        require(record['launchId'] == run and record['runId'] == info['runId'] and not record['unconfirmed']
+                and record['events'] and all(begin <= stamp * 1000 < end for _, _, stamp in record['events']),
+                '故障或恢复不在本轮实际测量窗口内')
     require((directory / 'sqlite/collector.db').is_file(), '未实证专用 SQLite 初始化')
 
 
@@ -269,7 +343,7 @@ def main():
     with subprocess.Popen([*args, 'test'], env=env, cwd=ROOT) as process:
         record_liveness(process, directory, run, started)
         if targets:
-            inject(process, run, ids, ports, targets, start, outage, directory, revision, inputs)
+            inject(process, run, ids, ports, targets, start, outage, directory, revision, inputs, started)
         while wait_running(process, 60):
             record_liveness(process, directory, run, started)
         record_liveness(process, directory, run, started)
@@ -284,5 +358,5 @@ if __name__ == '__main__':
         main()
     except RuntimeError as exc:
         sys.exit(str(exc))
-    except (OSError, ValueError, ET.ParseError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, ET.ParseError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
         sys.exit(f'隔离或回执校验失败：{type(exc).__name__}；保留现场，核对原始记录。')
