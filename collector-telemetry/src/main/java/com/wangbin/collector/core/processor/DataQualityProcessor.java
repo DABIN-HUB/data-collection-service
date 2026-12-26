@@ -147,7 +147,7 @@ public class DataQualityProcessor extends AbstractDataProcessor {
 
     private ProcessResult processSample(ProcessContext context, DataPoint point, Object rawValue, boolean interrupted) {
         try {
-            // 不覆盖公共 process 入口，保留质量阶段切面和处理历史。普通轮询同样要核对原代次。
+            // 复用公共处理入口以保留质量阶段切面和处理历史。普通轮询同样要核对原代次。
             var task = taskGuard == null ? null : taskGuard.captureCurrentContext();
             Long sourceGeneration = context == null ? null : context.getAttribute(ProcessResultMetadataKeys.SOURCE_GENERATION);
             Long sourceVersion = context == null ? null : context.getAttribute(ProcessResultMetadataKeys.CONFIG_VERSION);

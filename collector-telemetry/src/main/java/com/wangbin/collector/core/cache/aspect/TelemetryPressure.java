@@ -79,7 +79,7 @@ public final class TelemetryPressure {
         Semaphore permits = counter(lane).permits;
         if (!permits.tryAcquire()) return false;
         AtomicBoolean pending = new AtomicBoolean(true);
-        // 同一线程稍后从队列取出下一个任务是合法情况，只有 execute 尚未返回时才属于同步回退。
+        // 同一线程稍后从队列取出任务是合法的，只有提交调用尚未返回时才属于同步回退。
         AtomicBoolean submitting = new AtomicBoolean(true);
         Thread caller = Thread.currentThread();
         try {
