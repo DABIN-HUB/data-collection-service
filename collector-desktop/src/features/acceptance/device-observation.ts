@@ -27,6 +27,8 @@ export interface Observation {
   runtimeId: string;
   runtime: DeviceRuntimeSnapshot;
   diagnostics?: AcquisitionDevice;
+  realtimeRead: boolean;
+  candidateBuild?: string;
   at: number;
   binding: string;
   status: string;
@@ -73,12 +75,12 @@ function pointResult(point: DataPoint, sample: PointRealtimePayload | undefined,
   return row;
 }
 
-function sameRun(a: DeviceRuntimeSnapshot, b: DeviceRuntimeSnapshot) {
-  return a.deviceId === b.deviceId && a.generation === b.generation && a.runtimeStartedAt === b.runtimeStartedAt
-    && a.acquisitionEvidence?.runtimeId === b.acquisitionEvidence?.runtimeId
-    && a.acquisitionEvidence?.openedAt === b.acquisitionEvidence?.openedAt
-    && a.acquisitionEvidence?.start?.operation?.operationId === b.acquisitionEvidence?.start?.operation?.operationId
-    && a.configVersion === b.configVersion && a.startedAt === b.startedAt && a.running === b.running;
+/** 同一启动实例的比较不依赖快照时间或实时质量。 */
+export function runtimeBinding(runtime: DeviceRuntimeSnapshot) {
+  const evidence = runtime.acquisitionEvidence;
+  return JSON.stringify([runtime.deviceId, runtime.runtimeStartedAt, runtime.generation, runtime.configVersion,
+    runtime.startedAt, runtime.running, evidence?.runtimeId, evidence?.openedAt, evidence?.start?.operation?.operationId,
+    evidence?.start?.incarnation]);
 }
 
 /** 前后夹读运行代次；只取授权的本地配置。采样值来自实时处理结果，不向配置回写。 */
@@ -98,7 +100,7 @@ export async function observe(deviceId: string, current: () => boolean): Promise
   const live = before.running && matches && points.length ? await getDeviceRealtimeData(deviceId) : null;
   if (!current()) throw new Error();
   const runtime = await getDeviceRuntimeSnapshot(deviceId);
-  if (!current() || !sameRun(before, runtime) || !count(runtime.runtimeStartedAt) || !runtime.runtimeStartedAt
+  if (!current() || runtimeBinding(before) !== runtimeBinding(runtime) || !count(runtime.runtimeStartedAt) || !runtime.runtimeStartedAt
     || !count(runtime.generation) || !count(at) || !at || typeof runtime.running !== "boolean" || typeof runtime.connected !== "boolean") throw new Error();
   const first = matches ? diagnostics?.evidence.first : undefined;
   if (first && (!count(first.sampleAt) || !first.sampleAt || !count(first.committedAt) || !first.committedAt
@@ -128,7 +130,7 @@ export async function observe(deviceId: string, current: () => boolean): Promise
     runtime.acquisitionEvidence?.openedAt, runtime.acquisitionEvidence?.start?.operation?.operationId,
     runtime.acquisitionEvidence?.start?.incarnation,
     device.protocolType, rows.map((row, index) => [row.pointId, row.byteOrder, ...definition(points[index])])]);
-  return { deviceId, scope, revision, version, runtimeId, runtime, diagnostics: matches ? diagnostics : undefined,
+  return { deviceId, scope, revision, version, runtimeId, runtime, diagnostics: matches ? diagnostics : undefined, realtimeRead: live?.status === "success",
     protocol: device.protocolType, binding, status, at, rows };
 }
 

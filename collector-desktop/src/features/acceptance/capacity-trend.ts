@@ -14,9 +14,17 @@ type TrendPoint = Pick<CapacitySnapshot, "at" | "metrics" | "pressure" | "channe
 const counters = new Set<Metric>(["调度结算点次", "批读调用", "缓存阶段完成任务", "批读异常", "GC 次数", "GC 累计 ms",
   "阶段拒绝", "阶段失败", "阶段未补偿", "入口丢弃", "重连成功", "重连失败"]);
 const deviceCounters = {
-  "调度结算点次": "settled", "批读调用": "batches", "缓存阶段完成任务": "cacheTasks", "批读异常": "errors"
+  "调度结算点次": "settled", "批读调用": "batches", "缓存阶段完成任务": "cacheTasks", "批读异常": "errors",
+  "驱动读请求": "driverReads", "有效样本提交": "validSamples"
 } as const;
 type DeviceCounter = keyof typeof deviceCounters;
+type AcquisitionCounter = "驱动读请求" | "有效样本提交";
+
+function ratePerSecond(delta: number | undefined, elapsedMs: number) {
+  if (delta == null || !Number.isSafeInteger(elapsedMs) || elapsedMs <= 0) return "不可比";
+  const rate = delta * 1000 / elapsedMs;
+  return rate > 0 && rate < 0.001 ? "小于 0.001" : show(rate);
+}
 
 export function show(value?: number | null) {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? String(Number(value.toFixed(3))) : "未知";
@@ -112,9 +120,18 @@ export class CapacityObservation {
     const delta = deviceIndex == null ? this.difference("调度结算点次") : this.deviceDelta("调度结算点次", deviceIndex);
     const a = this.start.performanceAt;
     const b = this.latest.performanceAt;
-    if (delta == null || !a || !b || b <= a) return "不可比";
-    const rate = delta * 1000 / (b - a);
-    return rate > 0 && rate < 0.001 ? "小于 0.001" : show(rate);
+    return !a || !b ? "不可比" : ratePerSecond(delta, b - a);
+  }
+
+  /** 采集计数使用诊断源的时间戳；项目总量要求全范围可比。 */
+  acquisitionRate(key: AcquisitionCounter, deviceIndex?: number) {
+    const delta = deviceIndex == null ? this.difference(key) : this.deviceDelta(key, deviceIndex);
+    return ratePerSecond(delta, this.latest.at - this.start.at);
+  }
+
+  acquisitionSummary(key: AcquisitionCounter) {
+    const covered = this.start.devices.filter((_, index) => this.deviceDelta(key, index) != null).length;
+    return `${this.acquisitionRate(key)} · 全窗可比 ${covered} / ${this.start.members} 台`;
   }
 
   private record(frame: CapacitySnapshot, kind: CaptureKind) {

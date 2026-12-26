@@ -51,6 +51,10 @@ export interface AcquisitionDevice {
   latePoints: number;
   worstPoint?: PollingCadence | null;
   cadenceIncomplete: boolean;
+  /** 本代应采点有效核心提交累计次数，含轮询和推送。 */
+  validSampleCount?: number | null;
+  /** 本代采集器显式调用驱动读取的累计次数；缺测不表示零。 */
+  driverReadRequestCount?: number | null;
 }
 
 export interface QualityObservation {

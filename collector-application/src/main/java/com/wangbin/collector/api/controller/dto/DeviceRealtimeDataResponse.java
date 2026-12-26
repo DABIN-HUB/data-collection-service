@@ -19,6 +19,9 @@ public class DeviceRealtimeDataResponse {
      */
     private String status;
 
+    /** 已核实目标仍有配置但没有运行点位时的业务错误标识；不代表读取到实时值。 */
+    private String machineCode;
+
     /**
      * 业务提示信息。
      */

@@ -1,4 +1,4 @@
-import { requestRaw } from "./http";
+import { ApiRequestError, requestRaw } from "./http";
 import type {
   AdaptiveResetResponse,
   AllDeviceRealtimeDataResponse,
@@ -27,6 +27,19 @@ export function getDeviceRealtimeData(deviceId: string, pointIds?: string[]): Pr
     method: "GET",
     params: pointIds?.length ? { pointIds: pointIds.join(",") } : undefined
   });
+}
+
+/** 仅认可原实时读取路径的明确空运行点位回执；通用错误及拒绝仍向上抛出。 */
+export async function verifyDeviceRealtimeRead(deviceId: string, stopped: boolean): Promise<boolean> {
+  try {
+    const data = await getDeviceRealtimeData(deviceId);
+    if (data.status !== "success" || data.deviceId !== deviceId) throw new Error();
+    return true;
+  } catch (error) {
+    if (stopped && error instanceof ApiRequestError && error.httpStatus === 200 && error.machineCode === "NO_RUNTIME_POINTS"
+      && (error.body as DeviceRealtimeDataResponse | undefined)?.deviceId === deviceId) return false;
+    throw error;
+  }
 }
 
 export function getAllDeviceRealtimeData(): Promise<AllDeviceRealtimeDataResponse> {

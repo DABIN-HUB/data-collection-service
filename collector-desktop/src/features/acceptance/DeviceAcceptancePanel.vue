@@ -65,7 +65,7 @@
         </div>
         <el-pagination v-model:current-page="page" :page-size="20" :total="filtered.length" layout="prev, pager, next" :pager-count="5" />
       </template>
-      <DeviceDelivery :key="deviceId" :snapshot="snapshot" :result="result" :requirements="requirements" :checks="checks" :busy="busy || watching"
+      <DeviceDelivery :key="deviceId" :device-id="deviceId" :snapshot="snapshot" :result="result" :requirements="requirements" :checks="checks" :busy="busy || watching"
         :current="current" :operation="operation" :receipt="receipt" :elapsed="elapsed" :rounds="rounds" :recovery="recovery" />
     </template>
   </section>

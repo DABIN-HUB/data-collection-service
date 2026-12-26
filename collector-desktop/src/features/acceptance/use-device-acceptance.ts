@@ -5,6 +5,7 @@ import type { DeviceOperationResponse } from "@/types/device";
 import { assess, observe, operationStatus, type Observation, type PointResult } from "./device-observation";
 import { compareField, type FieldCheck } from "./field-check";
 import { validId, verifyActor } from "./evidence";
+import { reportCandidate } from "./report-scope";
 
 export interface AcceptanceTarget {
   deviceId: string;
@@ -39,6 +40,7 @@ export function useDeviceAcceptance(props: AcceptanceTarget) {
   let failureAt: number | undefined;
   let startedAt = 0;
   let baseline: Map<string, number> | undefined;
+  let latestSamples: Map<string, number> | undefined;
   let stableSince: number | undefined;
   let lastTick: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -65,7 +67,7 @@ export function useDeviceAcceptance(props: AcceptanceTarget) {
     if (reason) message.value = reason;
   }
   function resetWindow() {
-    baseline = undefined;
+    baseline = latestSamples = undefined;
     waitingUpdate.value = false;
     stableSince = lastTick = failureAt = undefined;
     recovery.value = undefined;
@@ -108,15 +110,16 @@ export function useDeviceAcceptance(props: AcceptanceTarget) {
     rounds.value++;
     if (!state.eligible) {
       stableSince = undefined;
-      baseline = undefined;
+      baseline = latestSamples = undefined;
     } else {
       const polling = next.rows.filter(row => !row.event && row.state === "正常");
-      const previous = baseline;
+      const previous = latestSamples;
+      latestSamples = new Map(polling.map(row => [row.pointId, row.sampleAt ?? 0]));
       // 达标比例可以低于 100%。轮询点轮换、恢复或时间回退后不能沿用另一批点的稳定时长。
       if (stableSince == null || !previous || previous.size !== polling.length
         || polling.some(row => !previous.has(row.pointId) || (row.sampleAt ?? 0) < (previous.get(row.pointId) ?? 0))) {
         stableSince = now;
-        baseline = new Map(polling.map(row => [row.pointId, row.sampleAt ?? 0]));
+        baseline = latestSamples;
       }
     }
     elapsed.value = stableSince == null ? 0 : Math.floor((now - stableSince) / 1000);
@@ -145,9 +148,11 @@ export function useDeviceAcceptance(props: AcceptanceTarget) {
     error.value = "";
     try {
       if (check) await verifyActor(actor, owns);
-      const next = await observe(id, owns);
+      const candidateBuild = await reportCandidate();
       if (!owns()) return;
-      const replaced = previous && previous.binding !== next.binding;
+      const next = { ...await observe(id, owns), candidateBuild };
+      if (!owns()) return;
+      const replaced = previous && (previous.binding !== next.binding || previous.candidateBuild !== next.candidateBuild);
       if (replaced) {
         if (checks.value.size) expiredChecks.value = Array.from(checks.value, ([pointId, item]) => ({
           pointId, revision: previous.revision, actor: item.actor, confirmedAt: item.confirmedAt, passed: item.passed
@@ -156,7 +161,7 @@ export function useDeviceAcceptance(props: AcceptanceTarget) {
         sample.value = undefined;
         critical.value = new Set();
         resetWindow();
-        stop("项目、配置、进程或运行代次已变化，原观察已被替代，现场确认失效。请重新选择关键点。");
+        stop("项目、候选、配置、进程或运行代次已变化，原观察及现场确认失效。请重新选择关键点。");
       } else if (check) {
         const row = next.rows.find(row => row.pointId === check.sample.pointId);
         const owner = check.sample.owner;
@@ -170,6 +175,7 @@ export function useDeviceAcceptance(props: AcceptanceTarget) {
         checks.value = new Map(checks.value).set(row.pointId, check);
         sample.value = undefined;
         stableSince = undefined;
+        baseline = latestSamples = undefined;
         waitingUpdate.value = false;
         elapsed.value = 0;
       }

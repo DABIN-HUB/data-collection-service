@@ -1,12 +1,23 @@
-import { observe, type Observation } from "./device-observation";
-import { freezeReport, pointHeaders, supplements, verdicts, type ReportInput } from "./device-report";
-import { verifyActor, type Report } from "./evidence";
-import { matchesMember, MAX_DEVICES, MAX_POINTS, readReportScope, reportCandidate, reportId, reportText,
+import { getDeviceConfigBundle } from "@/api/config.api";
+import { verifyDeviceRealtimeRead } from "@/api/data.api";
+import { getDeviceRuntimeSnapshot } from "@/api/device.api";
+import { observe, runtimeBinding, type Observation } from "./device-observation";
+import { freezeReport, pointHeaders, supplements, verdicts, verifySupplementReads, type ReportInput, type SupplementReads } from "./device-report";
+import { count, verifyActor, type Report } from "./evidence";
+import { matchesMember, MAX_DEVICES, MAX_POINTS, readCurrentReportScope, readReportScope, reportCandidate, reportId, reportText,
   sameScope, scenes, type ReportScope } from "./report-scope";
 
 type DeviceReport = ReturnType<typeof freezeReport>;
 export interface DeliveryReport extends Report {
   devices: Omit<DeviceReport, "rows">[];
+}
+
+interface MemberEvidence {
+  runtime: string;
+  revision: number;
+  version: number;
+  realtime: boolean;
+  reads: Readonly<SupplementReads>;
 }
 
 /** 归属串仅供面板内精确比对，不属于可预览或输出的报告。 */
@@ -15,6 +26,7 @@ export interface FrozenDelivery {
   scope: ReportScope;
   build: string;
   bindings: ReadonlyMap<string, string>;
+  windows: ReadonlyMap<string, Readonly<MemberEvidence>>;
 }
 
 export function isDelivery(report: Report): report is DeliveryReport {
@@ -57,18 +69,42 @@ async function confirmScope(scope: ReportScope, current: () => boolean) {
   if (!current() || !sameScope(scope, latest)) throw new Error();
 }
 
-/** 冻结结束、主动复核和每次输出都核实整个范围，绝不按筛选结果缩减权限检查。 */
-export async function verifyDelivery(scope: ReportScope, bindings: ReadonlyMap<string, string>, build: string, current: () => boolean) {
-  if (!current() || scope.members.length !== bindings.size) throw new Error();
-  await confirmScope(scope, current);
+/** 无法核实任一原读取路径时拒绝显示；仍可读取但归属已变时只允许回查原报告。 */
+export async function verifyDelivery(entry: FrozenDelivery, current: () => boolean) {
+  const { scope, bindings, build, report, windows } = entry;
+  if (!current() || scope.members.length !== bindings.size || bindings.size !== windows.size
+    || scope.members.length > MAX_DEVICES) throw new Error();
+  const originalIds = scope.members.map(({ deviceId }) => deviceId);
+  await verifyActor(report.actor, current);
+  let applicable = sameScope(scope, await readCurrentReportScope(scope.anchor, scope.mode, originalIds));
   for (const { deviceId } of scope.members) {
+    const member = windows.get(deviceId);
+    if (!member || !bindings.has(deviceId) || !current()) throw new Error();
     const latest = await observe(deviceId, current);
-    if (!current() || !matchesMember(scope, latest) || latest.binding !== bindings.get(deviceId)) throw new Error();
+    if (!current()) throw new Error();
+    if (!matchesMember(scope, latest) || latest.binding !== bindings.get(deviceId)) applicable = false;
+    if (member.realtime && !latest.realtimeRead) {
+      const readableWithPoints = await verifyDeviceRealtimeRead(deviceId, !latest.runtime.running && !latest.runtime.starting);
+      if (!current()) throw new Error();
+      if (!readableWithPoints) applicable = false;
+    }
+    await verifySupplementReads(deviceId, member.reads);
   }
-  await confirmScope(scope, current);
+  await verifyActor(report.actor, current);
+  // 最后一轮并发夹读缩短先核设备的空窗，不能把多次 HTTP 读取说成服务端原子快照。
+  const [latestScope, candidate, membersMatch] = await Promise.all([
+    readCurrentReportScope(scope.anchor, scope.mode, originalIds), reportCandidate(!!build),
+    Promise.all(scope.members.map(async ({ deviceId }) => {
+      const [bundle, runtime] = await Promise.all([getDeviceConfigBundle(deviceId), getDeviceRuntimeSnapshot(deviceId)]);
+      if (bundle.deviceId !== deviceId || (bundle.device?.id ?? bundle.device?.deviceId) !== deviceId || bundle.configSource !== "local"
+        || bundle.temporaryConfig !== true || !count(bundle.persistedRevision) || !count(bundle.configVersion)
+        || runtime.deviceId !== deviceId) throw new Error();
+      const member = windows.get(deviceId)!;
+      return member.revision === bundle.persistedRevision && member.version === bundle.configVersion && runtimeBinding(runtime) === member.runtime;
+    }))
+  ]);
   if (!current()) throw new Error();
-  const candidate = await reportCandidate();
-  if (!current() || candidate !== build) throw new Error();
+  return applicable && sameScope(scope, latestScope) && candidate === build && membersMatch.every(Boolean);
 }
 
 function historyPoint(snapshot: Observation, selected?: string) {
@@ -88,8 +124,10 @@ export async function freezeDelivery(input: ReportInput, scope: ReportScope, act
   await verifyActor(reportId(actor), current);
   await confirmScope(scope, current);
   const build = await reportCandidate();
+  if (anchor.candidateBuild !== build) throw new Error();
   const results: DeviceReport[] = [];
   const bindings = new Map<string, string>();
+  const windows = new Map<string, Readonly<MemberEvidence>>();
   let points = 0;
   // 串行读取，任一归属未证实则整份停止，不能静默丢设备或拿其他设备的证据补齐。
   for (const { deviceId } of scope.members) {
@@ -105,9 +143,10 @@ export async function freezeDelivery(input: ReportInput, scope: ReportScope, act
     if (!current()) throw new Error();
     results.push(freezeReport(snapshot, actor, extra, primary ? input : undefined));
     bindings.set(deviceId, snapshot.binding);
+    windows.set(deviceId, Object.freeze({ runtime: runtimeBinding(snapshot.runtime), revision: snapshot.revision, version: snapshot.version,
+      realtime: snapshot.realtimeRead, reads: extra.reads }));
   }
-  await verifyDelivery(scope, bindings, build, current);
-  await verifyActor(actor, current);
-  if (!current()) throw new Error();
-  return { scope, bindings, build, report: assemble(scope, actor, hardware, scene, build, results) };
+  const entry = { scope, bindings, windows, build, report: assemble(scope, actor, hardware, scene, build, results) };
+  if (!await verifyDelivery(entry, current) || !current()) throw new Error();
+  return entry;
 }

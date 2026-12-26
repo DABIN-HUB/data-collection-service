@@ -33,7 +33,7 @@ EXAMPLE = YML + '.example'
 DB = 'data/data/collector.db'
 GUARD = 'data/data.wangbin-installation'
 LABEL = 'com.docker.compose.'
-ACTIONS = ('status', 'backup', 'verify', 'upgrade', 'restore', 'recover', 'rollback', 'start')
+ACTIONS = ('status', 'backup', 'verify', 'upgrade', 'restore', 'recover', 'rollback', 'resume-rollback', 'start')
 GATES = ('P14', 'P22', 'P43', 'P45', 'linux-amd64', 'linux-arm64')
 ARCH = {'x86_64': 'amd64', 'aarch64': 'arm64'}
 # 旧包中许可文件的引入早于 V002，不能从文件个数推断库版本。只认已复核的标签提交。
@@ -229,13 +229,7 @@ def inspect(kind, name, fields):
     return decode(docker(kind, 'inspect', '--format', template, name))
 
 
-def check_image(bundle, proof, side, arch):
-    image_id, os_name, cpu, labels, refs = inspect('image', bundle.image,
-                                                    'Id Os Architecture Config.Labels RepoDigests')
-    require(os_name == 'linux' and cpu == arch and bundle.image in refs
-            and labels['org.opencontainers.image.source'] == 'https://github.com/DABIN-HUB/data-collection-service'
-            and labels['org.opencontainers.image.revision'] == bundle.source
-            and labels['org.opencontainers.image.version'] == bundle.version, '本机镜像来源或平台不符')
+def image_proof(bundle, proof, side, arch):
     # 本地镜像 ID 是配置摘要，不是索引摘要。离线按原始字节逐层核对，不能重序列化。
     expected = bundle.image.split('@')[1]
     if bundle.version != '0.1.0':
@@ -251,9 +245,35 @@ def check_image(bundle, proof, side, arch):
                 and children['amd64'] != children['arm64'], '双架构子清单缺失或重复')
         expected = children[arch]
     child = read(proof / (side + '.child'))
-    require('sha256:' + sha(child) == expected and decode(child)['config']['digest'] == image_id,
-            '本机镜像与已核验的原生子清单不一致')
-    return image_id
+    require('sha256:' + sha(child) == expected, '原生子清单摘要不一致')
+    config_id = decode(child)['config']['digest']
+    require(re.fullmatch('sha256:' + HEX, config_id), '原生子清单的镜像配置摘要无效')
+    return config_id
+
+
+def check_image(bundle, config_id, arch, *, allow_absent=False):
+    try:
+        image_id, os_name, cpu, labels, refs = inspect('image', bundle.image,
+                                                        'Id Os Architecture Config.Labels RepoDigests')
+    except DockerFailure:
+        if not allow_absent:
+            raise
+        # inspect 失败不能证明缺失：必须成功列出完整本机清单，并排除该引用及配置 ID。
+        rows = docker('image', 'ls', '--all', '--digests', '--no-trunc', '--format',
+                      '[{{json .Repository}},{{json .Digest}},{{json .ID}}]').splitlines()
+        require(rows, '本机镜像清单无可核验项')
+        for row in rows:
+            repository, ref, image_id = decode(row)
+            require(repository and (ref == '<none>' or re.fullmatch('sha256:' + HEX, ref))
+                    and re.fullmatch('(?:sha256:)?' + HEX, image_id), '本机镜像清单格式不明')
+            require(repository + '@' + ref != bundle.image and image_id.removeprefix('sha256:') != config_id[7:],
+                    '目标镜像仍在本机清单中，但无法验证，不允许按缺失处置')
+        return False
+    require(image_id == config_id and os_name == 'linux' and cpu == arch and bundle.image in refs
+            and labels['org.opencontainers.image.source'] == 'https://github.com/DABIN-HUB/data-collection-service'
+            and labels['org.opencontainers.image.revision'] == bundle.source
+            and labels['org.opencontainers.image.version'] == bundle.version, '本机镜像来源、平台或配置摘要不符')
+    return True
 
 
 def deployment(root, original, previous, target):
@@ -579,7 +599,7 @@ def scope_for(action, snapshot_ref, facts):
     return sha(encode({'action': action, 'uid': os.getuid(), 'snapshot': snapshot_ref, 'facts': facts}))
 
 
-def check_upgrade(slot, args, receipt, *, missing=False):
+def check_upgrade(slot, args, receipt, *, missing=False, resuming=False):
     # 目标曾运行不代表是本次升级；启动中断时仍须有同一备份绑定的升级意图。
     upgrade = scope_for('upgrade', args.snapshot, receipt['facts'])
     data = read(slot / (upgrade + '.intent'), 0o600)
@@ -600,10 +620,38 @@ def check_upgrade(slot, args, receipt, *, missing=False):
     require(failure == {'state': 'RECREATE_FAILED_APP_MISSING', 'scope': upgrade,
                         'intent': sha(data), 'previousApp': intent['app']}, '缺少同次升级重建失败及 app 缺失依据')
     allowed = {'receipt.json', 'configuration.db', 'rehearsal', upgrade + '.intent', upgrade + '.failed'}
+    if resuming:
+        rollback = scope_for('rollback', args.snapshot, missing_app_facts(receipt, failure))
+        # 已写入启动提交标记、旧结果或其他动作时不能再续启。
+        allowed.update((rollback + '.intent', rollback + '.created'))
     with os.scandir(slot) as entries:
         require(all(entry.name in allowed for entry in entries),
                 '本槽已有结果、其他动作或未明文件，禁止按 app 缺失回退')
     return failure
+
+
+def missing_app_facts(receipt, failure):
+    return {**receipt['facts'], 'app': {'state': 'missing', 'id': None, 'image': None}, 'interruptedUpgrade': failure}
+
+
+def created_app_receipt(slot, args, receipt, facts, previous, target):
+    failure = check_upgrade(slot, args, receipt, missing=True, resuming=True)
+    original = missing_app_facts(receipt, failure)
+    rollback = scope_for('rollback', args.snapshot, original)
+    app = facts['app']
+    require(app['state'] == 'created' and app['image'] == previous.image and re.fullmatch(HEX, app['id'])
+            and app['id'] != failure['previousApp'], '只可续启尚未启动的本次回退容器')
+    validate_action('rollback', None, previous, target, {**facts, 'app': original['app']}, receipt)
+    data = read(slot / (rollback + '.intent'), 0o600)
+    intent = decode(data)
+    require(intent['scope'] == rollback and intent['action'] == 'rollback' and intent['app'] is None
+            and intent['interruptedUpgrade'] == failure and re.fullmatch(HEX, intent['approval']), '回退意图不符')
+    approval_anchor(rollback, intent['approval'])
+    created = read(slot / (rollback + '.created'), 0o600)
+    require(sha(created) == args.created_receipt and decode(created) == {
+        'state': 'PREVIOUS_APP_CREATED', 'scope': rollback, 'intent': sha(data), 'app': app},
+        '缺少独立登记的已创建回执，或回退容器身份发生变化')
+    return rollback
 
 
 def isolated_copy(slot, args, facts, receipt, catalog):
@@ -804,12 +852,19 @@ def plan(args, arch):
     catalog = decode(target.catalog)
     project = 'wangbincollector-' + original.version.replace('.', '')
     identity, port = deployment(root, original, previous, target)
-    images = {previous.image: check_image(previous, proof, 'previous', arch),
-              target.image: check_image(target, proof, 'target', arch)}
     action = args.action
+    images = {previous.image: image_proof(previous, proof, 'previous', arch),
+              target.image: image_proof(target, proof, 'target', arch)}
+    check_image(previous, images[previous.image], arch)
+    target_available = check_image(target, images[target.image], arch,
+                                   allow_absent=action in ('status', 'verify', 'rollback', 'resume-rollback'))
     actual = runtime(root, project, port, images, allow_missing_app=action in ('status', 'verify', 'rollback'))
     missing = actual['app']['state'] == 'missing'
     current = None if missing else (previous if actual['app']['image'] == previous.image else target)
+    if not target_available:
+        require(missing or (current == previous and (action == 'status' or
+                (action == 'resume-rollback' and actual['app']['state'] == 'created'))), '当前动作仍依赖本机目标镜像')
+        print('目标镜像不在本机，仍使用已核验的离线身份；不得执行依赖目标镜像的动作。')
     print(f'linux/{arch}  {project}  {previous.version} → {target.version}  当前',
           'app 缺失，无法判定运行版本' if missing else current.version)
     print('原版来源', previous.source, 'JAR', previous.jar, '镜像', previous.image)
@@ -821,7 +876,7 @@ def plan(args, arch):
         print('仅查看运行身份；未核实停写、备份、前置审批或业务状态。')
         return
     require(actual['app']['state'] == 'exited' or (missing and action in ('verify', 'rollback')) or
-            (actual['app']['state'] == 'created' and action in ('verify', 'rollback', 'restore')),
+            (actual['app']['state'] == 'created' and action in ('verify', 'rollback', 'restore', 'resume-rollback')),
             '须先经独立授权停止原 app 并保持停写，不停止 Redis；本向导不会代为停机')
     if action in ('upgrade', 'backup', 'recover'):
         code, oom, error = inspect('container', actual['app']['id'], 'State.ExitCode State.OOMKilled State.Error')
@@ -831,7 +886,7 @@ def plan(args, arch):
                'redis': actual['redis'], 'volume': actual['volume'], 'network': actual['network']}
     store = root / '.maintenance'
     path = root / DB
-    slot = receipt = None
+    slot = receipt = rollback_scope = None
     with stopped_database(path) as live:
         fingerprint = live.fingerprint
         size = fingerprint[2]
@@ -846,9 +901,20 @@ def plan(args, arch):
         if action != 'backup':
             slot, receipt = snapshot(store, args.snapshot, binding, catalog)
             if action == 'verify':
+                if not target_available:
+                    validate_action('rollback', None, previous, target, facts, receipt)
+                    check_upgrade(slot, args, receipt, missing=True)
                 print('备份及演练副本与回执一致；不表示当前库可覆盖或程序可回退。')
                 return
-        validate_action(action, current, previous, target, facts, receipt)
+            if action == 'start':
+                upgrade = scope_for('upgrade', args.snapshot, receipt['facts'])
+                require(not os.path.lexists(slot / (upgrade + '.failed')),
+                        '此备份位绑定重建失败，不能以普通 start 重试；保留回执并核对回退结果')
+        if action == 'resume-rollback':
+            rollback_scope = created_app_receipt(slot, args, receipt, facts, previous, target)
+            print('仅续启原回退创建的容器', actual['app']['id'], '原回退范围', rollback_scope)
+        else:
+            validate_action(action, current, previous, target, facts, receipt)
         if missing:
             facts['interruptedUpgrade'] = check_upgrade(slot, args, receipt, missing=True)
             print('本次升级意图', facts['interruptedUpgrade']['scope'], '原 app', facts['interruptedUpgrade']['previousApp'])
@@ -858,7 +924,7 @@ def plan(args, arch):
         if action == 'restore':
             require(not os.path.lexists(slot / 'isolated'), '已有隔离副本或中断现场，禁止重复恢复')
             space(slot, file_info(slot / 'configuration.db', DB_LIMIT, 0o600).st_size)
-        if action == 'rollback' and previous.schema < target.schema:
+        if action == 'rollback' and not missing and previous.schema < target.schema:
             facts['exchange'] = check_exchange(slot, facts, receipt)
         if action == 'recover':
             exchange_api()
@@ -867,12 +933,13 @@ def plan(args, arch):
             facts['isolatedResult'] = args.isolated_result
             facts['isolatedFile'] = stamp(file_info(isolated, DB_LIMIT, 0o600))
             print('此动作将单独交换停写库与已核验旧结构副本，保留迁移后库，不启动程序。')
-        program = {'upgrade': target, 'rollback': previous, 'start': current}.get(action)
+        program = {'upgrade': target, 'rollback': previous, 'resume-rollback': previous, 'start': current}.get(action)
         if program:
             compose(root, project, program, 'config', '--quiet')
             with socket.socket() as probe_socket:
                 probe_socket.bind(('127.0.0.1', port))
-        scope = scope_for(action, args.snapshot, facts)
+        scope_facts = {**facts, 'createdReceipt': args.created_receipt} if rollback_scope else facts
+        scope = scope_for(action, args.snapshot, scope_facts)
         if action != 'backup':
             require(not any(os.path.lexists(slot / (scope + ext)) for ext in ('.intent', '.result', '.failed')),
                     '本次范围已有意图或结果回执；禁止自动重试，请独立核对现场')
@@ -889,6 +956,15 @@ def plan(args, arch):
             require(snapshot(store, args.snapshot, binding, catalog) == (slot, receipt)
                     and check_upgrade(slot, args, receipt, missing=True) == facts['interruptedUpgrade'],
                     '执行前升级或备份依据变化')
+        elif rollback_scope:
+            require(snapshot(store, args.snapshot, binding, catalog) == (slot, receipt)
+                    and created_app_receipt(slot, args, receipt, facts, previous, target) == rollback_scope,
+                    '执行前备份或续启回执变化')
+        if missing or rollback_scope:
+            require(image_proof(previous, proof, 'previous', arch) == images[previous.image]
+                    and image_proof(target, proof, 'target', arch) == images[target.image], '执行前发行镜像证明变化')
+            check_image(previous, images[previous.image], arch)
+            check_image(target, images[target.image], arch, allow_absent=True)
         require(deployment(root, original, previous, target) == (identity, port)
                 and digest(path, 0o600) == facts['raw']
                 and runtime(root, project, port, images, allow_missing_app=missing) == actual,
@@ -916,6 +992,12 @@ def plan(args, arch):
             actual = create_previous_app(root, project, port, images, previous, actual,
                                          facts['interruptedUpgrade']['previousApp'])
             require(deployment(root, original, previous, target) == (identity, port), '创建后安装配置变化，禁止启动')
+            require(digest(path, 0o600) == facts['raw'], '创建后数据库变化，禁止启动')
+            live.check()
+            rollback_scope = scope
+            created_sha = record(slot / (scope + '.created'), {'state': 'PREVIOUS_APP_CREATED', 'scope': scope,
+                                                               'intent': intent_sha, 'app': actual['app']})
+            print('已核验创建；若尚未提交启动，可独立登记回执并预览 resume-rollback --created-receipt', created_sha, flush=True)
         if action == 'restore':
             restore_copy(slot / 'configuration.db', slot / 'isolated', receipt['sha256'],
                          receipt['facts']['db'], catalog)
@@ -941,11 +1023,19 @@ def plan(args, arch):
                 record(slot / 'exchange.json', result)
             print('旧结构已读回，迁移后库保存在 isolated/collector.db。保持停写，单独预览并审批 rollback。')
             return
+        if rollback_scope:
+            require(runtime(root, project, port, images) == actual and digest(path, 0o600) == facts['raw'],
+                    '提交前回退容器或数据库发生变化')
+            live.check()
+            require(time.time() < expires, '审批过期；未提交启动')
+            # 先持久化一次性启动提交点。即使下一条命令未发出，也不能自动认定安全重试。
+            record(slot / (rollback_scope + '.start'), {'scope': scope, 'intent': intent_sha, 'app': actual['app']['id']})
     # 启动 Java 之前释放数据库锁，安装目录锁仍持有；整个窗口必须由操作者排除外部写入。
-    require(time.time() < expires, '审批过期；未提交启动')
+    require(time.time() < expires, '提交标记已写入但审批已过期，只读核对，禁止重试'
+            if rollback_scope else '审批过期；未提交启动')
     print('即将提交一次应用操作。中断或结果不明时只读复核，不得重复执行。', flush=True)
-    # 缺失回退仍使用 rollback 的审批及回执；仅启动锁内已创建并复核的新容器。
-    activate('start' if missing else action, root, project, port, images, program, actual, slot, scope, intent_sha)
+    # 缺失回退及续启只按已核验 ID 启动，不再调用重建。
+    activate('start' if rollback_scope else action, root, project, port, images, program, actual, slot, scope, intent_sha)
 
 
 class Parser(argparse.ArgumentParser):
@@ -964,12 +1054,15 @@ def main():
     parser.add_argument('--proof', type=Path, required=True, help='外部受保护的索引及授权材料目录')
     parser.add_argument('--snapshot', help='外部登记的备份编号:回执摘要')
     parser.add_argument('--isolated-result', help='仅 recover：外部登记的隔离恢复回执 SHA-256')
+    parser.add_argument('--created-receipt', help='仅 resume-rollback：外部登记的旧版容器创建回执 SHA-256')
     parser.add_argument('--confirm', help='确认本次预览范围摘要；省略则只预览')
     parser.add_argument('--approval', help='独立批准的 approval.json 摘要')
     args = parser.parse_args()
     require(bool(args.previous) == bool(args.previous_pin)
             and ((args.action == 'recover' and re.fullmatch(HEX, args.isolated_result or ''))
                  or (args.action != 'recover' and args.isolated_result is None))
+            and ((args.action == 'resume-rollback' and re.fullmatch(HEX, args.created_receipt or ''))
+                 or (args.action != 'resume-rollback' and args.created_receipt is None))
             and bool(args.snapshot) == (args.action not in ('backup', 'status'))
             and not (args.action in ('verify', 'status') and args.confirm)
             and not (args.approval and (args.action == 'backup' or not args.confirm)), '动作与参数不匹配')

@@ -1,7 +1,7 @@
 <template>
   <section class="acceptance" aria-label="项目交付报告">
     <strong>项目验收与交付</strong>
-    <p>本面板最多保留 {{ maxReports }} 份报告，离开或授权变化即清除。仅取本轮核对，不补录历史确认。</p>
+    <p>当前授权会话最多保留 {{ MAX_REPORTS }} 份报告。返回原设备后须重新核对才能回查；授权变化或刷新页面会清除。仅取本轮核对，不补录历史确认。</p>
     <div v-if="snapshot" class="line">
       <el-radio-group v-model="mode" :disabled="pending || busy" aria-label="报告范围">
         <el-radio-button value="单机">仅当前设备</el-radio-button>
@@ -19,36 +19,40 @@
         </el-select>
         <el-input v-model="hardware" maxlength="100" :disabled="pending" aria-label="范围内硬件说明" placeholder="型号、固件及环境，不填地址或凭据" />
         <el-select-v2 v-model="selected" clearable filterable :options="options" aria-label="当前设备历史抽查点" placeholder="当前设备历史抽查点（可选）" :disabled="pending" />
-        <el-button :disabled="pending || busy || !result || archive.length >= maxReports" @click="freeze">确认范围并冻结预览</el-button>
+        <el-button :disabled="pending || busy || !result || full" @click="freeze">确认范围并冻结预览</el-button>
       </div>
     </template>
     <p v-if="pending" role="status">正在核对授权、范围和版本，请稍候…</p>
     <p v-if="error" role="alert" class="warning">{{ error }}</p>
     <div v-if="archive.length" class="line">
-      <el-select :model-value="index" :disabled="pending || busy" aria-label="回查冻结报告" @change="review">
+      <el-select :model-value="index" :disabled="pending || busy" aria-label="选择并复核原报告" placeholder="选择并复核原报告" @change="review">
         <el-option v-for="(item, i) in archive" :key="i" :value="i"
-          :label="`第 ${i + 1} 份 · ${item.scope.mode} ${item.scope.members.length} 台 · ${localTime(item.report.generatedAt)}${item.invalid ? ' · 仅回查' : ''}`" />
+          :label="`第 ${i + 1} 份 · ${localTime(item.report.generatedAt)}`" />
       </el-select>
-      <el-button :disabled="pending || busy" @click="review(index)">复核适用性</el-button>
-      <span v-if="archive.length >= maxReports">已达保留上限，不再覆盖旧报告。</span>
+      <el-button :disabled="pending || busy || !selectedEntry" @click="review(index)">复核适用性</el-button>
+      <el-button :disabled="pending || busy || !selectedEntry" @click="discard">移除报告</el-button>
     </div>
+    <p v-if="full">会话留存已满，不覆盖旧报告。请返回报告的原设备，选择要移除的报告。</p>
     <ReportPreview v-if="frozen && active()" :key="index" :report="frozen.report" :disabled="pending || busy || !!frozen.invalid"
       :invalid="frozen.invalid" :current="active" :validate="validate" />
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from "vue";
+import { ElMessageBox } from "element-plus";
+import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from "vue";
 import { useAccessStore } from "@/stores/access.store";
+import { MAX_REPORTS, useDeliveryStore, type DeliveryEntry } from "@/stores/delivery.store";
 import { verifyActor } from "./evidence";
 import { localTime } from "./field-check";
 import type { ReportInput } from "./device-report";
-import { freezeDelivery, verifyDelivery, type FrozenDelivery } from "./project-report";
+import { freezeDelivery, verifyDelivery, type DeliveryReport } from "./project-report";
 import { matchesMember, MAX_DEVICES, MAX_POINTS, readReportScope, reportText, scenes, type ReportMode, type ReportScope } from "./report-scope";
 import ReportPreview from "./ReportPreview.vue";
 
-const props = defineProps<ReportInput>();
+const props = defineProps<ReportInput & { deviceId: string }>();
 const access = useAccessStore();
+const delivery = useDeliveryStore();
 const pending = ref(false);
 const error = ref("");
 const selected = ref("");
@@ -57,12 +61,16 @@ const source = ref(scenes[0]);
 const mode = ref<ReportMode>("单机");
 const scope = shallowRef<ReportScope>();
 const options = computed(() => props.snapshot?.rows.filter(row => row.state !== "不适用").map(row => ({ label: row.pointId, value: row.pointId })) ?? []);
-const maxReports = 5;
-type Entry = FrozenDelivery & { invalid: string };
-const archive = shallowRef<Entry[]>([]);
-const index = ref(0);
-const frozen = computed(() => archive.value[index.value]);
-const expired = "当前配置、目录、候选或运行代次已变化或无法核实，原报告不再适用，仅供回查。";
+const selection = shallowRef<DeliveryReport>();
+const reviewed = shallowRef<DeliveryReport>();
+const full = computed(() => delivery.entries.length >= MAX_REPORTS);
+const archive = computed(() => props.current(props.deviceId) ? delivery.entries.filter(entry =>
+  entry.scope.anchor === props.deviceId && entry.report.actor === access.actorId) : []);
+const selectedEntry = computed(() => archive.value.find(entry => entry.report === selection.value));
+const index = computed(() => selectedEntry.value ? archive.value.indexOf(selectedEntry.value) : undefined);
+const frozen = computed(() => selectedEntry.value?.report === reviewed.value ? selectedEntry.value : undefined);
+const expired = "当前配置、目录、候选或运行代次已变化，原报告不再适用，仅供回查。";
+let mounted = true;
 let epoch = 0;
 function resetScope() {
   epoch++;
@@ -73,31 +81,35 @@ function resetScope() {
 }
 function clear() {
   resetScope();
-  archive.value = [];
-  index.value = 0;
+  selection.value = reviewed.value = undefined;
   mode.value = "单机";
 }
-function invalidate(matches: (entry: Entry) => boolean) {
-  archive.value = archive.value.map(entry => !entry.invalid && matches(entry) ? { ...entry, invalid: expired } : entry);
+function leave() {
+  mounted = false;
+  clear();
 }
 watch(mode, resetScope, { flush: "sync" });
 watch(() => access.generation, clear, { flush: "sync" });
-watch(() => props.snapshot?.binding, binding => {
+watch([() => props.snapshot?.binding, () => props.snapshot?.candidateBuild], ([binding, build]) => {
   resetScope();
-  invalidate(item => item.bindings.get(item.scope.anchor) !== binding);
+  reviewed.value = undefined;
+  if (binding) delivery.invalidate(item => item.bindings.has(props.deviceId)
+    && (item.bindings.get(props.deviceId) !== binding || (build !== undefined && item.build !== build)), expired);
 }, { flush: "sync" });
 watch(() => props.busy, busy => {
   if (busy) { epoch++; pending.value = false; }
 }, { flush: "sync" });
-onBeforeUnmount(clear);
-onDeactivated(clear);
-const active = () => !!frozen.value && access.actorId === frozen.value.report.actor && props.current(frozen.value.scope.anchor);
+onBeforeUnmount(leave);
+onDeactivated(leave);
+onActivated(() => { mounted = true; });
+const active = () => mounted && !!frozen.value && props.current(props.deviceId);
 
 async function run(id: string, action: (owns: () => boolean) => Promise<void>) {
-  if (pending.value || props.busy || !props.current(id)) return;
+  if (!mounted || pending.value || props.busy || !props.current(id)) return;
   const turn = ++epoch;
   const actor = access.actorId;
-  const owns = () => turn === epoch && !props.busy && access.actorId === actor && props.current(id);
+  const auth = access.generation;
+  const owns = () => mounted && turn === epoch && !props.busy && access.generation === auth && access.actorId === actor && props.current(id);
   pending.value = true;
   error.value = "";
   try {
@@ -121,45 +133,63 @@ function loadScope() {
     await verifyActor(access.actorId, owns);
     const next = await readReportScope(snapshot.deviceId, requested);
     if (!owns()) return;
-    invalidate(item => item.scope.revision !== next.revision);
+    delivery.invalidate(item => item.scope.revision !== next.revision, expired);
     if (!matchesMember(next, snapshot)) throw new Error();
     if (next.members.length > MAX_DEVICES) { error.value = `范围内共 ${next.members.length} 台，超过单份上限。`; return; }
     scope.value = next;
   });
 }
 
-async function check(entry: Entry, owns: () => boolean) {
-  try {
-    await verifyDelivery(entry.scope, entry.bindings, entry.build, owns);
-  } catch {
-    if (owns()) invalidate(item => item === entry);
-    return expired;
-  }
-  return entry.invalid;
+async function check(entry: DeliveryEntry, owns: () => boolean) {
+  const applicable = await verifyDelivery(entry, owns);
+  if (owns() && !applicable) delivery.invalidate(item => item.report === entry.report, expired);
+  return delivery.entries.find(item => item.report === entry.report)?.invalid ?? expired;
 }
 
-function review(position: number) {
-  const entry = archive.value[position];
+function review(position?: number) {
+  const entry = position == null ? undefined : archive.value[position];
   if (!entry) return;
   void run(entry.scope.anchor, async owns => {
-    await verifyActor(entry.report.actor, owns);
+    selection.value = entry.report;
+    reviewed.value = undefined;
     await check(entry, owns);
-    await verifyActor(entry.report.actor, owns);
-    if (owns()) index.value = position;
+    if (owns()) reviewed.value = entry.report;
+  });
+}
+
+function discard() {
+  const candidate = selectedEntry.value;
+  if (!candidate) return;
+  void run(candidate.scope.anchor, async owns => {
+    const confirmed = await ElMessageBox.confirm(`仅移除 ${localTime(candidate.report.generatedAt)} 冻结的会话报告，不影响设备或已下载文件。`,
+      "移除冻结报告", { confirmButtonText: "移除", cancelButtonText: "取消", type: "warning" }).then(() => true, () => false);
+    if (!confirmed || !owns()) return;
+    const entry = archive.value.find(item => item.report === candidate.report);
+    if (!entry) return;
+    delivery.discard(entry);
+    selection.value = reviewed.value = undefined;
   });
 }
 
 async function validate(owns: () => boolean) {
   const entry = frozen.value;
   if (!entry || !owns() || entry.invalid) throw new Error();
-  return check(entry, owns);
+  try {
+    return await check(entry, owns);
+  } catch (cause) {
+    if (owns()) {
+      error.value = "无法重新核实报告的读取权限或证据，已关闭预览，未导出。";
+      reviewed.value = undefined;
+    }
+    throw cause;
+  }
 }
 
 function freeze() {
   const snapshot = props.snapshot;
   const requested = scope.value;
   const actor = access.actorId;
-  if (!snapshot || !props.result || !requested || archive.value.length >= maxReports) return;
+  if (!snapshot || !props.result || !requested || full.value) return;
   const site = reportText(hardware.value);
   if (!site) { error.value = "请填写不含敏感信息的硬件说明。"; return; }
   const scene = source.value;
@@ -167,15 +197,15 @@ function freeze() {
   const input = { ...props, snapshot, result: props.result, checks: new Map(props.checks),
     requirements: { ...props.requirements, critical: new Set(props.requirements.critical) } };
   void run(snapshot.deviceId, async owns => {
-    const next = await freezeDelivery(input, requested, actor, site, scene, point, owns).catch(cause => {
-      if (owns()) invalidate(item => item.scope.mode === requested.mode);
-      throw cause;
-    });
+    const next = await freezeDelivery(input, requested, actor, site, scene, point, owns);
     if (!owns()) return;
-    invalidate(item => item.build !== next.build || item.scope.revision !== requested.revision
-      || requested.members.some(({ deviceId }) => item.bindings.has(deviceId) && item.bindings.get(deviceId) !== next.bindings.get(deviceId)));
-    archive.value = [...archive.value, { ...next, invalid: next.build ? "" : "候选版本未核实，仅供回查，不可交付。" }];
-    index.value = archive.value.length - 1;
+    delivery.invalidate(item => item.build !== next.build || item.scope.revision !== requested.revision
+      || requested.members.some(({ deviceId }) => item.bindings.has(deviceId) && item.bindings.get(deviceId) !== next.bindings.get(deviceId)), expired);
+    if (!delivery.keep({ ...next, invalid: next.build ? "" : "网页入口版本未核实，仅供回查，不可交付。" })) {
+      error.value = "会话留存已满或授权已变化，未保存本份报告。";
+      return;
+    }
+    selection.value = reviewed.value = next.report;
   });
 }
 </script>

@@ -54,6 +54,10 @@ public class RealtimeDataQueryApplicationService {
     private static final String STATUS_SUCCESS = "success";
     private static final String STATUS_ERROR = "error";
     private static final String DEVICE_POINTS_MISSING_MESSAGE = "设备不存在或无数据点";
+    /** 定向读取已配置设备时没有运行点位，保持原业务错误状态。 */
+    private static final String NO_RUNTIME_POINTS = "NO_RUNTIME_POINTS";
+    /** 已配置设备没有运行点位的定向查询提示。 */
+    private static final String NO_RUNTIME_POINTS_MESSAGE = "设备已配置，当前没有可用的实时点位。请在设备工作台核对采集状态和点位配置。";
     private static final int MAX_DELTA_ROWS = 20_000;
     /** 全设备紧凑增量的既有响应范围值，同时用于选择独立耗时窗口。 */
     private static final String ALL_DELTA_SCOPE = "all";
@@ -126,9 +130,12 @@ public class RealtimeDataQueryApplicationService {
         try {
             List<DataPoint> dataPoints = configManager.getDataPoints(deviceId);
             if (dataPoints.isEmpty()) {
+                boolean configured = configManager.getConfigurationDevice(deviceId) != null;
                 return DeviceRealtimeDataResponse.builder()
                         .status(STATUS_ERROR)
-                        .message(missingDeviceDataMessage(deviceId))
+                        .machineCode(configured ? NO_RUNTIME_POINTS : null)
+                        .deviceId(configured ? deviceId : null)
+                        .message(configured ? NO_RUNTIME_POINTS_MESSAGE : DEVICE_POINTS_MISSING_MESSAGE)
                         .timestamp(System.currentTimeMillis())
                         .build();
             }
@@ -863,7 +870,7 @@ public class RealtimeDataQueryApplicationService {
     private String missingDeviceDataMessage(String deviceId) {
         return configManager.getConfigurationDevice(deviceId) == null
                 ? DEVICE_POINTS_MISSING_MESSAGE
-                : "设备已配置，当前没有可用的实时点位。请在设备工作台核对采集状态和点位配置。";
+                : NO_RUNTIME_POINTS_MESSAGE;
     }
 
     /** 只用目标设备下的稳定点位标识解释缺失，不以配置代替实时样本或读取旧缓存值。 */

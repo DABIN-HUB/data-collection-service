@@ -80,6 +80,7 @@ function deviceEvidence(device: AcquisitionDevice, detail: AcquisitionDetail, pe
     expected: valid?.expected, valid: valid?.valid, failed: valid?.failed, stale: valid?.stale, unassessed: valid?.unassessed,
     batches: measured(read?.requests), errors: measured(read?.failed), p50: read?.p50Ms, p95: read?.p95Ms,
     cacheTasks: cache.length === 1 ? measured(cache[0].completed) : undefined, settled,
+    driverReads: measured(device.driverReadRequestCount), validSamples: measured(device.validSampleCount),
     periodic: cadenceKnown ? device.periodicPoints : undefined, evaluated: cadenceKnown ? device.evaluatedPoints : undefined,
     late: cadenceKnown ? device.latePoints : undefined,
     cadence: !cadenceKnown ? "观测不完整" : worstPoint ? `${safeText(worstPoint.pointId) || "标识已隐藏"} · 目标 ${show(worstPoint.effectiveMs)} · 起读 ${show(worstPoint.startP95Ms)} · 有效 ${show(worstPoint.validP95Ms)}` : "未评估" };
@@ -130,14 +131,16 @@ export async function capacitySnapshot(plan: Plan) {
   const performance = recent(runtime?.performance?.generatedAt) ? runtime?.performance : undefined;
   const devices = data.devices.filter(device => scope.ids.has(device.deviceId)).map(device => deviceEvidence(device, detail, performance))
     .sort((a, b) => a.deviceId === b.deviceId ? 0 : a.deviceId < b.deviceId ? -1 : 1);
-  if (devices.some(d => !count(d.openedAt) || d.openedAt < host.startedAt || d.openedAt > data.generatedAt)) throw new Error();
+  if (new Set(devices.map(d => d.deviceId)).size !== devices.length || devices.some(d => !count(d.generation)
+    || !count(d.configVersion) || !count(d.openedAt) || d.openedAt < host.startedAt || d.openedAt > data.generatedAt)) throw new Error();
+  const fullCoverage = devices.length === scope.ids.size;
   const system = recent(runtime?.system?.generatedAt) ? runtime?.system : undefined;
   const pipeline = recent(pipelineRead?.generatedAt) ? pipelineRead : undefined;
   const lanes = recent(pressure?.generatedAt) ? pressure?.stages : undefined;
   const pools = Object.values(detail.executors ?? {});
   const expected = total(devices, "expected");
   const valid = total(devices, "valid");
-  const percent = expected && count(valid) ? 100 * valid / expected : undefined;
+  const percent = fullCoverage && expected && count(valid) ? 100 * valid / expected : undefined;
   const heap = count(system?.heapUsed) && count(system.heapMax) && system.heapMax > 0 && system.heapUsed <= system.heapMax
     ? 100 * system.heapUsed / system.heapMax : undefined;
   const cpu = system?.processCpuLoad;
@@ -147,6 +150,8 @@ export async function capacitySnapshot(plan: Plan) {
     "失败点": total(devices, "failed"), "过期点": total(devices, "stale"), "待评估点": total(devices, "unassessed"),
     "轮询点": total(devices, "periodic"), "周期已评估点": total(devices, "evaluated"), "周期延迟点": total(devices, "late"),
     "调度结算点次": total(devices, "settled"), "批读调用": total(devices, "batches"),
+    "驱动读请求": fullCoverage ? total(devices, "driverReads") : undefined,
+    "有效样本提交": fullCoverage ? total(devices, "validSamples") : undefined,
     "缓存阶段完成任务": total(devices, "cacheTasks"), "批读异常": total(devices, "errors"),
     "进程 CPU %": typeof cpu === "number" && cpu >= 0 && cpu <= 100 ? cpu : undefined,
     "堆使用 B": measured(system?.heapUsed), "堆使用率 %": heap, "线程数": measured(system?.threadCount),
@@ -191,10 +196,11 @@ export function capacityReport(run: CapacityObservation, abort: string): { compa
     ["观测密度", `${plan.intervalMinutes ? `自动间隔 ${plan.intervalMinutes} 分钟，可手动追加` : "手动"} · 共 ${frames} 次 · 最大相邻间隔 ${end ? run.maxGapMs : "未知"} ms`],
     ["趋势留存", `保留 ${points.length} 次，抽去 ${frames - points.length} 次，按原序号每 ${run.stride} 次留一并保留最新；极值与计数含全部检查点。`],
     ["负载对照", `满足档位设备数和有效点数的快照 ${run.targetHits} / ${frames}（未满足或未知 ${frames - run.targetHits}）`],
-    ["质量对照", `达到下限 ${frames - run.low - run.unknown} · 低于下限 ${run.low} · 未知 ${run.unknown}；当前有效点 / 应采点，不是时段采样成功率。失败与过期可重叠。`],
+    ["质量对照", `达到下限 ${frames - run.low - run.unknown} · 低于下限 ${run.low} · 未知 ${run.unknown}；仅对全范围有质量证据时判线，不是时段采样成功率。失败与过期可重叠。`],
     ["质量恢复", recovery + (run.belowSince != null ? "；当前仍低于下限" : "")],
-    ["物理协议请求数 / 速率", "未知：无驱动实际发送计数。批读调用仅为采集管理器读取次数。"],
-    ["全来源有效采样数 / 速率", "未知：无覆盖轮询与推送的核心有效提交累计量。缓存阶段完成任务不代表有效采样。"],
+    ["驱动读请求 / 秒", run.acquisitionSummary("驱动读请求")],
+    ["有效样本提交 / 秒", run.acquisitionSummary("有效样本提交")],
+    ["计数口径", `同进程、同代次配置及窗口，累计次数按采集诊断时间 ${iso(start.at)} 至 ${iso(end?.at)} 求差。驱动读只计显式调用，不是网络帧；有效提交含轮询和推送，不是去重点数或缓存任务。`],
     ["调度结算点次 / 秒", `${run.settledRate()} · 调度快照 ${iso(start.performanceAt)} 至 ${iso(end?.performanceAt)}`],
     ["调度口径", "运行概览 performance.deviceStats.totalPoints 按设备求差，除以调度快照时间差。只反映轮询回执结算，不含推送；计数未按代次归零，快照不携带代次。"],
     ["数据来源", "采集诊断：质量、周期、阶段、线程池；主机：运行时长、GC、工作盘；运行概览：CPU、内存、线程、调度；采集压力：阶段异常；流水线：积压、丢弃与背压。"],
@@ -215,11 +221,13 @@ export function capacityReport(run: CapacityObservation, abort: string): { compa
     summary.push([key, `${show(start.metrics[key])} → ${show(end?.metrics[key])} · 差 ${difference == null ? "不可比" : Number(difference.toFixed(3))} · ${show(range?.min)} 至 ${show(range?.max)} · ${range?.count ?? 0} / ${frames}`]);
   }
   const comparison = { ...identity, title: "容量观测对照报告", facts: summary,
-    headers: ["设备", "协议", "代次 / 版本", "有效 / 应采（起）", "有效 / 应采（止）", "调度结算点次增量", "调度结算点次 / 秒", "批读调用增量", "缓存阶段完成任务增量", "批读异常增量", "批读耗时 P50 / P95 ms（起 → 止）", "最差点周期 P95 ms（起 → 止）"],
+    headers: ["设备", "协议", "代次 / 版本", "有效 / 应采（起）", "有效 / 应采（止）", "驱动读请求增量", "驱动读请求 / 秒", "有效样本提交增量", "有效样本提交 / 秒", "调度结算点次增量", "调度结算点次 / 秒", "批读调用增量", "缓存阶段完成任务增量", "批读异常增量", "批读耗时 P50 / P95 ms（起 → 止）", "最差点周期 P95 ms（起 → 止）"],
     rows: start.devices.map((a, i) => {
       const b = end?.devices[i];
       return [safeText(a.deviceId) || "标识已隐藏", a.protocol, `${a.generation} / ${a.configVersion}`, `${show(a.valid)} / ${show(a.expected)}`,
-        `${show(b?.valid)} / ${show(b?.expected)}`, show(run.deviceDelta("调度结算点次", i)), run.settledRate(i), show(run.deviceDelta("批读调用", i)),
+        `${show(b?.valid)} / ${show(b?.expected)}`, show(run.deviceDelta("驱动读请求", i)), run.acquisitionRate("驱动读请求", i),
+        show(run.deviceDelta("有效样本提交", i)), run.acquisitionRate("有效样本提交", i),
+        show(run.deviceDelta("调度结算点次", i)), run.settledRate(i), show(run.deviceDelta("批读调用", i)),
         show(run.deviceDelta("缓存阶段完成任务", i)), show(run.deviceDelta("批读异常", i)),
         `${show(a.p50)} / ${show(a.p95)} → ${show(b?.p50)} / ${show(b?.p95)}`, `${a.cadence} → ${b?.cadence ?? "未知"}`];
     }) };

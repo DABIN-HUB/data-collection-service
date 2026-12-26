@@ -50,10 +50,11 @@
         <div class="summary">
           <strong>{{ active ? '观察中' : '已冻结' }} · {{ run.start.scope }} · {{ run.plan.tier.name }}</strong>
           <span>起点 {{ localTime(run.start.at) }} · 最近 {{ localTime(run.latest.at) }} · 间隔 {{ run.elapsedMs }} ms</span>
-          <span>有诊断 {{ run.latest.devices.length }} / {{ run.latest.members }} 台 · 有效 {{ run.latest.metrics['有效点'] ?? '未知' }} / {{ run.latest.metrics['应采点'] ?? '未知' }} 点</span>
+          <span>有诊断 {{ run.latest.devices.length }} / {{ run.latest.members }} 台 · 已观测有效 {{ run.latest.metrics['有效点'] ?? '未知' }} / {{ run.latest.metrics['应采点'] ?? '未知' }} 点</span>
           <span>堆 {{ show(run.latest.heap) }}% · 背压 {{ run.latest.pressure }} · 低于质量线 {{ run.low }} 次 · 质量未知 {{ run.unknown }} 次</span>
         </div>
-        <p>调度结算点次 / 秒：{{ run.settledRate() }}（运行概览的轮询逐点回执，不含推送）。物理请求率、全来源有效采样率缺少计数器，均未知。</p>
+        <p>驱动读请求 / 秒：{{ run.acquisitionSummary('驱动读请求') }}；有效样本提交 / 秒：{{ run.acquisitionSummary('有效样本提交') }}。</p>
+        <p>驱动读不等于网络帧，有效提交含轮询和推送。总速率仅在全范围可比时显示。调度结算点次 / 秒：{{ run.settledRate() }}（仅轮询回执）。</p>
         <div class="line">
           <strong>观测趋势</strong>
           <el-select v-model="metric" aria-label="趋势指标">

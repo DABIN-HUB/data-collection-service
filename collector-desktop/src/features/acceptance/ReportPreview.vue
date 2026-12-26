@@ -129,7 +129,8 @@ async function exportReport(action: "print" | "xlsx" | "list") {
     if (!owns()) return;
     const warning = await props.validate(owns);
     if (!owns()) return;
-    await verifyActor(report.actor, owns);
+    // 项目报告已在最后一轮状态夹读前复核主体，避免夹读后再等待另一轮网络请求。
+    if (!isDelivery(report)) await verifyActor(report.actor, owns);
     if (!owns()) return;
     stale.value = warning || props.invalid || "";
     if (stale.value) {

@@ -27,13 +27,19 @@ function Assert-Protected([string]$Path) {
   }
 }
 
-function Assert-Artifact([string]$Path, $Pin, [long]$Limit = 1GB) {
+function Get-ProtectedArtifactDigest([string]$Path, [long]$Limit = 1GB) {
   Assert-Protected $Path
   $item = Get-Item -LiteralPath $Path -Force
   $streams = @(Get-Item -LiteralPath $Path -Stream * -Force)
   if ($item.PSIsContainer -or $item.LinkType -or $streams.Count -ne 1 -or $streams[0].Stream -cne ':$DATA' -or
-      $Pin -isnot [string] -or $Pin -cnotmatch $hex -or $item.Length -le 0 -or $item.Length -gt $Limit -or
-      (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Pin) { throw '文件与独立批准不符' }
+      $item.Length -le 0 -or $item.Length -gt $Limit) { throw '文件类型、链接、数据流或大小不符' }
+  return (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+}
+
+function Assert-Artifact([string]$Path, $Pin, [long]$Limit = 1GB) {
+  if ($Pin -isnot [string] -or $Pin -cnotmatch $hex -or (Get-ProtectedArtifactDigest $Path $Limit) -cne $Pin) {
+    throw '文件与独立批准不符'
+  }
 }
 
 function Read-Approved([string]$Path, $Pin, [long]$Limit, [string[]]$Keys) {

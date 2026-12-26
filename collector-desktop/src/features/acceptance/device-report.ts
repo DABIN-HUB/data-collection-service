@@ -32,15 +32,27 @@ interface Trace {
   cloud: string[];
 }
 
-async function history(snapshot: Observation, point: PointResult, startTs: number, endTs: number, current: () => boolean, trace: Trace) {
+/** 复核原读取路径所需的最小参数，不进入报告投影。 */
+export interface SupplementReads {
+  startTs: number;
+  endTs: number;
+  historyPoint?: string;
+  semantics: boolean;
+  cloud: boolean;
+  pressure: boolean;
+}
+
+async function history(snapshot: Observation, point: PointResult, startTs: number, endTs: number, current: () => boolean, trace: Trace, reads: SupplementReads) {
   const { deviceId, revision } = snapshot;
   const pointRef = point.pointId;
   const { rows, coverage } = await readHistorySlice({ deviceId, pointRef, comparePointRefs: [], startTs, endTs, limit: 500 }, pointRef);
+  reads.historyPoint = pointRef;
   const label = `${coverageLabel(coverage)} · ${rows.length} 行 · 入库事件 ${iso(coverage.firstTs)} 至 ${iso(coverage.lastTs)}`;
   const samples = rows.map(row => classifyHistoryRow(row, { startTs, endTs, baseRevision: revision }));
   trace.history = samples.map(s => `事件 ${iso(s.eventTime)} · 样本 ${iso(s.time)} · 来源修订 ${s.sourceRevision ?? "未知"} · ${sampleLabels[s.state]} · 周期 ${s.intervalMs ?? "未知"} ms`);
   if (!current() || !rows.length || coverage.coverage !== "EXHAUSTED") return `${label}；不能判定完整窗口缺口`;
   const semantics = await getPointSemantics(deviceId, pointRef).catch(() => null);
+  reads.semantics = semantics != null;
   const intervals = semanticIntervals(semantics, { startTs, endTs });
   associateSamples(samples, intervals);
   const segment = intervals[0];
@@ -63,10 +75,11 @@ async function history(snapshot: Observation, point: PointResult, startTs: numbe
       ? `超过历史周期三倍（${period * 3} ms）的疑似缺口 ${gaps.filter(g => g > period * 3).length} 处，不证明无漏采` : "历史周期不固定，缺口未评估");
 }
 
-async function cloud(deviceId: string, startTs: number, endTs: number, trace: Trace) {
+async function cloud(deviceId: string, startTs: number, endTs: number, trace: Trace, reads: SupplementReads) {
   const page = await reconcileCloudResults({ deviceId, startTs, endTs });
   if (page.readStatus === "DISABLED") return "未启用";
   if (page.readStatus !== "SUCCESS") return "受阻：结果状态或归属未确认";
+  reads.cloud = true;
   const number = (value: unknown) => count(value) ? String(value) : "未知";
   const status = (key: string) => page.complete ? page.items.filter(item => item.archived === key).length : "未知";
   const outcome = (key: unknown) => key === "ACK_CONFIRMED" ? "业务确认" : key === "FAILED" ? "失败" : key === "PUBLISHED" ? "仅发布" : "未核实";
@@ -94,20 +107,34 @@ export async function supplements(snapshot: Observation, point: PointResult | un
   const trace: Trace = { history: [], cloud: [] };
   const end = snapshot.at;
   const start = Math.max(end - 3600000, snapshot.diagnostics?.evidence.openedAt ?? 0);
+  const reads: SupplementReads = { startTs: start, endTs: end, semantics: false, cloud: false, pressure: false };
   const capabilities = await getSystemCapabilities().catch(() => null);
   if (!current()) throw new Error();
   const [historyResult, cloudResult, pressureResult] = await Promise.all([
     !point || start >= end ? "未执行" : capabilities?.history?.available === true
-      ? history(snapshot, point, start, end, current, trace).catch(() => "受阻：无法核实历史覆盖范围")
+      ? history(snapshot, point, start, end, current, trace, reads).catch(() => "受阻：无法核实历史覆盖范围")
       : capabilities?.history?.available === false ? "历史不可用" : "历史能力未知",
     start >= end ? "未执行" : capabilities?.cloud?.monitoringAvailable === true
-      ? cloud(snapshot.deviceId, start, end, trace).catch(() => "受阻：上报结果读取失败")
+      ? cloud(snapshot.deviceId, start, end, trace, reads).catch(() => "受阻：上报结果读取失败")
       : capabilities?.cloud?.monitoringAvailable === false ? "云监控不可用" : "云监控能力未知",
-    pressure(snapshot).catch(() => "受阻：调度与重连记录不可用")
+    pressure(snapshot).then(value => { reads.pressure = true; return value; }).catch(() => "受阻：调度与重连记录不可用")
   ]);
   const facts = [["补充证据窗口", `${iso(start)} 至 ${iso(end)}，按设备与时间查阅，不能证明历史代次`],
     ["历史抽查", `${point ? reportId(point.pointId) : "未选点"} · ${historyResult}`], ["云结果对账", cloudResult], ["调度与重连", pressureResult]];
-  return { facts, trace };
+  return { facts, trace, reads: Object.freeze(reads) };
+}
+
+/** 使用原设备、原点位和原时间窗复核补充证据的读取路径，但不更新冻结结果。 */
+export async function verifySupplementReads(deviceId: string, reads: Readonly<SupplementReads>) {
+  const { startTs, endTs, historyPoint, semantics, cloud: hasCloud, pressure: hasPressure } = reads;
+  await Promise.all([
+    historyPoint && readHistorySlice({ deviceId, pointRef: historyPoint, comparePointRefs: [], startTs, endTs, limit: 1 }, historyPoint),
+    historyPoint && semantics && getPointSemantics(deviceId, historyPoint),
+    hasCloud && reconcileCloudResults({ deviceId, startTs, endTs }).then(page => {
+      if (page.readStatus !== "SUCCESS") throw new Error();
+    }),
+    hasPressure && getCollectionPressure()
+  ]);
 }
 
 export const pointHeaders = ["本地设备", "点位", "状态", "依据", "要求", "人工结论", "持久修订", "配置版本", "运行代次", "诊断时间",

@@ -51,7 +51,7 @@ wizard=(python3 -I -B "$TARGET/maintain" --install "$INSTALL" --install-pin "$IN
 - 停写前记录设备与稳定点位、修订、启停意图、最后采样、积压和下游确认状态。安排独占窗口，隔离写请求，禁止并行部署、外部写入或自动拉起；只在另获授权后由运维按已核实的完整容器 ID 优雅停止 app，保持同一 Redis 健康运行。**不要用 `stop.sh` 代替这一步**。再次用 `status` 核对同一 app 为 `exited`、同一 Redis 为 `healthy`；另外核实退出码 0 或 143、非 OOM、无引擎错误及排空结果。若异常退出、数据库缺失或附属文件残留，保留证据，单独处理，不删除 WAL/SHM、清理保护目录或创建空库。
 - `"${wizard[@]}" backup` 预览。核实范围与敏感配置备份授权后才可在相同命令追加 `--confirm "$SCOPE"`。使用停写锁和 SQLite Backup API，核对结构、安装归属、外键、完整性与配置内容，重开隔离副本。`SCHEMA-SHA256` 由打包时的迁移资源生成，仅包含指纹。容量为单库 512 MiB、最多 12 位（中断也占位）；预留三倍库空间加 64 MiB、至少 32 个空闲 inode。备份存于原目录 `.maintenance/<编号>/`，不在容器绑定目录内；单独保管返回的 `编号:回执摘要`，禁止上传数据库或敏感配置。此备份不是异地容灾。
 - `"${wizard[@]}" verify --snapshot "$SNAPSHOT"` 复核 `receipt.json`、`configuration.db` 与 `rehearsal/collector.db`。`"${wizard[@]}" upgrade --snapshot "$SNAPSHOT"` 预览切换；停写后源文件、容器、挂载、卷或配置变化均须重新评审。预览通过不等于获得批准。
-- `upgrade`、`restore`、`recover`、`rollback`、`start` 均要求同样的 `--snapshot`，各自先预览，取得**该动作**的范围摘要，审批完备后才可对相同命令追加 `--confirm "$SCOPE" --approval "$APPROVAL_SHA256"`。缺任一前置证明均不能执行。`upgrade` 只重建 app，不构建、不拉取、不改 Redis；SQLite 顺序迁移由应用负责。自备份创建 `.maintenance/` 起，即使中断、尚无 `.managed`，本版 `deploy.sh`、`stop.sh` 也会拒绝操作。旧发行脚本不识别此保护，必须由运维禁用其调用，禁止直接执行旧 Compose 或再次首装。
+- `upgrade`、`restore`、`recover`、`rollback`、`resume-rollback`、`start` 均要求同样的 `--snapshot`，各自先预览，取得**该动作**的范围摘要，审批完备后才可对相同命令追加 `--confirm "$SCOPE" --approval "$APPROVAL_SHA256"`。缺任一前置证明均不能执行。`upgrade` 只重建 app，不构建、不拉取、不改 Redis；SQLite 顺序迁移由应用负责。自备份创建 `.maintenance/` 起，即使中断、尚无 `.managed`，本版 `deploy.sh`、`stop.sh` 也会拒绝操作。旧发行脚本不识别此保护，必须由运维禁用其调用，禁止直接执行旧 Compose 或再次首装。
 
 ### 独立审批材料（没有证据则停止）
 
@@ -66,6 +66,7 @@ wizard=(python3 -I -B "$TARGET/maintain" --install "$INSTALL" --install-pin "$IN
 | 预检拒绝或未提交 | 保留原容器、原库和回执，核对原因。已有有效备份且原容器和结构相容时，预览 `start --snapshot "$SNAPSHOT"`，另行审批后仅启动原 app。备份中断、没有有效回执时不能用 `start`，交运维独立处置，不删除维护目录。 |
 | 已写 `.intent` 但缺失 `.result`，或启动失败 | 先用 `status` 与独立只读证据核对容器、运行版本、库结构和迁移是否已提交。意图不证明已执行，禁止盲重试、重置令牌或自动回退。 |
 | 升级重建失败且 app 缺失 | 仅在向导已登记本次 `RECREATE_FAILED_APP_MISSING` 时，按下文单独审批 `rollback` 创建上版 app。不可用 `start`、`deploy.sh` 或重新升级替代。 |
+| 回退已核验创建上版 app，但未提交启动 | 仅有同一回退的 `.created` 且无 `.start` 或其它未决动作时，才可按原 ID 单独审批 `resume-rollback`。不能重新创建或认领任意同镜像容器。 |
 | 仅程序回退 | 重新停写后预览 `rollback`，仅允许从本次目标换回已固定的上版应用。结构相容时保留当前配置及新增写入，绝不逆向迁移。 |
 | 已提交跨结构迁移 | 旧程序不能直接打开新库。`restore` 比对原库身份、修订、内容和管理表变化，有新增写入或无法证明安全时拒绝。只建立一次 `isolated/collector.db` 并重开核对，**不替换现役库**。需要切换时按下文独立审批 `recover`，切换后再独立审批 `rollback`。 |
 | Redis、历史、云任务 | 分开核对 Redis 持久卷与 Stream、历史库和待补写、Outbox、业务 ACK 与影子提交。向导不备份或恢复这些资源，不删键、不自动重放。配置备份也不含外部凭据、证书及日志，须由各自责任人另行保管。 |
@@ -77,8 +78,9 @@ wizard=(python3 -I -B "$TARGET/maintain" --install "$INSTALL" --install-pin "$IN
 ### 升级重建失败，仅剩原 Redis
 
 1. 保持独占停写，独立确认没有在途操作。只有 `upgrade` 的 Compose 重建明确返回失败，且复查仅剩同一健康 Redis、原卷和原网络，向导才会在原备份位写入 `<升级范围>.failed`。只有 `.intent`、超时、中断、查询失败或旧现场无失败回执时，保留现场另行处理，不补造回执。
-2. 沿用本次版本对、发行摘要和原备份，依次查看 `status` 和 `verify --snapshot "$SNAPSHOT"`。`missing` 不代表已确认归属。保留原升级审批锚点、`.managed`、升级意图和失败回执；有其他动作、结果、同名容器、配置漂移、库已替换或有新写入时停止。
-3. 用 `"${wizard[@]}" rollback --snapshot "$SNAPSHOT"` 预览，核对原 app ID、升级范围和未变的停写原库。按新范围取得六项证明和独立回退审批后才可确认。只创建上版 app，不交换数据库，不改 Redis。再核对结果回执并按上文重新接入；未获确认时不重复提交。
+2. 沿用本次版本对、发行摘要和原备份，依次查看 `status` 和 `verify --snapshot "$SNAPSHOT"`。目标镜像已从本机清除时，仍必须核对它的离线索引、子清单及原备份记录；Docker 查询失败不能当作缺失，上版镜像仍须在本机完整验证，不自动拉取镜像。`missing` 不代表已确认归属。保留原升级审批锚点、`.managed`、升级意图和失败回执；有其他动作、结果、同名容器、配置漂移、库已替换或有新写入时停止。
+3. 用 `"${wizard[@]}" rollback --snapshot "$SNAPSHOT"` 预览，核对原 app ID、升级范围和未变的停写原库。按新范围取得六项证明和独立回退审批后才可确认。先只创建并核验上版 app，落盘 `<回退范围>.created`，随后写入 `<回退范围>.start` 才按 ID 提交一次启动。不交换数据库、不改 Redis。再核对结果回执并按上文重新接入；未获确认时不重复提交。
+4. 若仅完成核验创建且没有 `.start`，独立登记原 `.created` 的 SHA-256，用 `"${wizard[@]}" resume-rollback --snapshot "$SNAPSHOT" --created-receipt "$CREATED_RECEIPT"` 预览。再次核对原备份、回退审批锚点、原库、Redis 和未启动的完整容器 ID，按新的范围重新审批。无 `.created`、已写 `.start`（即使未确认提交）、已有其他动作或身份漂移时只读核对，禁止普通 `start`、继续创建或重试。
 
 ### 离线恢复：三个动作不得合并授权
 

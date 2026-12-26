@@ -19,14 +19,14 @@ export function reportId(value: unknown) {
   return value;
 }
 
-export async function reportCandidate() {
-  const build = await candidate();
+export async function reportCandidate(requireReadable = false) {
+  const build = await candidate(requireReadable);
   // 只接受构建来源接口可核验的网页入口，不将它解释成安装包或整机版本。
   return /^网页入口 [\w.+-]+ · (?:[a-f\d]{40}|[a-f\d]{64}|修订未知) · (?:干净|有变化或未知) · SHA256 [a-f\d]{64}$/iu.test(build) ? build : "";
 }
 
 /** 只按当前设备所属顶层项目的稳定身份展开后代；同名、未分组、页面筛选均不形成项目。 */
-function resolveScope(directory: Directory, anchor: string, mode: ReportMode) {
+function resolveScope(directory: Directory, anchor: string, mode: ReportMode, requiredMembers: readonly string[]) {
   if ((mode !== "单机" && mode !== "项目") || typeof directory.revision !== "string" || !/^\d+$/u.test(directory.revision)
     || !Array.isArray(directory.groups) || !Array.isArray(directory.members)) throw new Error();
   const origin = projectScope(directory, reportId(anchor));
@@ -45,30 +45,39 @@ function resolveScope(directory: Directory, anchor: string, mode: ReportMode) {
     paths.set(group.groupId, ids);
   }
   const root = paths.get(origin.groupId)?.[0];
-  if (mode === "项目" && !root) throw new Error();
   const seen = new Set<string>();
   const members = [];
   for (const { deviceId, groupId } of directory.members) {
     if (!validId(deviceId) || seen.has(deviceId) || (groupId != null && !paths.has(groupId))) throw new Error();
     seen.add(deviceId);
     const ids = groupId == null ? [] : paths.get(groupId)!;
-    if (mode === "单机" ? deviceId !== anchor : ids[0] !== root) continue;
+    if (mode === "单机" ? deviceId !== anchor : !root || ids[0] !== root) continue;
     const names = ids.map(id => groups.get(reportId(id))!.name);
     members.push({ deviceId: reportId(deviceId), groupId: groupId ?? "", ids, path: names.join(" / ") || "未分组" });
   }
+  // 设备移出原项目仍可回查，但从本次可读目录消失时不能展示旧证据。
+  if (requiredMembers.some(deviceId => !seen.has(deviceId))) throw new Error();
+  // 原入口仍可读取但已移出项目时，旧项目仅可回查，不能形成新的项目范围。
+  if (mode === "项目" && !root) return null;
   if (!members.some(item => item.deviceId === anchor)) throw new Error();
   members.sort((a, b) => a.deviceId < b.deviceId ? -1 : a.deviceId > b.deviceId ? 1 : 0);
   const project = root ? `${reportText(groups.get(root)?.name) || "名称已隐藏"}（${reportId(root)}）` : "未分组";
   return { mode, anchor, project, revision: directory.revision, members };
 }
 
-export type ReportScope = ReturnType<typeof resolveScope>;
-export async function readReportScope(anchor: string, mode: ReportMode) {
-  return resolveScope(await projectCatalog.groups(), anchor, mode);
+export type ReportScope = NonNullable<ReturnType<typeof resolveScope>>;
+export async function readCurrentReportScope(anchor: string, mode: ReportMode, requiredMembers: readonly string[] = []) {
+  return resolveScope(await projectCatalog.groups(), anchor, mode, requiredMembers);
 }
 
-export function sameScope(a: ReportScope, b: ReportScope) {
-  return JSON.stringify(a) === JSON.stringify(b);
+export async function readReportScope(anchor: string, mode: ReportMode) {
+  const scope = await readCurrentReportScope(anchor, mode);
+  if (!scope) throw new Error();
+  return scope;
+}
+
+export function sameScope(a: ReportScope, b: ReportScope | null) {
+  return b !== null && JSON.stringify(a) === JSON.stringify(b);
 }
 
 export function matchesMember(scope: ReportScope, snapshot: Observation) {
