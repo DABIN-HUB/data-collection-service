@@ -1,143 +1,34 @@
-param(
-    [int]$Port = 19094,
-    [string]$JarPath = "collector-boot/target/data-collection-service-0.0.1-SNAPSHOT.jar"
+﻿param(
+    [ValidateRange(0, 65535)][int]$Port = 0,
+    [string]$JarPath = (Join-Path $PSScriptRoot '../collector-boot/target/data-collection-service-0.0.1-SNAPSHOT.jar')
 )
 
-$ErrorActionPreference = "Stop"
-$process = $null
-$tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("collector-observability-pipeline-" + [System.Guid]::NewGuid().ToString("N"))
-$logDir = Join-Path $tempRoot "logs"
-$stdoutPath = Join-Path $tempRoot "stdout.log"
-$stderrPath = Join-Path $tempRoot "stderr.log"
-$fileLogPath = Join-Path $logDir "collector.log"
-$baseUrl = "http://127.0.0.1:$Port/collector"
-$opsToken = "ops" + "-" + "token"
-
+. (Join-Path $PSScriptRoot 'FieldSmokeIsolation.ps1')
+$failed = $false
 function Assert-True($Condition, [string]$Message) {
     if (-not $Condition) {
         throw $Message
     }
 }
 
-function Convert-ResponseContent($Content) {
-    if ($null -eq $Content) {
-        return ""
-    }
-    if ($Content -is [byte[]]) {
-        return [System.Text.Encoding]::UTF8.GetString($Content)
-    }
-    return [string]$Content
-}
-
 function Invoke-CollectorRequest {
     param(
-        [string]$Method = "GET",
+        [string]$Method = 'GET',
         [Parameter(Mandatory = $true)][string]$Path,
         [hashtable]$Headers = @{},
-        [AllowNull()][object]$Body = $null
+        [AllowNull()]$Body = $null
     )
-
-    $parameters = @{
-        Uri = "$baseUrl$Path"
-        Method = $Method
-        Headers = $Headers
-        TimeoutSec = 15
-        UseBasicParsing = $true
-        ErrorAction = "Stop"
-    }
-    if ($PSBoundParameters.ContainsKey("Body")) {
-        $parameters["Body"] = [string]$Body
-        $parameters["ContentType"] = "application/json"
-    }
-
-    try {
-        $response = Invoke-WebRequest @parameters
-        return [pscustomobject]@{
-            StatusCode = [int]$response.StatusCode
-            Body = Convert-ResponseContent $response.Content
-            RequestId = [string]$response.Headers["X-Request-Id"]
-        }
-    } catch {
-        $httpResponse = $_.Exception.Response
-        if ($null -eq $httpResponse) {
-            throw
-        }
-        $bodyText = ""
-        try {
-            $stream = $httpResponse.GetResponseStream()
-            if ($null -ne $stream) {
-                $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8)
-                $bodyText = $reader.ReadToEnd()
-                $reader.Dispose()
-            }
-        } catch {
-            $bodyText = ""
-        }
-        return [pscustomobject]@{
-            StatusCode = [int]$httpResponse.StatusCode
-            Body = $bodyText
-            RequestId = [string]$httpResponse.Headers["X-Request-Id"]
-        }
-    }
-}
-
-function Wait-Started {
-    $deadline = (Get-Date).AddSeconds(90)
-    while ((Get-Date) -lt $deadline) {
-        if ($process.HasExited) {
-            throw "collector process exited before startup. stderr=$stderrPath stdout=$stdoutPath"
-        }
-        try {
-            $response = Invoke-CollectorRequest -Path "/actuator/health/liveness"
-            if ($response.StatusCode -eq 200) {
-                return
-            }
-        } catch {
-            Start-Sleep -Milliseconds 500
-        }
-    }
-    throw "collector did not become live on port $Port"
+    return Invoke-FieldHttp $Path $Method $Headers $Body 10
 }
 
 function Assert-JsonStatusUp([string]$Body, [string]$Name) {
-    Assert-True ($Body -match '"status"\s*:\s*"UP"') "$Name expected UP, actual body=$Body"
+    Assert-True ($Body -match '"status"\s*:\s*"UP"') "$Name expected UP, 检查未通过"
 }
 
-function Join-ProcessArguments([string[]]$Arguments) {
-    $escaped = @()
-    foreach ($arg in $Arguments) {
-        if ($arg -match '[\s"]') {
-            $escaped += '"' + ($arg -replace '"', '\"') + '"'
-        } else {
-            $escaped += $arg
-        }
-    }
-    return ($escaped -join ' ')
-}
-
-function Quote-CmdArgument([string]$Argument) {
-    return '"' + ($Argument -replace '"', '\"') + '"'
-}
-
-New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 try {
-    Assert-True (Test-Path $JarPath) "JAR not found: $JarPath"
-    $javaArgs = @(
-        "-jar", $JarPath,
-        "--server.port=$Port",
-        "--collector.config.sync-enabled=false",
-        "--collector.report.enabled=false",
-        "--collector.report.outbox.enabled=false",
-        "--telemetry.tdengine.enabled=false",
-        "--spring.data.redis.stream.enabled=false",
-        "--logging.file.name=$fileLogPath"
-    )
-    $javaCommand = "java " + (Join-ProcessArguments $javaArgs) + " > " + (Quote-CmdArgument $stdoutPath) + " 2> " + (Quote-CmdArgument $stderrPath)
-    $process = Start-Process -FilePath "cmd.exe" -ArgumentList @("/d", "/c", $javaCommand) -WorkingDirectory (Get-Location).Path `
-        -PassThru -WindowStyle Hidden
-
-    Wait-Started
-
+    New-FieldRun $JarPath $Port pipeline
+    Start-FieldBoot
+    $opsToken = $script:Field.Token
     $viewHeaders = @{ "X-Collector-Token" = $opsToken; "X-Request-Id" = "obs-053-pipeline-view" }
 
     $health = Invoke-CollectorRequest -Path "/actuator/health"
@@ -192,18 +83,13 @@ try {
         Assert-True ($scrape.StatusCode -eq 200) "prometheus storm request $i returned $($scrape.StatusCode)"
     }
 
-    Write-Host "OBSERVABILITY PIPELINE SMOKE PASSED"
-    exit 0
 } catch {
-    $line = $_.InvocationInfo.ScriptLineNumber
-    $message = $_.Exception.Message
-    Write-Error "line=$line message=$message"
-    exit 1
+    $failed = $true
+    Write-Warning "观测检查失败，行号 $($_.InvocationInfo.ScriptLineNumber)"
 } finally {
-    if ($process) {
-        taskkill.exe /T /F /PID $process.Id | Out-Null
-    }
-    if (Test-Path $tempRoot) {
-        Remove-Item -Recurse -Force -Path $tempRoot -ErrorAction SilentlyContinue
-    }
+    try { Close-FieldRun } catch { $failed = $true; Write-Warning '进程或资源收尾异常' }
+    $opsToken = $null
 }
+if ($failed) { exit 1 }
+Write-Host "OBSERVABILITY PIPELINE SMOKE PASSED"
+exit 0

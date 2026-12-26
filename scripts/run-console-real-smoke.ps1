@@ -1,31 +1,22 @@
-param(
+﻿param(
     [string]$JarPath = "",
-    [int]$Port = 19090,
-    [string]$Token = "ops-token",
-    [int]$StartupTimeoutSeconds = 90,
-    [switch]$KeepServer
+    [ValidateRange(0, 65535)][int]$Port = 0,
+    [ValidateRange(1, 600)][int]$StartupTimeoutSeconds = 90
 )
 
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = "Stop"
 
+. (Join-Path $PSScriptRoot 'FieldSmokeIsolation.ps1')
 $script:RepoRoot = Split-Path -Parent $PSScriptRoot
 if ([string]::IsNullOrWhiteSpace($JarPath)) {
     $JarPath = Join-Path $script:RepoRoot "collector-boot/target/data-collection-service-0.0.1-SNAPSHOT.jar"
 }
 $script:ResolvedJarPath = [System.IO.Path]::GetFullPath($JarPath)
-$script:BaseUrl = "http://127.0.0.1:$Port/collector"
-$script:SmokeDeviceId = "smoke-local-http-01"
+$script:Token = $null
 $script:SmokePointId = "smoke-point-1"
 $script:SmokePointCode = "smoke_point_1"
-$script:BackendProcess = $null
-$script:BackendReady = $false
-$script:CleanupStarted = $false
 $script:FailureCount = 0
-$script:RequestLog = New-Object System.Collections.ArrayList
-$script:LogDir = Join-Path (Split-Path -Parent $script:ResolvedJarPath) "real-smoke"
-$script:StdoutLog = Join-Path $script:LogDir "backend-stdout.log"
-$script:StderrLog = Join-Path $script:LogDir "backend-stderr.log"
 
 function Write-Pass([string]$Name, [string]$Message = "") {
     if ([string]::IsNullOrWhiteSpace($Message)) {
@@ -79,7 +70,7 @@ function Get-JsonProperty($Object, [string]$Name) {
     if ($null -eq $property) {
         return $null
     }
-    return $property.Value
+    return ,$property.Value
 }
 
 function Has-JsonProperty($Object, [string]$Name) {
@@ -100,72 +91,6 @@ function Convert-ToJsonBody($Text) {
     }
 }
 
-function Test-PortAvailable([int]$CheckPort) {
-    $activeListeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
-    foreach ($endpoint in $activeListeners) {
-        if ($endpoint.Port -eq $CheckPort) {
-            return $false
-        }
-    }
-    $listener = $null
-    try {
-        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Any, $CheckPort)
-        $listener.Start()
-        return $true
-    } catch {
-        return $false
-    } finally {
-        if ($null -ne $listener) {
-            $listener.Stop()
-        }
-    }
-}
-
-function Read-ErrorResponseText($Exception) {
-    $response = $Exception.Response
-    if ($null -eq $response) {
-        return ""
-    }
-    try {
-        $contentProperty = $response.PSObject.Properties["Content"]
-        if ($null -ne $contentProperty -and $null -ne $contentProperty.Value) {
-            $content = $contentProperty.Value
-            $method = $content.GetType().GetMethod("ReadAsStringAsync", [Type[]]@())
-            if ($null -ne $method) {
-                return $content.ReadAsStringAsync().GetAwaiter().GetResult()
-            }
-        }
-    } catch {
-        return ""
-    }
-    try {
-        $stream = $response.GetResponseStream()
-        if ($null -ne $stream) {
-            $reader = New-Object System.IO.StreamReader($stream)
-            return $reader.ReadToEnd()
-        }
-    } catch {
-        return ""
-    }
-    return ""
-}
-
-function Read-ErrorStatusCode($Exception) {
-    $response = $Exception.Response
-    if ($null -eq $response) {
-        return 0
-    }
-    try {
-        $statusProperty = $response.PSObject.Properties["StatusCode"]
-        if ($null -ne $statusProperty -and $null -ne $statusProperty.Value) {
-            return [int]$statusProperty.Value
-        }
-    } catch {
-        return 0
-    }
-    return 0
-}
-
 function Invoke-SmokeRequest(
     [string]$Name,
     [string]$Path,
@@ -175,7 +100,6 @@ function Invoke-SmokeRequest(
     [int]$TimeoutSeconds = 15,
     [string]$RequestId = ""
 ) {
-    $url = "$($script:BaseUrl)$Path"
     $headers = @{ "Accept" = "application/json" }
     if (-not [string]::IsNullOrWhiteSpace($TokenValue)) {
         $headers["X-Collector-Token"] = $TokenValue
@@ -185,74 +109,20 @@ function Invoke-SmokeRequest(
     }
     $headers["X-Request-Id"] = $RequestId
 
-    $invokeParams = @{
-        Uri = $url
+    $jsonBody = if ($null -ne $Body) { $Body | ConvertTo-Json -Depth 30 }
+    $response = Invoke-FieldHttp $Path $Method $headers $jsonBody $TimeoutSeconds
+    return [pscustomobject]@{
+        Name = $Name
+        Path = $Path
         Method = $Method
-        Headers = $headers
-        TimeoutSec = $TimeoutSeconds
-        ErrorAction = "Stop"
-    }
-    if ($PSVersionTable.PSVersion.Major -lt 6) {
-        $invokeParams["UseBasicParsing"] = $true
-    }
-    if ($null -ne $Body) {
-        $invokeParams["ContentType"] = "application/json; charset=utf-8"
-        $invokeParams["Body"] = ($Body | ConvertTo-Json -Depth 30)
-    }
-
-    try {
-        $response = Invoke-WebRequest @invokeParams
-        $text = [string]$response.Content
-        $contentType = ""
-        if ($response.Headers) {
-            $contentType = [string]$response.Headers["Content-Type"]
-        }
-        $json = Convert-ToJsonBody $text
-        [void]$script:RequestLog.Add([pscustomobject]@{ Name = $Name; Path = $Path; Method = $Method; StatusCode = [int]$response.StatusCode; RequestId = $RequestId })
-        return [pscustomobject]@{
-            Name = $Name
-            Url = $url
-            Path = $Path
-            Method = $Method
-            StatusCode = [int]$response.StatusCode
-            BodyText = $text
-            Json = $json
-            ContentType = $contentType
-            RequestId = $RequestId
-        }
-    } catch {
-        $statusCode = Read-ErrorStatusCode $_.Exception
-        $text = Read-ErrorResponseText $_.Exception
-        if ([string]::IsNullOrWhiteSpace($text)) {
-            $text = $_.Exception.Message
-        }
-        $json = Convert-ToJsonBody $text
-        [void]$script:RequestLog.Add([pscustomobject]@{ Name = $Name; Path = $Path; Method = $Method; StatusCode = $statusCode; RequestId = $RequestId })
-        return [pscustomobject]@{
-            Name = $Name
-            Url = $url
-            Path = $Path
-            Method = $Method
-            StatusCode = $statusCode
-            BodyText = $text
-            Json = $json
-            ContentType = ""
-            RequestId = $RequestId
-        }
+        StatusCode = $response.StatusCode
+        Body = $response.Body
+        BodyText = $response.Body
+        Json = Convert-ToJsonBody $response.Body
+        ContentType = $response.ContentType
+        RequestId = $RequestId
     }
 }
-
-function Invoke-SmokeProbe([string]$Path) {
-    try {
-        $response = Invoke-WebRequest -Uri "$($script:BaseUrl)$Path" -Method GET -TimeoutSec 2 -ErrorAction Stop -UseBasicParsing
-        return [pscustomobject]@{ StatusCode = [int]$response.StatusCode; BodyText = [string]$response.Content; Json = (Convert-ToJsonBody ([string]$response.Content)) }
-    } catch {
-        $statusCode = Read-ErrorStatusCode $_.Exception
-        $text = Read-ErrorResponseText $_.Exception
-        return [pscustomobject]@{ StatusCode = $statusCode; BodyText = $text; Json = (Convert-ToJsonBody $text) }
-    }
-}
-
 function Assert-Json($Response, [string]$Name) {
     Assert-True ($null -ne $Response.Json) $Name "response body is not valid JSON"
 }
@@ -418,27 +288,17 @@ function Assert-DashboardEndpoint($Response, [string]$Name, [bool]$AllowDegraded
 }
 
 function Resolve-AssetUrl([string]$AssetPath) {
-    if ($AssetPath -match '^https?://') {
-        return $AssetPath
+    $base = [Uri]"$($script:Field.BaseUrl)/desktop/index.html"
+    $url = [Uri]::new($base, $AssetPath)
+    if (-not $url.AbsoluteUri.StartsWith("$($script:Field.BaseUrl)/desktop/", [StringComparison]::Ordinal)) {
+        throw '禁止加载隔离后端以外的页面资源'
     }
-    $baseIndex = [Uri]"$($script:BaseUrl)/desktop/index.html"
-    return ([Uri]::new($baseIndex, $AssetPath)).AbsoluteUri
+    return $url.PathAndQuery.Substring('/collector'.Length)
 }
 
 function Invoke-AssetRequest([string]$Name, [string]$AssetUrl) {
-    $headers = @{ "Accept" = "*/*"; "X-Request-Id" = "real-smoke-$Name-$([Guid]::NewGuid().ToString('N'))" }
-    try {
-        $params = @{ Uri = $AssetUrl; Method = "GET"; Headers = $headers; TimeoutSec = 15; ErrorAction = "Stop" }
-        if ($PSVersionTable.PSVersion.Major -lt 6) {
-            $params["UseBasicParsing"] = $true
-        }
-        $response = Invoke-WebRequest @params
-        return [pscustomobject]@{ StatusCode = [int]$response.StatusCode; BodyText = [string]$response.Content; ContentType = [string]$response.Headers["Content-Type"]; Url = $AssetUrl }
-    } catch {
-        return [pscustomobject]@{ StatusCode = (Read-ErrorStatusCode $_.Exception); BodyText = (Read-ErrorResponseText $_.Exception); ContentType = ""; Url = $AssetUrl }
-    }
+    return Invoke-SmokeRequest $Name $AssetUrl 'GET' ''
 }
-
 function Build-SmokePayload() {
     return @{
         device = @{
@@ -497,141 +357,36 @@ function Build-SmokePayload() {
                 }
             }
         )
-        overwrite = $true
+        overwrite = $false
+        baseRevision = 0
         startAfterSave = $false
     }
 }
 
 function Cleanup-SmokeDevice([bool]$VerifyCleanup = $false) {
-    if ($script:CleanupStarted) {
-        return
-    }
-    $script:CleanupStarted = $true
-    try {
-        if ($script:BackendReady -and -not [string]::IsNullOrWhiteSpace($Token)) {
-            $delete = Invoke-SmokeRequest "cleanup-smoke-device" "/api/config/local/device/$($script:SmokeDeviceId)" "DELETE" $Token $null 15
-            if ($delete.StatusCode -eq 200) {
-                Write-Pass "cleanup smoke device" "deleted $($script:SmokeDeviceId)"
-            } elseif ($delete.StatusCode -eq 400 -or $delete.StatusCode -eq 404) {
-                Write-Pass "cleanup smoke device" "already absent or non-local"
-            } else {
-                Write-Fail "cleanup smoke device" "unexpected HTTP $($delete.StatusCode)"
-            }
-            if ($VerifyCleanup) {
-                $readAfter = Invoke-SmokeRequest "cleanup-readback" "/api/config/local/device/$($script:SmokeDeviceId)" "GET" $Token $null 15
-                Assert-True ($readAfter.StatusCode -ne 200) "cleanup readback" "smoke device still readable"
-                Write-Pass "cleanup readback" "device no longer returns success"
-                $aggregateAfterCleanup = Invoke-SmokeRequest "aggregate-after-cleanup" "/api/data/realtime" "GET" $Token $null 15
-                Assert-RawAggregate $aggregateAfterCleanup "aggregate after cleanup"
-                $devices = To-Array (Get-JsonProperty $aggregateAfterCleanup.Json "devices")
-                Assert-True ($null -eq (Find-DeviceById $devices $script:SmokeDeviceId)) "aggregate after cleanup" "smoke device still present"
-                Write-Pass "aggregate after cleanup" "smoke device absent"
-                $compactAfterCleanup = Invoke-SmokeRequest "compact-aggregate-after-cleanup" "/api/data/realtime/compact" "GET" $Token $null 15
-                Assert-CompactAggregate $compactAfterCleanup "compact aggregate after cleanup"
-                $compactRows = To-Array (Get-JsonProperty $compactAfterCleanup.Json "rows")
-                Assert-True ($null -eq (Find-CompactRow $compactRows $script:SmokeDeviceId $script:SmokePointId)) "compact aggregate after cleanup" "smoke point still present"
-                Assert-True ($null -eq (Find-DeviceById (Get-JsonProperty $compactAfterCleanup.Json "devices") $script:SmokeDeviceId)) "compact aggregate after cleanup" "smoke device status still present"
-                Write-Pass "compact aggregate after cleanup" "smoke rows absent"
-            }
-        }
-    } catch {
-        Write-Fail "cleanup smoke device" $_.Exception.Message
+    if (-not $script:Field -or -not $script:Field.Devices.ContainsKey($script:SmokeDeviceId)) { return }
+    Remove-FieldDevice $script:SmokeDeviceId
+    Assert-FieldEmpty
+    Write-Pass 'cleanup smoke device' '本轮设备按修订删除，已回读空清单'
+    if ($VerifyCleanup) {
+        $readAfter = Invoke-SmokeRequest 'cleanup-readback' "/api/config/local/device/$($script:SmokeDeviceId)"
+        Assert-StatusCode $readAfter 400 '已删除的本地设备不可读'
+        $aggregateAfterCleanup = Invoke-SmokeRequest "aggregate-after-cleanup" "/api/data/realtime" "GET" $Token $null 15
+        Assert-RawAggregate $aggregateAfterCleanup "aggregate after cleanup"
+        $devices = To-Array (Get-JsonProperty $aggregateAfterCleanup.Json "devices")
+        Assert-True ($null -eq (Find-DeviceById $devices $script:SmokeDeviceId)) "aggregate after cleanup" "smoke device still present"
+        Write-Pass "aggregate after cleanup" "smoke device absent"
+        $compactAfterCleanup = Invoke-SmokeRequest "compact-aggregate-after-cleanup" "/api/data/realtime/compact" "GET" $Token $null 15
+        Assert-CompactAggregate $compactAfterCleanup "compact aggregate after cleanup"
+        $compactRows = To-Array (Get-JsonProperty $compactAfterCleanup.Json "rows")
+        Assert-True ($null -eq (Find-CompactRow $compactRows $script:SmokeDeviceId $script:SmokePointId)) "compact aggregate after cleanup" "smoke point still present"
+        Assert-True ($null -eq (Find-DeviceById (Get-JsonProperty $compactAfterCleanup.Json "devices") $script:SmokeDeviceId)) "compact aggregate after cleanup" "smoke device status still present"
+        Write-Pass "compact aggregate after cleanup" "smoke rows absent"
     }
 }
-
-function Stop-BackendProcess() {
-    if ($null -eq $script:BackendProcess) {
-        return
-    }
-    if ($KeepServer) {
-        Write-Pass "backend cleanup" "KeepServer enabled, PID $($script:BackendProcess.Id) left running"
-        return
-    }
-    try {
-        if (-not $script:BackendProcess.HasExited) {
-            Stop-Process -Id $script:BackendProcess.Id -ErrorAction Stop
-            if (-not $script:BackendProcess.WaitForExit(15000)) {
-                Write-Fail "backend cleanup" "PID $($script:BackendProcess.Id) did not exit after Stop-Process"
-            } else {
-                Write-Pass "backend cleanup" "stopped owned PID $($script:BackendProcess.Id)"
-            }
-        } else {
-            Write-Pass "backend cleanup" "owned PID $($script:BackendProcess.Id) already exited"
-        }
-    } catch {
-        Write-Fail "backend cleanup" $_.Exception.Message
-    }
-}
-
-function Get-FileTail([string]$Path, [int]$LineCount = 80) {
-    if (-not (Test-Path $Path)) {
-        return "<missing: $Path>"
-    }
-    try {
-        return (Get-Content -Path $Path -Tail $LineCount -ErrorAction Stop) -join "`n"
-    } catch {
-        return "<failed to read ${Path}: $($_.Exception.Message)>"
-    }
-}
-
-function Wait-BackendReady() {
-    $deadline = (Get-Date).AddSeconds($StartupTimeoutSeconds)
-    while ((Get-Date) -lt $deadline) {
-        if ($null -ne $script:BackendProcess -and $script:BackendProcess.HasExited) {
-            Fail-Smoke "backend ready" "Java exited with code $($script:BackendProcess.ExitCode)`nstdout tail:`n$(Get-FileTail $script:StdoutLog)`nstderr tail:`n$(Get-FileTail $script:StderrLog)"
-        }
-        $probe = Invoke-SmokeProbe "/health"
-        if ($probe.StatusCode -ge 200 -and $probe.StatusCode -lt 500 -and $null -ne $probe.Json) {
-            $script:BackendReady = $true
-            Write-Pass "backend ready" "HTTP $($probe.StatusCode)"
-            return
-        }
-        Start-Sleep -Milliseconds 500
-    }
-    $exitCode = "running"
-    if ($null -ne $script:BackendProcess -and $script:BackendProcess.HasExited) {
-        $exitCode = [string]$script:BackendProcess.ExitCode
-    }
-    Fail-Smoke "backend ready" "startup timeout, Java exit code $exitCode`nstdout tail:`n$(Get-FileTail $script:StdoutLog)`nstderr tail:`n$(Get-FileTail $script:StderrLog)"
-}
-
-function Resolve-JavaExecutable() {
-    if (-not [string]::IsNullOrWhiteSpace($env:JAVA_HOME)) {
-        $candidate = Join-Path $env:JAVA_HOME "bin/java.exe"
-        if (Test-Path $candidate) {
-            return $candidate
-        }
-    }
-    $command = Get-Command java.exe -ErrorAction Stop
-    return $command.Source
-}
-
-function Start-Backend() {
-    New-Item -ItemType Directory -Force -Path $script:LogDir | Out-Null
-    Remove-Item -Path $script:StdoutLog, $script:StderrLog -Force -ErrorAction SilentlyContinue
-    $javaExecutable = Resolve-JavaExecutable
-    $args = @(
-        "-jar", $script:ResolvedJarPath,
-        "--spring.profiles.active=dev",
-        "--server.port=$Port",
-        "--telemetry.tdengine.enabled=false",
-        "--collector.report.enabled=false",
-        "--collector.report.mqtt.enabled=false",
-        "--collector.report.shadow.persistence-enabled=false",
-        "--collector.alarm.state.enabled=false",
-        "--collector.cache.type=local",
-        "--spring.data.redis.stream.enabled=false",
-        "--collector.config.loader=file",
-        "--logging.level.com.wangbin.collector.api.filter.LogFilter=INFO",
-        "--logging.access.include-paths[0]=/api/**",
-        "--logging.access.include-paths[1]=/collector/api/**"
-    )
-    $script:BackendProcess = Start-Process -FilePath $javaExecutable -ArgumentList $args -RedirectStandardOutput $script:StdoutLog -RedirectStandardError $script:StderrLog -PassThru -WindowStyle Hidden
-    Write-Pass "backend process started" "PID $($script:BackendProcess.Id)"
-}
-
 function Assert-Jar() {
-    Assert-True (Test-Path $script:ResolvedJarPath) "executable jar" "jar not found: $script:ResolvedJarPath"
+    Assert-FieldPath $script:ResolvedJarPath
+    Assert-True (Test-Path -LiteralPath $script:ResolvedJarPath -PathType Leaf) "executable jar" "jar not found: $script:ResolvedJarPath"
     $name = [System.IO.Path]::GetFileName($script:ResolvedJarPath)
     Assert-True (-not ($name -like "original-*")) "executable jar" "must not start original jar: $name"
     Assert-True (-not ($name -like "*.original")) "executable jar" "must not start *.original jar: $name"
@@ -643,7 +398,7 @@ function Assert-AccessLogSingleAggregate([string]$RequestId) {
     $matches = @()
     while ((Get-Date) -lt $deadline) {
         if (Test-Path $script:StdoutLog) {
-            $lines = Get-Content -Path $script:StdoutLog -ErrorAction SilentlyContinue
+            $lines = Get-Content -Encoding UTF8 -LiteralPath $script:StdoutLog -ErrorAction SilentlyContinue
             $matches = @($lines | Where-Object { $_ -like "*$RequestId*" -and $_ -like "*/api/data/realtime*" })
             if ($matches.Count -gt 0) {
                 break
@@ -657,13 +412,11 @@ function Assert-AccessLogSingleAggregate([string]$RequestId) {
 
 function Run-Smoke() {
     Assert-Jar
-    if (-not (Test-PortAvailable $Port)) {
-        Write-Host "Smoke port already in use"
-        exit 1
-    }
-    Write-Pass "smoke port available" $Port
-    Start-Backend
-    Wait-BackendReady
+    New-FieldRun $script:ResolvedJarPath $Port console
+    $script:Token = $script:Field.Token
+    $script:SmokeDeviceId = "smoke-http-$($script:Field.RunId)"
+    Start-FieldBoot $StartupTimeoutSeconds
+    $script:StdoutLog = $script:Field.Boot.StandardOutput
 
     $health = Invoke-SmokeRequest "public-health" "/health" "GET" "" $null 15
     Assert-StatusCode $health 200 "public health"
@@ -748,16 +501,11 @@ function Run-Smoke() {
     Assert-DashboardEndpoint (Invoke-SmokeRequest "dashboard-storage" "/monitor/storage" "GET" $Token $null 15) "dashboard storage" $true
     Assert-DashboardEndpoint (Invoke-SmokeRequest "dashboard-performance" "/monitor/perf/detail" "GET" $Token $null 15) "dashboard performance" $false
 
-    $preCleanup = Invoke-SmokeRequest "cleanup-before-create" "/api/config/local/device/$($script:SmokeDeviceId)" "DELETE" $Token $null 15
-    if ($preCleanup.StatusCode -eq 200 -or $preCleanup.StatusCode -eq 400 -or $preCleanup.StatusCode -eq 404) {
-        Write-Pass "cleanup before create" "HTTP $($preCleanup.StatusCode)"
-    } else {
-        Fail-Smoke "cleanup before create" "unexpected HTTP $($preCleanup.StatusCode)"
-    }
-
+    Assert-FieldEmpty
     $payload = Build-SmokePayload
     $create = Invoke-SmokeRequest "create-local-device" "/api/config/local/devices" "POST" $Token $payload 20
     Assert-ApiResultSuccess $create "create local device" $true
+    Register-FieldDevice $script:SmokeDeviceId $create
     $createdData = Get-ApiData $create
     Assert-True ((Get-JsonProperty $createdData "deviceId") -eq $script:SmokeDeviceId) "create local device" "wrong deviceId"
     Assert-True ([bool](Get-JsonProperty $createdData "temporaryConfig")) "create local device" "temporaryConfig must be true"
@@ -863,8 +611,10 @@ function Run-Smoke() {
 
     $updatePayload = Build-SmokePayload
     $updatePayload.points[0].pointName = "Smoke Point Updated"
+    $updatePayload.baseRevision = Take-FieldRevision $script:SmokeDeviceId
     $update = Invoke-SmokeRequest "update-local-device" "/api/config/local/device/$($script:SmokeDeviceId)" "PUT" $Token $updatePayload 20
     Assert-ApiResultSuccess $update "update local device" $true
+    Register-FieldDevice $script:SmokeDeviceId $update
     Write-Pass "update local device" "pointName changed for config invalidation"
 
     $configChangedDelta = Invoke-SmokeRequest "compact-config-changed-delta" $aggregateEmptyDeltaPath "GET" $Token $null 15
@@ -897,12 +647,11 @@ function Run-Smoke() {
 try {
     Run-Smoke
 } catch {
-    Write-Host "REAL BACKEND SMOKE FAILED"
-    Write-Host $_.Exception.Message
-    Write-Fail "real backend smoke" $_.Exception.Message
+    Write-Fail 'real backend smoke' "检查失败，行号 $($_.InvocationInfo.ScriptLineNumber)；禁止重试提交结果不明的变更"
 } finally {
-    Cleanup-SmokeDevice $false
-    Stop-BackendProcess
+    try { Cleanup-SmokeDevice } catch { Write-Fail 'cleanup' '归属、修订或清理回读异常' }
+    try { Close-FieldRun } catch { Write-Fail 'backend cleanup' '进程或资源收尾异常' }
+    $script:Token = $null
 }
 
 if ($script:FailureCount -eq 0) {
