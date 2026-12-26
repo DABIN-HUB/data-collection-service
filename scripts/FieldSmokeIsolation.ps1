@@ -449,7 +449,16 @@ if ($FrontendBridge) {
         $allowed = @("POST /api/device/$deviceId/start-local", "POST /api/device/$deviceId/stop")
         if ($FrontendBridge -eq 'extended') {
           $allowed += @("POST /api/ops/alarms/${deviceId}_synthetic_alarm/acknowledge", 'POST /api/ops/alarms/acknowledgements/query',
-            "POST /api/shadow/$deviceId/desired", "DELETE /api/shadow/$deviceId/desired", 'POST /api/ops/network/diagnose')
+            "POST /api/shadow/$deviceId/desired", 'POST /api/ops/network/diagnose')
+          if ($op -cmatch "^DELETE /api/shadow/$deviceId/desired\?fields=targetTemperature,mode&expectedVersion=[0-9]+$") {
+            $allowed += $op
+          }
+          if ($op -ceq "POST /api/shadow/$deviceId/desired") {
+            $shadow = $message.body | ConvertFrom-Json
+            Assert-FieldRevision $shadow.expectedVersion
+            if ($shadow.desired.mode -cne 'AUTO' -or $shadow.desired.targetTemperature -ne 321 -or
+                @($shadow.desired.PSObject.Properties).Count -ne 2) { throw '期望属性超出冒烟范围' }
+          }
         }
         if ($op -ceq 'POST /api/config/local/devices') {
           $payload = $message.body | ConvertFrom-Json

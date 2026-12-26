@@ -127,6 +127,6 @@ async function main(context) {
   } finally { await new Promise((done) => endpoint.close(done)); }
 }
 
-if (resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+if (process.argv[1] && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
   withField("device", main).catch(() => { console.error("设备冒烟或收尾失败"); process.exitCode = 1; });
 }

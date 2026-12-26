@@ -201,6 +201,6 @@ function readRecord(value) {
   return value && typeof value === "object" && !Array.isArray(value) ? value : {};
 }
 
-if (resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+if (process.argv[1] && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
   withField("backend", main).catch(() => { console.error("后端冒烟失败，未复用现役实例"); process.exitCode = 1; });
 }

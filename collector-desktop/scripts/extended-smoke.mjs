@@ -24,28 +24,46 @@ async function main(context, simulator, extended) {
       return;
     }
     const now = Date.now();
-    await runStep("history-point", "GET", `/api/data/history/device/${encodeURIComponent(deviceId)}/point/${encodeURIComponent(pointId)}?startTs=${now - 60000}&endTs=${now + 60000}&limit=20`);
-    await runStep("history-alarms-device", "GET", `/api/data/history/device/${encodeURIComponent(deviceId)}/alarms?pointId=${encodeURIComponent(pointId)}&limit=20`);
-    await runStep("ack-alarm", "POST", `/api/ops/alarms/${encodeURIComponent(alarmId)}/acknowledge`, {
+    const history = await runStep("history-point", "GET", `/api/data/history/device/${encodeURIComponent(deviceId)}/point/${encodeURIComponent(pointId)}?startTs=${now - 60000}&endTs=${now + 60000}&limit=20`);
+    const alarms = await runStep("history-alarms-device", "GET", `/api/data/history/device/${encodeURIComponent(deviceId)}/alarms?pointId=${encodeURIComponent(pointId)}&limit=20`);
+    // 隔离启动明确关闭 TDengine，不能将未启用记成零条历史。
+    if (history.body.pointId !== pointId || [history, alarms].some(({ body }) =>
+      body.status !== "disabled" || body.deviceId !== deviceId)) throw new Error("历史存储与隔离配置不符");
+    const ack = await runStep("ack-alarm", "POST", `/api/ops/alarms/${encodeURIComponent(alarmId)}/acknowledge`, {
       note: "P13 扩展 smoke 合成告警确认",
       idempotencyKey: `${alarmId}-idem`
     });
-    await runStep("query-ack", "POST", "/api/ops/alarms/acknowledgements/query", { alarmIds: [alarmId] });
+    const query = await runStep("query-ack", "POST", "/api/ops/alarms/acknowledgements/query", { alarmIds: [alarmId] });
+    const receipt = ack.body.data;
+    const confirmed = query.body.data?.[alarmId];
+    if (receipt?.alarmId !== alarmId || !Number.isSafeInteger(receipt.acknowledgedAt) || receipt.acknowledgedAt <= 0 ||
+      confirmed?.alarmId !== alarmId || confirmed.acknowledgedAt !== receipt.acknowledgedAt) throw new Error("合成告警确认未回读");
 
-    await runStep("shadow-before", "GET", `/api/shadow/${encodeURIComponent(deviceId)}`, undefined);
+    const shadow = `/api/shadow/${encodeURIComponent(deviceId)}`;
+    const before = await runStep("shadow-before", "GET", shadow, undefined, { allowBusinessError: true });
+    // 关闭云上报时允许新设备没有影子，仅接受明确的 DATA_NOT_FOUND；新建仍绑定初始版本 0。
+    const version = before.body.code === 1001 && before.body.data == null ? 0 : shadowVersion(before, deviceId, false);
     await detail();
-    const desired = await runStep("shadow-desired", "POST", `/api/shadow/${encodeURIComponent(deviceId)}/desired`, {
+    const desired = await runStep("shadow-desired", "POST", `${shadow}/desired`, {
+      expectedVersion: version,
       source: "p13-smoke",
       desired: {
         targetTemperature: 321,
         mode: "AUTO"
       }
     });
-    if (!desired.ok) throw new Error("影子写入未确认，禁止清除");
+    const written = shadowVersion(desired, deviceId, true);
+    if (written <= version) throw new Error("影子版本未推进");
     await runStep("shadow-delta", "GET", `/api/shadow/${encodeURIComponent(deviceId)}/delta`, undefined);
     await runStep("shadow-history", "GET", `/api/shadow/${encodeURIComponent(deviceId)}/history?limit=10`);
     await detail();
-    await runStep("shadow-clear-desired", "DELETE", `/api/shadow/${encodeURIComponent(deviceId)}/desired`, undefined);
+    const current = await runStep("shadow-check", "GET", shadow);
+    if (shadowVersion(current, deviceId, true) !== written) throw new Error("影子已变化，禁止清除");
+    const cleared = await runStep("shadow-clear-desired", "DELETE", `${shadow}/desired?fields=targetTemperature,mode&expectedVersion=${written}`);
+    const clearedVersion = shadowVersion(cleared, deviceId, false);
+    if (clearedVersion <= written || shadowVersion(await runStep("shadow-after", "GET", shadow), deviceId, false) !== clearedVersion) {
+      throw new Error("影子清除回读未确认");
+    }
 
     const probe = await runStep("network-tcp", "POST", "/api/ops/network/diagnose", {
       type: "TCP",
@@ -78,9 +96,21 @@ function buildExtendedPayload(deviceId) {
   return payload;
 }
 
+function shadowVersion(result, deviceId, populated) {
+  const doc = result.body.data;
+  const desired = doc?.state?.desired;
+  if (result.body.code !== 200 || doc?.deviceId !== deviceId || !Number.isSafeInteger(doc.version) || doc.version < 0 ||
+    !desired || typeof desired !== "object" || Array.isArray(desired) || Object.keys(desired).length !== (populated ? 2 : 0) ||
+    (populated && (desired.targetTemperature !== 321 || desired.mode !== "AUTO"))) throw new Error("影子身份、版本或期望属性不符");
+  return doc.version;
+}
+
 function matchesSample(body, deviceId, pointId) {
-  return body?.status === "success" && body.deviceId === deviceId && summarizeRealtime(body).values.some((item) =>
-    item.pointId === pointId && (item.value === 321 || item.value === "321"));
+  const point = body?.data?.[pointId];
+  return body?.status === "success" && body.deviceId === deviceId && body.dataCount === 1 &&
+    point?.deviceId === deviceId && point.pointId === pointId && point.hasCachedValue === true &&
+    point.processSuccess === true && point.qualityAcceptable === true && point.stale === false &&
+    (point.value === 321 || point.value === "321");
 }
 
 async function waitForRealtimeValue(runStep, deviceId, pointId, simulator) {
@@ -103,11 +133,11 @@ function summarizeExtendedResult(name, result) {
   }
   if (name.startsWith("history-point")) {
     const payload = unwrapMaybeApiResult(result.body);
-    return { status: payload?.status || "", count: payload?.count ?? 0 };
+    return { status: payload?.status || "", count: payload?.count ?? null };
   }
   if (name.startsWith("history-alarms")) {
     const payload = unwrapMaybeApiResult(result.body);
-    return { status: payload?.status || "", count: payload?.count ?? 0, total: payload?.total ?? 0 };
+    return { status: payload?.status || "", count: payload?.count ?? null, total: payload?.total ?? null };
   }
   if (name === "ack-alarm") {
     const payload = unwrapMaybeApiResult(result.body);
@@ -136,8 +166,9 @@ function summarizeRealtime(body) {
     pointIds: points.slice(0, 10).map((point) => point.pointId || point.pointCode || ""),
     values: points.slice(0, 5).map((point) => ({
       pointId: point.pointId || point.pointCode || "",
-      value: point.value ?? point.currentValue ?? point.rawValue ?? null,
-      quality: point.quality || point.qualityCode || point.status || ""
+      value: point.value ?? null,
+      quality: point.quality ?? null,
+      stale: point.stale ?? null
     }))
   };
 }
@@ -187,6 +218,6 @@ export async function runModbusSmoke(extended) {
   }
 }
 
-if (resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
+if (process.argv[1] && resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()) {
   await runModbusSmoke(true);
 }
