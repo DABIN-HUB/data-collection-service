@@ -21,6 +21,8 @@ docker compose -p $project -f docker-compose-soak.yml config --quiet
 
 ## 执行与观测
 
+两个启动器默认使用 `runtime`，只有此模式产生 `runtimeReadPointsItems`，供 Java 用例核对调度负载偏差。显式 `point`、`batch` 仅用于直接注入诊断，不支持故障操作，不能通过调度容量判据；不得以提交量替代调度读取量。正式测量相邻样本或末段缺口超过两个采样周期时，入口拒绝连续回执；更严的现场限值仍须独立核对。
+
 在仓库根执行 `./scripts/soak/run-soak.ps1 -Points 1000 -Devices 5 -DurationSeconds 120 -CollectionIntervalMs 1000`。Bash 对应 `POINTS=1000 DEVICES=5 DURATION_SECONDS=120 COLLECTION_INTERVAL_MS=1000 bash scripts/soak/run-soak.sh`。后续每档重新分配项目、运行号、端口和授权：10 台 / 10000 点 / 1800 秒，50 台 / 50000 点 / 7200 秒，100 台 / 100000 点 / 7200 秒。先核资源保护线，不自动升档。`Devices` 为 0 时按每千点一台向下取整，最少一台。
 
 `IngressMode`（`INGRESS_MODE`）取 `point`、`batch` 或 `runtime`，分别表示逐点、批处理和调度入口；`SpreadWithinInterval`（`SPREAD_WITHIN_INTERVAL`）默认开启。`HistoryCoreSize`、`HistoryMaxSize`、`HistoryQueueCapacity` 为 0 时沿用默认。`MetricsOutput`（`METRICS_OUTPUT`）只接受新目录，默认仓库 `target/soak-results/<运行号>`，不与其他运行共用，不提交、不外发。保存 `isolation.json`、`run-info.json`、`metrics.csv`、`summary.json` 和对应模块 Surefire XML，独立复核提交、实测窗口、样本连续性、有效吞吐、P50/P95、错误、丢弃、下游对账及恢复后的残余积压。退出码为零不代表验收通过。

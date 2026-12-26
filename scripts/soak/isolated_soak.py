@@ -202,8 +202,8 @@ def wait_running(process, seconds):
 
 
 def source_revision():
-    require(not subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT),
-            '受跟踪文件存在未提交变更，无法冻结运行版本')
+    require(not subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=ROOT),
+            '存在未提交或未跟踪的变更，无法冻结运行版本')
     return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
 
 
@@ -232,8 +232,10 @@ def verify(directory, run, inputs, revision):
             '缺少本轮唯一且未跳过的目标用例')
     info, summary = [json.loads((directory / name).read_text('utf-8'))
                      for name in ('run-info.json', 'summary.json')]
-    require(info.get('commit') == revision == source_revision()
+    require(info.get('commit') == revision == source_revision() and info.get('gitDirty') is False
             and info.get('runId') and info['runId'] == summary.get('runId')
+            and info.get('redisNamespace') and info['redisNamespace'] == summary.get('redisNamespace')
+            and info.get('tdengineDevicePrefix') and info['tdengineDevicePrefix'] == summary.get('tdengineDevicePrefix')
             and all(info.get(k) == v == summary.get(k) for k, v in inputs.items())
             and info.get('measurementValid') is True and not info.get('invalidReason')
             and summary.get('measurementValid') is True and summary.get('loadProfileValid') is True
@@ -248,16 +250,32 @@ def verify(directory, run, inputs, revision):
     with (directory / 'metrics.csv').open(encoding='utf-8') as stream:
         rows = samples(stream)
         first = next(rows, None)
+        require(first and not first[2] and begin <= first[0] <= end, '缺少正式测量首样本')
+        interval = info['sampleIntervalSeconds']
+        require(type(interval) is int and interval > 0 and interval == summary['sampleIntervalSeconds'],
+                '采样间隔未确认')
+        # 只检查正式观测期；停设备和排空时间不能当作采样中断或有效测量。
+        observed = first[0]
         last = None
         for last in rows:
-            pass
-        require(first and last and begin <= first[0] <= end <= drained <= last[0] and last[2]
+            if last[0] <= end and not last[2]:
+                require(last[0] - observed <= 2 * interval * 1000, '测量样本存在跨周期缺口，须分段复查')
+                observed = last[0]
+        require(end - observed <= 2 * interval * 1000 and end - begin >= inputs['durationSeconds'] * 1000,
+                '测量尾段缺失或正式测量时长不足')
+        require(last and end <= drained <= last[0] and last[2]
                 and last[1] == summary['submitted'] > 0 and last[0] - last[3] == summary['actualElapsedMs'],
                 '指标窗口、末次计数或排空记录不符')
     if OUTAGES[inputs['scenario']]:
         record = json.loads((directory / 'outage.json').read_text('utf-8'))
+        targets = OUTAGES[inputs['scenario']]
+        expected = [(name, action) for name in targets for action in ('stop-request', 'stopped')]
+        expected.extend((name, 'running') for name in reversed(targets))
+        events = record['events']
         require(record['launchId'] == run and record['runId'] == info['runId'] and not record['unconfirmed']
-                and record['events'] and all(begin <= stamp * 1000 < end for _, _, stamp in record['events']),
+                and [(name, action) for name, action, _ in events] == expected
+                and all(begin <= stamp * 1000 < end for _, _, stamp in events)
+                and all(left[2] <= right[2] for left, right in zip(events, events[1:])),
                 '故障或恢复不在本轮实际测量窗口内')
     require((directory / 'sqlite/collector.db').is_file(), '未实证专用 SQLite 初始化')
 
@@ -279,14 +297,16 @@ def main():
     devices = devices or max(1, points // 1000)
     duration = number('DURATION_SECONDS', 300)
     start, outage = number('OUTAGE_START_SECONDS', 60), number('OUTAGE_DURATION_SECONDS', 120)
-    mode, spread = os.getenv('INGRESS_MODE', 'point'), os.getenv('SPREAD_WITHIN_INTERVAL', 'true').lower()
+    mode, spread = os.getenv('INGRESS_MODE', 'runtime'), os.getenv('SPREAD_WITHIN_INTERVAL', 'true').lower()
     require(mode in ('point', 'batch', 'runtime') and spread in ('true', 'false') and devices <= points,
             '请核对入口模式、负载分布与设备数')
     if targets:
+        require(mode == 'runtime', '直接注入不产生调度读取计数，不允许据此执行容量故障操作')
         require(os.getenv('SOAK_FAULT_RUN') == run and os.getenv('ALLOW_SERVICE_CONTROL') == '1'
                 and start + outage < duration, '故障需本轮独立授权、显式开关及恢复窗口')
     inputs = dict(points=points, devices=devices, durationSeconds=duration, scenario=scenario,
-                  ingressMode=mode, collectionIntervalMs=number('COLLECTION_INTERVAL_MS', 1000))
+                  ingressMode=mode, collectionIntervalMs=number('COLLECTION_INTERVAL_MS', 1000),
+                  spreadWithinInterval=spread == 'true')
     revision = source_revision()
     maven = shutil.which('mvn.cmd' if os.name == 'nt' else 'mvn')
     require(maven, '找不到 Maven')
@@ -320,7 +340,7 @@ def main():
              'collector.report.mqtt.gateway-product-key': 'soak-gateway-pk',
              'collector.report.mqtt.gateway-device-name': 'soak-' + run,
              'collector.report.cloud.ack.timeout-ms': 5000, 'soak.launchId': run,
-             'soak.spreadWithinInterval': spread, 'soak.metricsOutput': directory}
+             'soak.metricsOutput': directory}
     props.update({'soak.' + key: val for key, val in inputs.items()})
     for group, segment in [('telemetry.tdengine.buffer', 'history'), ('collector.telemetry-ingress-buffer', 'entry')]:
         for suffix in ('pending', 'processing', 'dead-letter'):

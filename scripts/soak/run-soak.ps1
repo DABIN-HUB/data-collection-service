@@ -9,7 +9,7 @@ param(
   [string]$MetricsOutput = '',
   [string]$MavenRepoLocal = '.m2-local',
   [bool]$SpreadWithinInterval = $true,
-  [string]$IngressMode = 'point',
+  [string]$IngressMode = 'runtime',
   [int]$HistoryCoreSize = 0,
   [int]$HistoryMaxSize = 0,
   [int]$HistoryQueueCapacity = 0,
