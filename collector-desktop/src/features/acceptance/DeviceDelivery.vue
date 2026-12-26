@@ -129,6 +129,8 @@ function loadScope() {
   if (!snapshot) return;
   const requested = mode.value;
   void run(snapshot.deviceId, async owns => {
+    // 新范围不能证明旧报告全体仍可读；先收起旧证据，保留会话条目供单独复核。
+    reviewed.value = undefined;
     scope.value = undefined;
     await verifyActor(access.actorId, owns);
     const next = await readReportScope(snapshot.deviceId, requested);
@@ -197,6 +199,7 @@ function freeze() {
   const input = { ...props, snapshot, result: props.result, checks: new Map(props.checks),
     requirements: { ...props.requirements, critical: new Set(props.requirements.critical) } };
   void run(snapshot.deviceId, async owns => {
+    reviewed.value = undefined;
     const next = await freezeDelivery(input, requested, actor, site, scene, point, owns);
     if (!owns()) return;
     delivery.invalidate(item => item.build !== next.build || item.scope.revision !== requested.revision

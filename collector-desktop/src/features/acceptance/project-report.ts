@@ -2,7 +2,7 @@ import { getDeviceConfigBundle } from "@/api/config.api";
 import { verifyDeviceRealtimeRead } from "@/api/data.api";
 import { getDeviceRuntimeSnapshot } from "@/api/device.api";
 import { observe, runtimeBinding, type Observation } from "./device-observation";
-import { freezeReport, pointHeaders, supplements, verdicts, verifySupplementReads, type ReportInput, type SupplementReads } from "./device-report";
+import { freezeReport, pointHeaders, supplements, verdicts, verifyCloudRead, verifySupplementReads, type ReportInput, type SupplementReads } from "./device-report";
 import { count, verifyActor, type Report } from "./evidence";
 import { matchesMember, MAX_DEVICES, MAX_POINTS, readCurrentReportScope, readReportScope, reportCandidate, reportId, reportText,
   sameScope, scenes, type ReportScope } from "./report-scope";
@@ -95,11 +95,14 @@ export async function verifyDelivery(entry: FrozenDelivery, current: () => boole
   const [latestScope, candidate, membersMatch] = await Promise.all([
     readCurrentReportScope(scope.anchor, scope.mode, originalIds), reportCandidate(!!build),
     Promise.all(scope.members.map(async ({ deviceId }) => {
-      const [bundle, runtime] = await Promise.all([getDeviceConfigBundle(deviceId), getDeviceRuntimeSnapshot(deviceId)]);
+      const member = windows.get(deviceId);
+      if (!member || !current()) throw new Error();
+      const [bundle, runtime] = await Promise.all([
+        getDeviceConfigBundle(deviceId), getDeviceRuntimeSnapshot(deviceId), verifyCloudRead(deviceId, member.reads)
+      ]);
       if (bundle.deviceId !== deviceId || (bundle.device?.id ?? bundle.device?.deviceId) !== deviceId || bundle.configSource !== "local"
         || bundle.temporaryConfig !== true || !count(bundle.persistedRevision) || !count(bundle.configVersion)
         || runtime.deviceId !== deviceId) throw new Error();
-      const member = windows.get(deviceId)!;
       return member.revision === bundle.persistedRevision && member.version === bundle.configVersion && runtimeBinding(runtime) === member.runtime;
     }))
   ]);

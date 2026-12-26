@@ -149,7 +149,7 @@ export async function capacitySnapshot(plan: Plan) {
     "诊断设备数": devices.length, "应采点": expected, "有效点": valid, "有效率 %": percent,
     "失败点": total(devices, "failed"), "过期点": total(devices, "stale"), "待评估点": total(devices, "unassessed"),
     "轮询点": total(devices, "periodic"), "周期已评估点": total(devices, "evaluated"), "周期延迟点": total(devices, "late"),
-    "调度结算点次": total(devices, "settled"), "批读调用": total(devices, "batches"),
+    "调度结算点次": fullCoverage ? total(devices, "settled") : undefined, "批读调用": total(devices, "batches"),
     "驱动读请求": fullCoverage ? total(devices, "driverReads") : undefined,
     "有效样本提交": fullCoverage ? total(devices, "validSamples") : undefined,
     "缓存阶段完成任务": total(devices, "cacheTasks"), "批读异常": total(devices, "errors"),

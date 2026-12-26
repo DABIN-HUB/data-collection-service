@@ -34,6 +34,8 @@ export async function readScope(deviceId: string) {
 export async function candidate(requireReadable = false) {
   const request = getBuildOrigin();
   const result = requireReadable ? await request : await request.catch(() => null);
+  // 旧报告使用过候选证据时，读取不可用不能按已确认的版本变化处理。
+  if (requireReadable && (!result || result.status === "UNAVAILABLE")) throw new Error();
   const origin = result?.origin;
   if (result?.status !== "ENTRY_MATCHED" || !origin || !/^[a-f\d]{64}$/i.test(origin.entrySha256)) return "";
   return `网页入口 ${origin.desktopVersion} · ${origin.revision ?? "修订未知"} · ${origin.modified === false ? "干净" : "有变化或未知"} · SHA256 ${origin.entrySha256}`;

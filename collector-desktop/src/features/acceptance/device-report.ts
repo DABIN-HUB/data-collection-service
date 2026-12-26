@@ -124,15 +124,20 @@ export async function supplements(snapshot: Observation, point: PointResult | un
   return { facts, trace, reads: Object.freeze(reads) };
 }
 
+/** 复核云对账独立读取权限，沿用原设备的冻结时间窗。 */
+export async function verifyCloudRead(deviceId: string, reads: Readonly<SupplementReads>) {
+  if (!reads.cloud) return;
+  const page = await reconcileCloudResults({ deviceId, startTs: reads.startTs, endTs: reads.endTs });
+  if (page.readStatus !== "SUCCESS") throw new Error();
+}
+
 /** 使用原设备、原点位和原时间窗复核补充证据的读取路径，但不更新冻结结果。 */
 export async function verifySupplementReads(deviceId: string, reads: Readonly<SupplementReads>) {
-  const { startTs, endTs, historyPoint, semantics, cloud: hasCloud, pressure: hasPressure } = reads;
+  const { startTs, endTs, historyPoint, semantics, pressure: hasPressure } = reads;
   await Promise.all([
     historyPoint && readHistorySlice({ deviceId, pointRef: historyPoint, comparePointRefs: [], startTs, endTs, limit: 1 }, historyPoint),
     historyPoint && semantics && getPointSemantics(deviceId, historyPoint),
-    hasCloud && reconcileCloudResults({ deviceId, startTs, endTs }).then(page => {
-      if (page.readStatus !== "SUCCESS") throw new Error();
-    }),
+    verifyCloudRead(deviceId, reads),
     hasPressure && getCollectionPressure()
   ]);
 }
