@@ -1,30 +1,34 @@
-version: "3.9"
+# 仅用于隔离的本机负载环境。SOAK_RUN_ID 必须与本次 Compose 项目名后缀相同。
+x-soak-labels: &soak-labels
+  io.wangbin.soak.run: "${SOAK_RUN_ID:?请设置本次专用运行号}"
 services:
   redis-soak:
+    labels: *soak-labels
     image: redis:7-alpine
-    container_name: data-collection-redis
     command: ["redis-server", "--save", "60", "1", "--loglevel", "warning"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${SOAK_REDIS_PORT:?请分配独立高端口}:6379"
     volumes:
       - redis-soak-data:/data
   tdengine-soak:
+    labels: *soak-labels
     image: tdengine/tdengine:3.4.0.0
-    container_name: data-collection-tdengine
     ports:
-      - "6030:6030"
-      - "6041:6041"
+      - "127.0.0.1:${SOAK_TDENGINE_PORT:?请分配独立高端口}:6041"
     volumes:
       - tdengine-soak-data:/var/lib/taos
       - tdengine-soak-log:/var/log/taos
   mqtt-soak:
+    labels: *soak-labels
     image: eclipse-mosquitto:2
-    container_name: data-collection-mqtt
     ports:
-      - "1883:1883"
+      - "127.0.0.1:${SOAK_MQTT_PORT:?请分配独立高端口}:1883"
     volumes:
       - ./scripts/soak/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
 volumes:
   redis-soak-data:
+    labels: *soak-labels
   tdengine-soak-data:
+    labels: *soak-labels
   tdengine-soak-log:
+    labels: *soak-labels
